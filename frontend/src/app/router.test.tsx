@@ -8,9 +8,18 @@ import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { RootErrorBoundary } from '@/app/RootErrorBoundary'
 import { expectHeadingHierarchy } from '@/test/accessibility'
 import { server } from '@/test/msw'
+import { FakeEventSource } from '@/test/fakeEventSource'
 import { renderApp, renderWithProviders } from '@/test/render'
 import { useTheme } from '@/theme/ThemeProvider'
 import type { AuthUser } from '@/types/api'
+
+const sonnerMocks = vi.hoisted(() => ({
+  info: vi.fn(),
+  success: vi.fn(),
+  error: vi.fn(),
+}))
+
+vi.mock('sonner', () => ({ toast: sonnerMocks }))
 
 vi.mock('@/features/propagation/PropagationPage', () => ({
   PropagationPage: () => {
@@ -337,7 +346,234 @@ describe('app router error handling', () => {
   })
 })
 
+describe('app router dashboard route', () => {
+  function installDashboardHandlers() {
+    server.use(
+      http.get('/api/v1/analytics/coverage', () =>
+        HttpResponse.json({
+          generated_at: '2026-12-14T12:00:00Z',
+          totals: {
+            stations: 12,
+            geolocated: 9,
+            channels: 20,
+            operators: 3,
+            sources: 2,
+          },
+          by_source: [],
+          by_band: [],
+          by_operator: [],
+          by_region: [],
+          quality: {
+            missing_location: 3,
+            missing_operator: 1,
+            unknown_quality: 2,
+            stale_sources: 1,
+          },
+          freshness: [
+            {
+              source: 'OPENCELLID',
+              data_freshness: 'DAILY',
+              last_success_at: '2026-12-14T12:00:00Z',
+              stale: false,
+            },
+          ],
+        }),
+      ),
+      http.get('/api/v1/propagation/summary', () =>
+        HttpResponse.json({
+          source_key: 'NOAA_SWPC',
+          generated_at: '2026-12-14T12:00:00Z',
+          geomagnetic: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            kp_estimated: 5.33,
+            kp_estimated_at: '2026-12-14T12:00:00Z',
+            kp_3h: 4.67,
+            kp_3h_valid_at: '2026-12-14T06:00:00Z',
+          },
+          scales: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            valid_on: '2026-12-14',
+            lead_day: 0,
+            r_scale: 0,
+            r_text: 'none',
+            s_scale: 0,
+            s_text: 'none',
+            g_scale: 0,
+            g_text: 'none',
+          },
+          solar_wind: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            speed_kms: 558,
+            density_pcm3: 6.4,
+            bt_nt: 10,
+            bz_nt: -5.2,
+          },
+          xray: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            class: 'B7.6',
+            flux_wm2: 6e-7,
+          },
+          proton: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            ge10mev_pfu: 0.228,
+          },
+          drap: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            poland_haf_max_mhz: 12.5,
+            poland_haf_mean_mhz: 7.5,
+          },
+          f107: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-13T20:00:00Z',
+            stale: false,
+            sfu: 127,
+          },
+          alerts: {
+            source_key: 'NOAA_SWPC',
+            as_of: '2026-12-14T12:00:00Z',
+            stale: false,
+            alerts: [],
+          },
+        }),
+      ),
+      http.get('/api/v1/live/summary', () =>
+        HttpResponse.json({
+          repeaters: 4,
+          sondes: 2,
+          web_sdrs: 7,
+          mesh_nodes: { total: 9, meshtastic: 5, meshcore: 4 },
+          last_repeater_update: '2026-12-14T12:00:00Z',
+          last_sonde_update: '2026-12-14T12:00:00Z',
+          last_web_sdr_check: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      http.get('/api/v1/watchdogs/events', () =>
+        HttpResponse.json({ items: [], total: 0, limit: 5, offset: 0 }),
+      ),
+      http.get('/api/v1/me/favorites', () =>
+        HttpResponse.json({ items: [] }),
+      ),
+    )
+  }
+
+  it('renders the Pulpit dashboard at / without redirecting to /map', async () => {
+    installDashboardHandlers()
+    const { router } = renderApp({ route: '/', user: USER })
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Pulpit' }),
+    ).toBeInTheDocument()
+    expect(await screen.findByTestId('dashboard-kpi-stations')).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/')
+    await waitFor(() => {
+      expect(document.title).toBe('Pulpit — RF Platform')
+    })
+  })
+
+  it('keeps /map rendering the map shell', async () => {
+    const { router } = renderApp({ route: '/map', user: USER })
+
+    expect(await screen.findByTestId('map-shell')).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/map')
+    await waitFor(() => {
+      expect(document.title).toBe('Mapa — RF Platform')
+    })
+  })
+})
+
+describe('app router alert stream bridge', () => {
+  it('opens the SSE stream for a signed-in route and navigates on the toast action', async () => {
+    FakeEventSource.reset()
+    sonnerMocks.info.mockClear()
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubEnv('VITE_FIXTURE_MODE', '')
+    server.use(
+      http.get('/api/v1/watchdogs', () =>
+        HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 }),
+      ),
+      http.get('/api/v1/watchdogs/events', () =>
+        HttpResponse.json({ items: [], total: 0, limit: 50, offset: 0 }),
+      ),
+    )
+
+    try {
+      const { router } = renderApp({
+        route: '/nie-istnieje',
+        user: USER,
+      })
+
+      expect(await screen.findByTestId('not-found')).toBeInTheDocument()
+      await waitFor(() => {
+        expect(FakeEventSource.instances).toHaveLength(1)
+      })
+      const source = FakeEventSource.instances[0]
+      expect(source.url).toBe('/api/v1/events/stream')
+
+      act(() => {
+        source.emitOpen()
+        source.emitAlert({
+          id: 'alert-test',
+          watchdog_id: 'watchdog-1',
+          event_type: 'TEST',
+          entity_type: 'TEST',
+          entity_id: 'test',
+          status: 'PENDING',
+          title: 'Testowy alert watchdoga',
+          created_at: '2026-12-18T01:02:03Z',
+        })
+      })
+
+      expect(sonnerMocks.info).toHaveBeenCalledTimes(1)
+      expect(sonnerMocks.info).toHaveBeenCalledWith(
+        'Testowy alert watchdoga',
+        expect.objectContaining({
+          description: 'Test',
+          action: expect.objectContaining({ label: 'Pokaż' }),
+        }),
+      )
+      const [, toastOptions] = sonnerMocks.info.mock.calls[0]
+      await act(async () => {
+        toastOptions.action.onClick()
+      })
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/watchdogs')
+      })
+      expect(FakeEventSource.instances).toHaveLength(1)
+      expect(source.closed).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
 describe('app router metadata and 404', () => {
+  it('renders /changelog in the content shell with the Co nowego title', async () => {
+    const { router } = renderApp({ route: '/changelog', user: USER })
+
+    expect(await screen.findByTestId('app-shell')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Co nowego' }),
+    ).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/changelog')
+    await waitFor(() => {
+      expect(document.title).toBe('Co nowego — RF Platform')
+    })
+  })
+
   it('updates document.title on navigation using route handles', async () => {
     const { router } = renderApp({ route: '/admin/users', user: USER })
 

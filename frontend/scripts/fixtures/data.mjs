@@ -152,7 +152,29 @@ export const nearbyResponse = {
   station_id: 'station-1',
   radius_m: 5000,
   station_location: { lat: 52.2297, lon: 21.0122 },
-  groups: [],
+  groups: [
+    {
+      kind: 'CELL_SITES',
+      source: 'OPENCELLID',
+      license: 'CC BY-SA 4.0',
+      attribution: 'OpenCelliD contributors',
+      count: 1,
+      truncated: false,
+      items: [
+        {
+          id: 'cell-nearby-1',
+          name: 'Orange LTE — Warszawa',
+          distance_m: 350,
+          source_url: 'https://opencellid.org',
+          license: 'CC BY-SA 4.0',
+          attribution: 'OpenCelliD contributors',
+          precision: 'estimated',
+          range_m: 500,
+          samples: 42,
+        },
+      ],
+    },
+  ],
 }
 
 export const liveRepeaters = [
@@ -323,6 +345,20 @@ export const liveWebSdrs = [
   },
 ]
 
+export const liveSummary = {
+  repeaters: liveRepeaters.length,
+  sondes: liveSondes.length,
+  web_sdrs: liveWebSdrs.length,
+  mesh_nodes: {
+    total: liveMeshNodes.length,
+    meshtastic: liveMeshNodes.filter((node) => node.source === 'MESHTASTIC').length,
+    meshcore: liveMeshNodes.filter((node) => node.source === 'MESHCORE').length,
+  },
+  last_repeater_update: FIXTURE_NOW,
+  last_sonde_update: FIXTURE_NOW,
+  last_web_sdr_check: FIXTURE_NOW,
+}
+
 export const adminWebSdrs = [
   {
     id: 'sdr-1',
@@ -475,6 +511,113 @@ export const btsDetails = {
     cells_truncated: false,
   },
 }
+
+// ---------------------------------------------------------------------------
+// Changes: station diff and BTS site events
+// ---------------------------------------------------------------------------
+
+export const stationDiff = {
+  totals: { added: 1, removed: 1, changed: 1, unchanged: 8 },
+  items: [
+    {
+      station_id: 'station-1',
+      station_name: 'Warszawa RRL',
+      change_kind: 'CHANGED',
+      changed_fields: ['status', 'location'],
+      from_status: 'ACTIVE',
+      to_status: 'EXPIRED',
+      from_location: { lat: 52.2297, lon: 21.0122 },
+      to_location: { lat: 52.2397, lon: 21.0222 },
+      teryt_code: '146501',
+      operator_id: 1,
+      source_type: 'RRL',
+    },
+    {
+      station_id: 'station-2',
+      station_name: 'Kraków RRL',
+      change_kind: 'ADDED',
+      changed_fields: [],
+      from_status: null,
+      to_status: 'ACTIVE',
+      from_location: null,
+      to_location: { lat: 50.0647, lon: 19.945 },
+      teryt_code: '126101',
+      operator_id: 2,
+      source_type: 'RRL',
+    },
+    {
+      station_id: 'station-3',
+      station_name: 'Gdańsk RRL',
+      change_kind: 'REMOVED',
+      changed_fields: [],
+      from_status: 'ACTIVE',
+      to_status: 'EXPIRED',
+      from_location: { lat: 54.352, lon: 18.6466 },
+      to_location: { lat: 54.352, lon: 18.6466 },
+      teryt_code: '226101',
+      operator_id: 3,
+      source_type: 'GSM',
+    },
+  ],
+}
+
+export const btsEvents = [
+  {
+    id: 5,
+    event_type: 'BTS_MATCH_CHANGED',
+    site_key: 'cell:42',
+    operator_key: 'play',
+    match_state: 'MATCHED',
+    confidence: 92,
+    match_method: 'operator_alias',
+    location: { lat: 51.1079, lon: 17.0385 },
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    id: 4,
+    event_type: 'BTS_EXPIRED',
+    site_key: 'cell:7',
+    operator_key: 't-mobile',
+    match_state: 'OPENCELLID_ONLY',
+    confidence: 0,
+    match_method: null,
+    location: null,
+    created_at: '2026-12-14T10:45:00Z',
+  },
+  {
+    id: 3,
+    event_type: 'BTS_CHANGED',
+    site_key: 'uke:fedcba9876543210',
+    operator_key: 'plus',
+    match_state: 'AMBIGUOUS',
+    confidence: 40,
+    match_method: null,
+    location: { lat: 52.4, lon: 21.2 },
+    created_at: '2026-12-14T09:15:00Z',
+  },
+  {
+    id: 2,
+    event_type: 'BTS_CHANGED',
+    site_key: 'cell:42',
+    operator_key: 'play',
+    match_state: 'MATCHED',
+    confidence: 87,
+    match_method: 'distance',
+    location: { lat: 51.1079, lon: 17.0385 },
+    created_at: '2026-12-13T18:00:00Z',
+  },
+  {
+    id: 1,
+    event_type: 'BTS_NEW',
+    site_key: 'uke:1111111111111111',
+    operator_key: 'orange',
+    match_state: 'UKE_ONLY',
+    confidence: 100,
+    match_method: 'uke_only',
+    location: { lat: 52.2, lon: 21.0 },
+    created_at: '2026-12-13T12:00:00Z',
+  },
+]
 
 // ---------------------------------------------------------------------------
 // Open data
@@ -683,6 +826,143 @@ export const satellites = [
     tle_age_hours: 16,
     active_transponder_count: 1,
     has_transponders: true,
+  },
+]
+
+export const satelliteDetails = {
+  25544: {
+    ...satellites[0],
+    launched: '1998-11-20',
+    decayed: null,
+    operator: 'NASA',
+    countries: 'US,RU',
+    website: 'https://www.nasa.gov/station/',
+    tle_license: 'USSF GP public data',
+    tle_attribution: 'CelesTrak / Dr. T.S. Kelso',
+    metadata_license: 'CC BY-SA 4.0',
+    metadata_attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+    transponders: [
+      {
+        id: '77777777-7777-4777-8777-777777777771',
+        description: 'Mode V/A Lin SSB',
+        transmitter_type: 'Transponder',
+        mode: 'FM',
+        mode_id: 1,
+        uplink_low_hz: 145990000,
+        uplink_high_hz: null,
+        downlink_low_hz: 437800000,
+        downlink_high_hz: null,
+        baud: null,
+        invert: false,
+        status: 'active',
+        service: null,
+        frequency_violation: false,
+        unconfirmed: false,
+        license: 'CC BY-SA 4.0',
+        attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+        citation: null,
+        updated_at: FIXTURE_NOW,
+      },
+      {
+        id: '77777777-7777-4777-8777-777777777772',
+        description: 'APRS digipeater',
+        transmitter_type: 'Transceiver',
+        mode: 'AFSK',
+        mode_id: 2,
+        uplink_low_hz: 145825000,
+        uplink_high_hz: null,
+        downlink_low_hz: 145825000,
+        downlink_high_hz: null,
+        baud: 1200,
+        invert: false,
+        status: 'active',
+        service: null,
+        frequency_violation: false,
+        unconfirmed: true,
+        license: 'CC BY-SA 4.0',
+        attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+        citation: null,
+        updated_at: FIXTURE_NOW,
+      },
+    ],
+  },
+  7530: {
+    id: 'sat-no-tle',
+    norad_cat_id: 7530,
+    name: 'OSCAR 7',
+    alt_names: null,
+    status: 'RE_ENTERED',
+    categories: [],
+    launched: '1974-11-15',
+    decayed: '2026-01-01',
+    operator: null,
+    countries: null,
+    website: null,
+    tle_epoch: null,
+    tle_age_hours: null,
+    tle_license: null,
+    tle_attribution: null,
+    metadata_license: null,
+    metadata_attribution: null,
+    transponders: [],
+  },
+  43017: {
+    ...satellites[1],
+    launched: '2017-11-18',
+    decayed: null,
+    operator: 'NOAA / NASA',
+    countries: 'US',
+    website: 'https://www.noaa.gov/jpss',
+    tle_license: 'USSF GP public data',
+    tle_attribution: 'CelesTrak / Dr. T.S. Kelso',
+    metadata_license: 'CC BY-SA 4.0',
+    metadata_attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+    transponders: [
+      {
+        id: '77777777-7777-4777-8777-777777777773',
+        description: 'HRPT downlink',
+        transmitter_type: 'Transmitter',
+        mode: 'HRPT',
+        mode_id: 3,
+        uplink_low_hz: null,
+        uplink_high_hz: null,
+        downlink_low_hz: 1698000000,
+        downlink_high_hz: null,
+        baud: null,
+        invert: false,
+        status: 'active',
+        service: null,
+        frequency_violation: false,
+        unconfirmed: false,
+        license: 'CC BY-SA 4.0',
+        attribution: 'SatNOGS DB contributors / Libre Space Foundation',
+        citation: null,
+        updated_at: FIXTURE_NOW,
+      },
+    ],
+  },
+}
+
+export const satellitePasses = [
+  {
+    aos_at: '2026-12-14T12:12:00Z',
+    los_at: '2026-12-14T12:20:32Z',
+    max_elevation_at: '2026-12-14T12:16:15Z',
+    max_elevation_deg: 62.4,
+    aos_azimuth_deg: 215.1,
+    los_azimuth_deg: 41.8,
+    max_azimuth_deg: 284.7,
+    duration_secs: 512,
+  },
+  {
+    aos_at: '2026-12-14T14:02:00Z',
+    los_at: '2026-12-14T14:10:00Z',
+    max_elevation_at: '2026-12-14T14:06:00Z',
+    max_elevation_deg: 34.7,
+    aos_azimuth_deg: 274.2,
+    los_azimuth_deg: 96.1,
+    max_azimuth_deg: 180,
+    duration_secs: 480,
   },
 ]
 
@@ -1077,6 +1357,7 @@ export const atlasSources = {
         'https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/',
       enabled: true,
       license_status: 'approved',
+      consent_required: false,
       data_freshness: 'DAILY',
       last_success_at: FIXTURE_NOW,
       last_attempt_at: FIXTURE_NOW,
@@ -1092,6 +1373,9 @@ export const atlasSources = {
       terms_url: 'https://www.peeringdb.com/aup',
       enabled: false,
       license_status: 'pending',
+      // Pending permission requires consent; keep aligned with the pending
+      // PEERINGDB entry in `dataSources`.
+      consent_required: true,
       data_freshness: 'DAILY',
       last_success_at: null,
       last_attempt_at: null,
@@ -1101,6 +1385,76 @@ export const atlasSources = {
     },
   ],
 }
+
+export const dataSources = [
+  {
+    key: 'RRL',
+    name: 'RRL registry',
+    category: 'UKE_PL',
+    license: 'CC BY 4.0',
+    attribution: 'Źródło danych: Urząd Komunikacji Elektronicznej (UKE)',
+    terms_url: 'https://dane.gov.pl/pl/dataset/1070',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-14T06:00:00Z',
+  },
+  {
+    key: 'OPENCELLID',
+    name: 'OpenCelliD cell sites',
+    category: 'CELLULAR',
+    license: 'CC BY-SA 4.0',
+    attribution:
+      'Cell tower data from OpenCellID (https://opencellid.org), licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: coordinates retained as published; rows filtered to MCC 260 and deduplicated by radio/MCC/MNC/LAC/CID.',
+    terms_url: 'https://opencellid.org',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: FIXTURE_NOW,
+  },
+  {
+    key: 'PEERINGDB',
+    name: 'PeeringDB infrastructure (pending permission)',
+    category: 'NETWORK_INFRA',
+    license: 'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)',
+    attribution: 'PeeringDB',
+    terms_url: 'https://www.peeringdb.com/aup',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'DAILY',
+    last_success_at: null,
+  },
+  {
+    key: 'EMODNET_BATHY',
+    name: 'EMODnet Bathymetry (DTM 2024 contours)',
+    category: 'MARITIME',
+    license: 'CC BY 4.0',
+    attribution:
+      'EMODnet Bathymetry Consortium (2024). EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0. Not for navigation.',
+    terms_url: null,
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: '2026-10-01T04:00:00Z',
+  },
+  {
+    key: 'DVREF',
+    name: 'DVRef YSF reflectors',
+    category: 'AMATEUR',
+    license: 'CC BY 4.0',
+    attribution: 'Reflector data provided by DVRef',
+    terms_url: 'javascript:alert(1)',
+    enabled: false,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'MANUAL',
+    last_success_at: null,
+  },
+]
 
 export const atlasProbes = [
   {
@@ -1135,56 +1489,423 @@ export const atlasProbes = [
 // Analytics, propagation, watchdogs
 // ---------------------------------------------------------------------------
 
-export const coverageResponse = {
+const COVERAGE_BANDS = ['HF', 'VHF', 'UHF', 'SHF', 'EHF']
+const COVERAGE_REGIONS = [
+  ['02', 'dolnośląskie'],
+  ['04', 'kujawsko-pomorskie'],
+  ['06', 'lubelskie'],
+  ['08', 'lubuskie'],
+  ['10', 'łódzkie'],
+  ['12', 'małopolskie'],
+  ['14', 'mazowieckie'],
+  ['16', 'opolskie'],
+  ['18', 'podkarpackie'],
+  ['20', 'podlaskie'],
+  ['22', 'pomorskie'],
+  ['24', 'śląskie'],
+  ['26', 'świętokrzyskie'],
+  ['28', 'warmińsko-mazurskie'],
+  ['30', 'wielkopolskie'],
+  ['32', 'zachodniopomorskie'],
+]
+const COVERAGE_REGION_CODES = new Set(
+  COVERAGE_REGIONS.map(([code]) => code),
+)
+const COVERAGE_FRESHNESS = [
+  {
+    source: 'OPENCELLID',
+    data_freshness: 'DAILY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+  },
+  {
+    source: 'OSM',
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-11-01T09:00:00Z',
+    stale: true,
+  },
+]
+// Synthetic active UKE station rows whose unfiltered aggregates equal the
+// documented analytics fixture totals (12 stations, 9 geolocated, 20 channels).
+const COVERAGE_STATIONS = [
+  { id: 'cov-01', source: 'RRL', operator: 'Operator A', region: '02', county: '0201', geolocated: true, quality: 'HIGH', channels: ['HF', 'HF', 'UHF'] },
+  { id: 'cov-02', source: 'RRL', operator: 'Operator A', region: '02', county: '0201', geolocated: true, quality: 'HIGH', channels: ['HF'] },
+  { id: 'cov-03', source: 'RRL', operator: 'Operator A', region: '02', county: '0221', geolocated: false, quality: 'UNKNOWN', channels: ['VHF', 'VHF'] },
+  { id: 'cov-04', source: 'RRL', operator: 'Operator A', region: '02', county: '0221', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-05', source: 'RRL', operator: 'Operator A', region: '14', county: '1401', geolocated: false, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-06', source: 'RRL', operator: 'Operator A', region: '14', county: '1401', geolocated: true, quality: 'MEDIUM', channels: ['VHF', 'VHF'] },
+  { id: 'cov-07', source: 'RRL', operator: 'Operator A', region: '14', county: '1465', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-08', source: 'RRL', operator: 'Operator A', region: '14', county: '1465', geolocated: true, quality: 'HIGH', channels: ['UHF', 'SHF'] },
+  { id: 'cov-09', source: 'SIIS', operator: 'Operator B', region: '14', county: '1401', geolocated: true, quality: 'HIGH', channels: ['VHF'] },
+  { id: 'cov-10', source: 'SIIS', operator: 'Operator B', region: '14', county: '1465', geolocated: true, quality: 'HIGH', channels: ['VHF', 'UHF'] },
+  { id: 'cov-11', source: 'SIIS', operator: 'Operator B', region: '14', county: '1465', geolocated: true, quality: 'UNKNOWN', channels: ['SHF', 'VHF'] },
+  { id: 'cov-12', source: 'SIIS', operator: null, region: null, county: null, geolocated: false, quality: 'HIGH', channels: ['UHF'] },
+]
+
+const COVERAGE_BOUNDARIES = [
+  {
+    code: '02',
+    name: 'dolnośląskie',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [14.8, 50.8],
+            [17.8, 50.8],
+            [17.8, 51.8],
+            [14.8, 51.8],
+            [14.8, 50.8],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '14',
+    name: 'mazowieckie',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [19.5, 51.2],
+            [22.8, 51.2],
+            [22.8, 53.2],
+            [19.5, 53.2],
+            [19.5, 51.2],
+          ],
+          [
+            [20.8, 52.0],
+            [21.2, 52.0],
+            [21.2, 52.4],
+            [20.8, 52.4],
+            [20.8, 52.0],
+          ],
+        ],
+      ],
+    },
+  },
+]
+
+const COVERAGE_COUNTY_BOUNDARIES = [
+  {
+    code: '0201',
+    name: 'wrocławski',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [16.7, 50.9],
+            [17.35, 50.9],
+            [17.35, 51.4],
+            [16.7, 51.4],
+            [16.7, 50.9],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '0221',
+    name: 'legnicki',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [15.5, 51.0],
+            [16.2, 51.0],
+            [16.2, 51.5],
+            [15.5, 51.5],
+            [15.5, 51.0],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '1401',
+    name: 'warszawski',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [20.5, 51.8],
+            [20.95, 51.8],
+            [20.95, 52.35],
+            [20.5, 52.35],
+            [20.5, 51.8],
+          ],
+        ],
+      ],
+    },
+  },
+  {
+    code: '1465',
+    name: 'Warszawa',
+    geometry: {
+      type: 'MultiPolygon',
+      coordinates: [
+        [
+          [
+            [20.95, 52.1],
+            [21.3, 52.1],
+            [21.3, 52.4],
+            [20.95, 52.4],
+            [20.95, 52.1],
+          ],
+        ],
+      ],
+    },
+  },
+]
+
+function filteredCoverageStations(filters = {}) {
+  const band = filters.band || undefined
+  const source = filters.source || undefined
+  const region = filters.region || undefined
+  const operator =
+    filters.operator === 'none' ? 'Nieprzypisane' : (filters.operator || undefined)
+
+  return COVERAGE_STATIONS.filter((station) => {
+    if (source && station.source !== source) {
+      return false
+    }
+    if (region) {
+      if (region === 'none') {
+        if (station.region && COVERAGE_REGION_CODES.has(station.region)) {
+          return false
+        }
+      } else if (region.length === 4) {
+        if (station.county !== region) {
+          return false
+        }
+      } else if (station.region !== region) {
+        return false
+      }
+    }
+    if (operator && (station.operator ?? 'Nieprzypisane') !== operator) {
+      return false
+    }
+    if (band && !station.channels.includes(band)) {
+      return false
+    }
+    return true
+  }).map((station) => ({
+    ...station,
+    channels: band
+      ? station.channels.filter((channelBand) => channelBand === band)
+      : station.channels,
+  }))
+}
+
+/** Filtered voivodeship (level 1) or county (level 2) choropleth features. */
+export function coverageRegionsFor(filters = {}, level = 1) {
+  const stations = filteredCoverageStations(filters)
+  const boundaries =
+    level === 2 ? COVERAGE_COUNTY_BOUNDARIES : COVERAGE_BOUNDARIES
+  const key = level === 2 ? 'county' : 'region'
+
+  return {
+    generated_at: FIXTURE_NOW,
+    level: level === 2 ? 2 : 1,
+    features: boundaries.map((boundary) => {
+      const rows = stations.filter((station) => station[key] === boundary.code)
+      return {
+        teryt_code: boundary.code,
+        name: boundary.name,
+        stations: rows.length,
+        geolocated: rows.filter((station) => station.geolocated).length,
+        channels: rows.reduce(
+          (total, station) => total + station.channels.length,
+          0,
+        ),
+        geometry: boundary.geometry,
+      }
+    }),
+  }
+}
+
+export function coverageResponseFor(filters = {}) {
+  const stations = filteredCoverageStations(filters)
+
+  const channels = stations.flatMap((station) =>
+    station.channels.map((channelBand) => ({
+      band: channelBand,
+      stationId: station.id,
+    })),
+  )
+  const stationChannels = (rows) =>
+    rows.reduce((total, station) => total + station.channels.length, 0)
+
+  const bySource = [...new Set(stations.map((station) => station.source))]
+    .sort()
+    .map((name) => {
+      const rows = stations.filter((station) => station.source === name)
+      return {
+        source: name,
+        stations: rows.length,
+        geolocated: rows.filter((station) => station.geolocated).length,
+        channels: stationChannels(rows),
+      }
+    })
+
+  const byBand = COVERAGE_BANDS.map((name) => {
+    const rows = channels.filter((channel) => channel.band === name)
+    return {
+      band: name,
+      stations: new Set(rows.map((channel) => channel.stationId)).size,
+      channels: rows.length,
+    }
+  })
+
+  const operatorMap = new Map()
+  for (const station of stations) {
+    const name = station.operator ?? 'Nieprzypisane'
+    const entry = operatorMap.get(name) ?? { stations: 0, channels: 0 }
+    entry.stations += 1
+    entry.channels += station.channels.length
+    operatorMap.set(name, entry)
+  }
+  const byOperator = [...operatorMap.entries()]
+    .map(([name, entry]) => ({
+      operator: name,
+      stations: entry.stations,
+      channels: entry.channels,
+    }))
+    .sort((first, second) => {
+      if (first.stations !== second.stations) {
+        return second.stations - first.stations
+      }
+      return first.operator < second.operator
+        ? -1
+        : first.operator > second.operator
+          ? 1
+          : 0
+    })
+    .slice(0, 20)
+
+  const byRegion = COVERAGE_REGIONS.map(([code, name]) => {
+    const rows = stations.filter((station) => station.region === code)
+    return {
+      teryt_code: code,
+      name,
+      stations: rows.length,
+      geolocated: rows.filter((station) => station.geolocated).length,
+    }
+  })
+  const unassigned = stations.filter(
+    (station) =>
+      !station.region || !COVERAGE_REGION_CODES.has(station.region),
+  )
+  byRegion.push({
+    teryt_code: null,
+    name: 'Nieprzypisane',
+    stations: unassigned.length,
+    geolocated: unassigned.filter((station) => station.geolocated).length,
+  })
+
+  return {
+    generated_at: FIXTURE_NOW,
+    totals: {
+      stations: stations.length,
+      geolocated: stations.filter((station) => station.geolocated).length,
+      channels: channels.length,
+      operators: new Set(
+        stations.map((station) => station.operator ?? 'Nieprzypisane'),
+      ).size,
+      sources: new Set(stations.map((station) => station.source)).size,
+    },
+    by_source: bySource,
+    by_band: byBand,
+    by_operator: byOperator,
+    by_region: byRegion,
+    quality: {
+      missing_location: stations.filter((station) => !station.geolocated)
+        .length,
+      missing_operator: stations.filter((station) => station.operator === null)
+        .length,
+      unknown_quality: stations.filter(
+        (station) => station.quality === 'UNKNOWN',
+      ).length,
+      stale_sources: COVERAGE_FRESHNESS.filter((row) => row.stale).length,
+    },
+    freshness: COVERAGE_FRESHNESS.map((row) => ({ ...row })),
+  }
+}
+
+export const coverageResponse = coverageResponseFor()
+
+/** Derived BTS analytics snapshot for `/api/v1/analytics/bts`. */
+export const btsAnalytics = {
   generated_at: FIXTURE_NOW,
+  gated: false,
   totals: {
-    stations: 12,
-    geolocated: 9,
-    channels: 20,
-    operators: 3,
-    sources: 2,
+    sites: 3,
+    matched: 1,
+    uke_only: 1,
+    opencellid_only: 1,
+    ambiguous: 0,
+    uke_permits: 3,
+    opencellid_cells: 2,
   },
-  by_source: [
-    { source: 'RRL', stations: 8, geolocated: 6, channels: 14 },
-    { source: 'SIIS', stations: 4, geolocated: 3, channels: 6 },
-  ],
-  by_band: [
-    { band: 'HF', stations: 2, channels: 3 },
-    { band: 'VHF', stations: 7, channels: 9 },
-    { band: 'UHF', stations: 5, channels: 5 },
-    { band: 'SHF', stations: 3, channels: 3 },
-    { band: 'EHF', stations: 0, channels: 0 },
-  ],
   by_operator: [
-    { operator: 'Operator A', stations: 8, channels: 14 },
-    { operator: 'Operator B', stations: 3, channels: 5 },
-    { operator: 'Nieprzypisane', stations: 1, channels: 1 },
+    { operator_key: 'orange', operator_name: 'Orange', sites: 1, matched: 1 },
+    { operator_key: 'play', operator_name: 'Play', sites: 1, matched: 0 },
+    { operator_key: 'plus', operator_name: 'Plus', sites: 1, matched: 0 },
   ],
-  by_region: [
-    { teryt_code: '02', name: 'dolnośląskie', stations: 4, geolocated: 3 },
-    { teryt_code: '14', name: 'mazowieckie', stations: 7, geolocated: 6 },
-    { teryt_code: null, name: 'Nieprzypisane', stations: 1, geolocated: 0 },
+  by_match_state: [
+    { match_state: 'MATCHED', sites: 1 },
+    { match_state: 'OPENCELLID_ONLY', sites: 1 },
+    { match_state: 'UKE_ONLY', sites: 1 },
   ],
-  quality: {
-    missing_location: 3,
-    missing_operator: 1,
-    unknown_quality: 2,
-    stale_sources: 1,
+  by_member_source: [
+    { source_key: 'OPENCELLID', members: 2 },
+    { source_key: 'UKE', members: 3 },
+  ],
+  by_location_precision: [
+    { location_precision: 'ESTIMATED', sites: 1 },
+    { location_precision: 'UKE_PERMIT', sites: 2 },
+  ],
+  freshness: {
+    source: 'BTS_MATCH',
+    data_freshness: 'HOURLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
   },
-  freshness: [
-    {
-      source: 'OPENCELLID',
-      data_freshness: 'DAILY',
-      last_success_at: FIXTURE_NOW,
-      stale: false,
-    },
-    {
-      source: 'OSM',
-      data_freshness: 'WEEKLY',
-      last_success_at: '2026-11-01T09:00:00Z',
-      stale: true,
-    },
-  ],
+}
+
+const TREND_STATIONS = [
+  3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 11, 12, 12, 12,
+  12, 12,
+]
+const TREND_GEOLOCATED = [
+  2, 2, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 9,
+]
+const TREND_CHANNELS = [
+  4, 5, 6, 6, 8, 8, 9, 10, 11, 11, 13, 13, 15, 15, 16, 17, 18, 18, 18, 20, 20,
+  20, 20, 20,
+]
+
+/** Deterministic monthly coverage points for `/analytics/coverage/trends`. */
+export function coverageTrends(months = 12) {
+  const points = Array.from({ length: 24 }, (_, index) => {
+    const monthIndex = 2025 * 12 + index
+    const year = Math.floor(monthIndex / 12)
+    const month = String((monthIndex % 12) + 1).padStart(2, '0')
+    return {
+      month: `${year}-${month}`,
+      snapshot_date: `${year}-${month}-14`,
+      stations: TREND_STATIONS[index],
+      geolocated: TREND_GEOLOCATED[index],
+      channels: TREND_CHANNELS[index],
+    }
+  }).slice(-months)
+
+  return { generated_at: FIXTURE_NOW, points }
 }
 
 export const propagationSummary = {
@@ -1325,9 +2046,14 @@ export const propagationDrapGrid = {
   features: [],
 }
 
+// Deterministic UUIDs: watchdog ids and watchlist `watchdog_id` are UUIDs in
+// the API contract.
+const WATCHDOG_WARSZAWA_ID = '11111111-1111-4111-8111-111111111111'
+const WATCHDOG_KRAKOW_ID = '22222222-2222-4222-8222-222222222222'
+
 export const watchdogs = [
   {
-    id: 'watchdog-1',
+    id: WATCHDOG_WARSZAWA_ID,
     name: 'Watchdog Warszawa',
     channel_type: 'DISCORD_WEBHOOK',
     target_endpoint:
@@ -1336,16 +2062,30 @@ export const watchdogs = [
     center: { lat: 52.2297, lon: 21.0122 },
     radius_meters: 50000,
     teryt_code: null,
+    station_id: null,
+    station_name: null,
+    bts_site_key: null,
+    bts_operator_key: null,
+    satellite_norad_id: null,
+    satellite_name: null,
+    satellite_min_elevation_deg: 10,
+    satellite_notify_before_min: 15,
     freq_min_hz: null,
     freq_max_hz: null,
     event_types: ['STATION_NEW', 'CHANNEL_CHANGED'],
     is_active: true,
+    quiet_hours_start_min: null,
+    quiet_hours_end_min: null,
+    quiet_hours_timezone: 'Europe/Warsaw',
+    digest_enabled: false,
+    digest_hour: 8,
+    last_digest_at: null,
     last_fired_at: '2026-12-14T10:00:00Z',
     created_at: '2026-10-01T10:00:00Z',
     updated_at: '2026-10-01T10:00:00Z',
   },
   {
-    id: 'watchdog-2',
+    id: WATCHDOG_KRAKOW_ID,
     name: 'Watchdog Kraków',
     channel_type: 'TELEGRAM',
     target_endpoint: null,
@@ -1353,10 +2093,24 @@ export const watchdogs = [
     center: { lat: 50.0647, lon: 19.945 },
     radius_meters: 25000,
     teryt_code: '126101',
+    station_id: null,
+    station_name: null,
+    bts_site_key: null,
+    bts_operator_key: null,
+    satellite_norad_id: null,
+    satellite_name: null,
+    satellite_min_elevation_deg: 10,
+    satellite_notify_before_min: 15,
     freq_min_hz: 430000000,
     freq_max_hz: 440000000,
     event_types: ['REPEATER_NEW', 'REPEATER_STATUS'],
     is_active: false,
+    quiet_hours_start_min: null,
+    quiet_hours_end_min: null,
+    quiet_hours_timezone: 'Europe/Warsaw',
+    digest_enabled: false,
+    digest_hour: 8,
+    last_digest_at: null,
     last_fired_at: null,
     created_at: '2026-11-01T10:00:00Z',
     updated_at: '2026-11-01T10:00:00Z',
@@ -1366,7 +2120,7 @@ export const watchdogs = [
 export const watchdogEvents = [
   {
     id: 'event-1',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'STATION_NEW',
     entity_type: 'STATION',
@@ -1381,7 +2135,7 @@ export const watchdogEvents = [
   },
   {
     id: 'event-2',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'CHANNEL_CHANGED',
     entity_type: 'CHANNEL',
@@ -1762,10 +2516,174 @@ export const dataStatus = {
   workers: adminWorkers,
 }
 
+export const adminSlo = {
+  generated_at: FIXTURE_NOW,
+  sources: {
+    total: 4,
+    fresh: 2,
+    stale: 1,
+    untried: 1,
+    fresh_percent: 50,
+    rows: [
+      {
+        source_key: 'RRL',
+        name: 'Rejestr RRL (UKE)',
+        last_success_at: '2026-12-14T06:00:00Z',
+        age_seconds: 21600,
+        stale_after_secs: 172800,
+        state: 'FRESH',
+      },
+      {
+        source_key: 'KRRIT',
+        name: 'KRRiT — rejestr koncesji',
+        last_success_at: '2026-12-10T06:00:00Z',
+        age_seconds: 367200,
+        stale_after_secs: 1209600,
+        state: 'FRESH',
+      },
+      {
+        source_key: 'PWP',
+        name: 'Pozwolenia PWP (UKE)',
+        last_success_at: '2026-11-10T12:00:00Z',
+        age_seconds: 2937600,
+        stale_after_secs: 2592000,
+        state: 'STALE',
+      },
+      {
+        source_key: 'UKE_NUMBERING',
+        name: 'Plan numeracji UKE',
+        last_success_at: null,
+        age_seconds: null,
+        stale_after_secs: 2592000,
+        state: 'UNTRIED',
+      },
+    ],
+  },
+  workers: {
+    total: 5,
+    healthy: 2,
+    unhealthy: 1,
+    unknown: 2,
+    healthy_percent: 40,
+    rows: [
+      {
+        worker: 'brandmeister',
+        last_success_at: '2026-12-14T11:59:30Z',
+        expected_interval_secs: 60,
+        age_seconds: 30,
+        healthy: true,
+        state: 'HEALTHY',
+      },
+      {
+        worker: 'bts-matcher',
+        last_success_at: '2026-12-14T11:45:00Z',
+        expected_interval_secs: 900,
+        age_seconds: 900,
+        healthy: true,
+        state: 'HEALTHY',
+      },
+      {
+        worker: 'sondehub',
+        last_success_at: '2026-12-14T11:50:00Z',
+        expected_interval_secs: 120,
+        age_seconds: 600,
+        healthy: false,
+        state: 'UNHEALTHY',
+      },
+      {
+        worker: 'repeaterbook',
+        last_success_at: null,
+        expected_interval_secs: 0,
+        age_seconds: null,
+        healthy: null,
+        state: 'NEVER_RUN',
+      },
+      {
+        worker: 'legacy-worker',
+        last_success_at: '2026-12-14T11:59:30Z',
+        expected_interval_secs: 0,
+        age_seconds: 30,
+        healthy: null,
+        state: 'UNKNOWN',
+      },
+    ],
+  },
+  ingest: {
+    window_hours: 24,
+    total_runs: 5,
+    succeeded: 3,
+    failed: 1,
+    running: 1,
+    success_percent: 75,
+    recent_failures: [
+      {
+        id: 99,
+        source_type: 'RRL',
+        snapshot_date: '2026-12-13',
+        finished_at: '2026-12-13T11:55:00Z',
+        error: 'download failed',
+      },
+    ],
+  },
+  backups: {
+    rpo_hours: 24,
+    stale_after_secs: 93600,
+    postgis: {
+      kind: 'POSTGIS',
+      status: 'SUCCESS',
+      started_at: '2026-12-14T10:55:00Z',
+      finished_at: '2026-12-14T11:00:00Z',
+      age_seconds: 3600,
+      size_bytes: 1073741824,
+      stale: false,
+      error: null,
+    },
+    seaweedfs: {
+      kind: 'SEAWEEDFS',
+      status: 'SUCCESS',
+      started_at: '2026-12-13T04:30:00Z',
+      finished_at: '2026-12-13T05:00:00Z',
+      age_seconds: 111600,
+      size_bytes: 524288000,
+      stale: true,
+      error: null,
+    },
+    recent_runs: [
+      {
+        id: 103,
+        kind: 'POSTGIS',
+        status: 'FAILED',
+        started_at: '2026-12-14T11:30:00Z',
+        finished_at: '2026-12-14T11:31:00Z',
+        size_bytes: null,
+        error: 'upload failed',
+      },
+      {
+        id: 102,
+        kind: 'POSTGIS',
+        status: 'SUCCESS',
+        started_at: '2026-12-14T10:55:00Z',
+        finished_at: '2026-12-14T11:00:00Z',
+        size_bytes: 1073741824,
+        error: null,
+      },
+      {
+        id: 101,
+        kind: 'SEAWEEDFS',
+        status: 'SUCCESS',
+        started_at: '2026-12-13T04:30:00Z',
+        finished_at: '2026-12-13T05:00:00Z',
+        size_bytes: 524288000,
+        error: null,
+      },
+    ],
+  },
+}
+
 export const adminAlertEvents = [
   {
     id: 'alert-1',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'STATION_NEW',
     entity_type: 'STATION',
@@ -1780,7 +2698,7 @@ export const adminAlertEvents = [
   },
   {
     id: 'alert-2',
-    watchdog_id: 'watchdog-1',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
     user_id: 'fixture-admin',
     event_type: 'REPEATER_STATUS',
     entity_type: 'REPEATER',
@@ -1792,6 +2710,192 @@ export const adminAlertEvents = [
     sent_at: '2026-12-14T11:00:00Z',
     error: null,
     created_at: '2026-12-14T10:59:00Z',
+  },
+]
+
+export const adminAuditEntries = [
+  {
+    id: 6,
+    actor_user_id: 'fixture-admin',
+    actor_username: 'anna',
+    action: 'POST /api/v1/admin/users',
+    target_type: 'users',
+    target_id: null,
+    outcome: 'SUCCESS',
+    detail: { method: 'POST', path: '/api/v1/admin/users' },
+    source_ip: '203.0.113.10',
+    created_at: '2026-12-14T11:45:00Z',
+  },
+  {
+    id: 5,
+    actor_user_id: 'fixture-admin',
+    actor_username: 'anna',
+    action: 'PATCH /api/v1/admin/users/:id',
+    target_type: 'users',
+    target_id: '550e8400-e29b-41d4-a716-446655440000',
+    outcome: 'SUCCESS',
+    detail: {
+      method: 'PATCH',
+      path: '/api/v1/admin/users/550e8400-e29b-41d4-a716-446655440000',
+    },
+    source_ip: '203.0.113.10',
+    created_at: '2026-12-14T09:15:00Z',
+  },
+  {
+    id: 4,
+    actor_user_id: 'fixture-user',
+    actor_username: 'marek',
+    action: 'DELETE /api/v1/admin/web-sdrs/:id',
+    target_type: 'web-sdrs',
+    target_id: '7',
+    outcome: 'DENIED',
+    detail: { method: 'DELETE', path: '/api/v1/admin/web-sdrs/7' },
+    source_ip: '198.51.100.24',
+    created_at: '2026-12-13T16:30:00Z',
+  },
+  {
+    id: 3,
+    actor_user_id: 'fixture-admin',
+    actor_username: 'anna',
+    action: 'PATCH /api/v1/admin/sources/:id',
+    target_type: 'sources',
+    target_id: null,
+    outcome: 'ERROR',
+    detail: { method: 'PATCH', path: '/api/v1/admin/sources/RRL' },
+    source_ip: '203.0.113.10',
+    created_at: '2026-12-13T10:05:00Z',
+  },
+  {
+    id: 2,
+    actor_user_id: 'fixture-admin',
+    actor_username: 'anna',
+    action: 'POST /api/v1/admin/bts/overrides',
+    target_type: 'bts',
+    target_id: null,
+    outcome: 'SUCCESS',
+    detail: { method: 'POST', path: '/api/v1/admin/bts/overrides' },
+    source_ip: '203.0.113.10',
+    created_at: '2026-12-12T14:20:00Z',
+  },
+  {
+    id: 1,
+    actor_user_id: null,
+    actor_username: 'anna',
+    action: 'DELETE /api/v1/admin/manual-imports/:id',
+    target_type: 'manual-imports',
+    target_id: '12',
+    outcome: 'SUCCESS',
+    detail: { method: 'DELETE', path: '/api/v1/admin/manual-imports/12' },
+    source_ip: null,
+    created_at: '2026-12-11T08:00:00Z',
+  },
+]
+
+export const adminRequestLogEntries = [
+  {
+    id: 7,
+    created_at: '2026-12-14T11:50:00Z',
+    user_id: 'fixture-admin',
+    username: 'anna',
+    method: 'GET',
+    route: '/api/v1/missing',
+    query: null,
+    query_keys: [],
+    status: 404,
+    duration_ms: 2,
+    response_bytes: 95,
+    source_ip: '203.0.113.10',
+    user_agent: 'fixture-agent/2.0',
+  },
+  {
+    id: 6,
+    created_at: '2026-12-14T11:45:00Z',
+    user_id: 'fixture-admin',
+    username: 'anna',
+    method: 'POST',
+    route: '/api/v1/admin/users',
+    query: null,
+    query_keys: [],
+    status: 201,
+    duration_ms: 42,
+    response_bytes: 512,
+    source_ip: '203.0.113.10',
+    user_agent: 'Mozilla/5.0 (X11; Linux x86_64) fixture/1.0',
+  },
+  {
+    id: 5,
+    created_at: '2026-12-14T09:15:00Z',
+    user_id: 'fixture-admin',
+    username: 'anna',
+    method: 'GET',
+    route: '/api/v1/auth/me',
+    query: 'token=[redacted]&q=Warszawa',
+    query_keys: ['q', 'token'],
+    status: 200,
+    duration_ms: 8,
+    response_bytes: 321,
+    source_ip: '203.0.113.10',
+    user_agent: 'fixture-agent/2.0',
+  },
+  {
+    id: 4,
+    created_at: '2026-12-13T16:30:00Z',
+    user_id: 'fixture-user',
+    username: 'marek',
+    method: 'DELETE',
+    route: '/api/v1/admin/web-sdrs/7',
+    query: null,
+    query_keys: [],
+    status: 403,
+    duration_ms: 3,
+    response_bytes: 87,
+    source_ip: '198.51.100.24',
+    user_agent: 'fixture-agent/2.0',
+  },
+  {
+    id: 3,
+    created_at: '2026-12-13T10:05:00Z',
+    user_id: 'fixture-admin',
+    username: 'anna',
+    method: 'GET',
+    route: '/api/v1/search',
+    query: 'q=Warszawa, "Centrum"',
+    query_keys: ['q'],
+    status: 500,
+    duration_ms: 1200,
+    response_bytes: null,
+    source_ip: '203.0.113.10',
+    user_agent: 'agent/1.0 (comma, "quote")',
+  },
+  {
+    id: 2,
+    created_at: '2026-12-12T14:20:00Z',
+    user_id: null,
+    username: null,
+    method: 'POST',
+    route: '/api/v1/auth/login',
+    query: null,
+    query_keys: [],
+    status: 401,
+    duration_ms: 4,
+    response_bytes: 61,
+    source_ip: null,
+    user_agent: null,
+  },
+  {
+    id: 1,
+    created_at: '2026-12-11T08:00:00Z',
+    user_id: 'fixture-admin',
+    username: 'anna',
+    method: 'GET',
+    route: '/api/v1/feeds/watchdogs/[redacted].atom',
+    query: 'token=[redacted]',
+    query_keys: ['token'],
+    status: 304,
+    duration_ms: 5,
+    response_bytes: null,
+    source_ip: '2001:db8::1',
+    user_agent: 'feed-reader/1.0',
   },
 ]
 
@@ -1957,3 +3061,4110 @@ export const btsAmbiguousCells = [
     ],
   },
 ]
+
+// ---------------------------------------------------------------------------
+// Universal dataset export fixture
+// ---------------------------------------------------------------------------
+
+const EXPORT_POINT_FORMATS = ['json', 'csv', 'geojson', 'kml', 'gpx']
+const EXPORT_TABULAR_FORMATS = ['json', 'csv']
+
+function exportParam(name, kind = 'string', values = []) {
+  return { name, kind, required: false, values }
+}
+
+const EXPORT_PARAMS = {
+  limit: exportParam('limit', 'number'),
+  bbox: exportParam('bbox', 'bbox'),
+  q: exportParam('q'),
+}
+
+export const exportManifest = {
+  generated_at: FIXTURE_NOW,
+  resources: [
+    {
+      key: 'stations',
+      label: 'Stacje UKE',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('kind'),
+        exportParam('status'),
+        exportParam('source_type'),
+        exportParam('freq_min_hz', 'number'),
+        exportParam('freq_max_hz', 'number'),
+        exportParam('as_of', 'date'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-repeaters',
+      label: 'Przemienniki (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'BrandMeister / FM Poland public data',
+      attribution:
+        'Dane: BrandMeister (https://brandmeister.network/); FM Poland (https://fm-poland.pl/)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('source_type'),
+        exportParam('status'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-sondes',
+      label: 'Sondy meteo (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'SondeHub public data',
+      attribution: 'Dane: SondeHub (https://sondehub.org/)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('status'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-aprs',
+      label: 'APRS (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Amateur radio / APRS-IS',
+      attribution: 'APRS-IS / T2POLAND',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('packet_type', 'enum', [
+          'POSITION',
+          'WEATHER',
+          'TELEMETRY',
+          'STATUS',
+          'OBJECT',
+          'ITEM',
+          'OTHER',
+        ]),
+        exportParam('since', 'number'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'live-mesh',
+      label: 'Węzły mesh (live)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Public MQTT metadata (MeshMap.net / MeshCore Map)',
+      attribution:
+        'Meshtastic MQTT via MeshMap.net (https://meshmap.net/); MeshCore Map (https://map.meshcore.io/)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('source', 'enum', ['MESHTASTIC', 'MESHCORE']),
+        exportParam('role', 'enum', [
+          'CLIENT',
+          'CLIENT_BASE',
+          'CLIENT_MUTE',
+          'CLIENT_HIDDEN',
+          'ROUTER',
+          'ROUTER_CLIENT',
+          'ROUTER_LATE',
+          'REPEATER',
+          'ROOM_SERVER',
+          'TRACKER',
+          'SENSOR',
+          'TAK',
+          'REPEATER_LATE',
+          'LOST_AND_FOUND',
+          'UNKNOWN',
+        ]),
+        exportParam('status', 'enum', [
+          'CLIENT',
+          'CLIENT_BASE',
+          'CLIENT_MUTE',
+          'CLIENT_HIDDEN',
+          'ROUTER',
+          'ROUTER_CLIENT',
+          'ROUTER_LATE',
+          'REPEATER',
+          'ROOM_SERVER',
+          'TRACKER',
+          'SENSOR',
+          'TAK',
+          'REPEATER_LATE',
+          'LOST_AND_FOUND',
+          'UNKNOWN',
+        ]),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'web-sdrs',
+      label: 'Odbiorniki WebSDR',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Receiver metadata; directory reuse requires permission',
+      attribution: 'WebSDR.org / PA3FWM / KiwiSDR / receiver operator',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.bbox,
+        exportParam('status'),
+        exportParam('sdr_type'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/operators',
+      label: 'Operatorzy telekomunikacyjni',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC0 1.0',
+      attribution: 'Urząd Komunikacji Elektronicznej',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('source'),
+        exportParam('status', 'enum', ['active', 'removed']),
+        EXPORT_PARAMS.q,
+        exportParam('nip'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/equipment',
+      label: 'Rejestr urządzeń radiowych',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC BY 4.0',
+      attribution: 'Urząd Komunikacji Elektronicznej',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('source'),
+        exportParam('status'),
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/numbering',
+      label: 'Plany numeracji UKE',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC0 1.0',
+      attribution: 'Urząd Komunikacji Elektronicznej',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('category', 'enum', ['PSTN', 'PLMN', 'MNC']),
+        exportParam('provider'),
+        exportParam('zone'),
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/dab',
+      label: 'Radiofonia DAB+',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji radiofonicznych pracujących w służbie radiodyfuzyjnej (DAB+), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('voivodeship'),
+        exportParam('network'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/dvb',
+      label: 'Telewizja DVB-T',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE) — Wykazy pozwoleń radiowych dla stacji telewizyjnych pracujących w służbie radiodyfuzyjnej (DVB-T/T2), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('voivodeship'),
+        exportParam('network'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/air-quality',
+      label: 'Jakość powietrza GIOŚ',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 4.0',
+      attribution: 'Źródło danych: GIOŚ - EKOINFONET',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('aqi', 'number'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/amateur',
+      label: 'Sieci amatorskie',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'Zależna od sieci (PZK / AllStarLink / BrandMeister / M17)',
+      attribution:
+        'Dane: przemienniki.net / PZK; AllStarLink (CC BY-SA 4.0); BrandMeister; M17 Project / DVRef',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('network'),
+        exportParam('mode'),
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        exportParam('status'),
+        exportParam('country'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/maritime',
+      label: 'Dane morskie (SIPAM)',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'CC BY 3.0 PL',
+      attribution:
+        'Źródło: SIPAM – System Informacji Przestrzennej Administracji Morskiej (CC BY 3.0 PL)',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('type', 'enum', [
+          'wreck',
+          'restricted_zone',
+          'traffic_route',
+          'cable_pipeline',
+          'safety_zone',
+          'wind_farm',
+          'investment_permit',
+        ]),
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.bbox,
+        exportParam('status'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'open-data/atlas',
+      label: 'Sondy RIPE Atlas',
+      formats: EXPORT_POINT_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: true,
+      license: 'RIPE Atlas Service Terms v3.5',
+      attribution: 'RIPE Atlas, RIPE NCC',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('status', 'enum', [
+          'connected',
+          'disconnected',
+          'abandoned',
+          'never_connected',
+          'written_off',
+          'all',
+        ]),
+        exportParam('country'),
+        EXPORT_PARAMS.bbox,
+        EXPORT_PARAMS.q,
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'satellites',
+      label: 'Katalog satelitów',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CelesTrak GP usage policy / SatNOGS DB CC BY-SA 4.0',
+      attribution:
+        'CelesTrak / Dr. T.S. Kelso; SatNOGS DB contributors / Libre Space Foundation',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        EXPORT_PARAMS.q,
+        exportParam('category'),
+        exportParam('status', 'enum', [
+          'IN_ORBIT',
+          'FUTURE',
+          'RE_ENTERED',
+          'LAUNCH_FAILED',
+          'UNKNOWN',
+        ]),
+        exportParam('norad_id', 'number'),
+        exportParam('freq_hz', 'number'),
+        exportParam('freq_min_hz', 'number'),
+        exportParam('freq_max_hz', 'number'),
+        exportParam('direction', 'enum', ['any', 'uplink', 'downlink']),
+        exportParam('mode'),
+        exportParam('has_transponders', 'enum', ['true', 'false']),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'analytics/coverage',
+      label: 'Pokrycie (analityka)',
+      formats: EXPORT_TABULAR_FORMATS,
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: 'CC BY 4.0',
+      attribution:
+        'Źródło danych: Urząd Komunikacji Elektronicznej (UKE), CC BY 4.0; dane przetworzone przez RF Platform.',
+      available: true,
+      unavailable_reason: null,
+      params: [
+        exportParam('band', 'enum', ['HF', 'VHF', 'UHF', 'SHF', 'EHF']),
+        exportParam('region', 'enum', [
+          '02',
+          '04',
+          '06',
+          '08',
+          '10',
+          '12',
+          '14',
+          '16',
+          '18',
+          '20',
+          '22',
+          '24',
+          '26',
+          '28',
+          '30',
+          '32',
+          'none',
+        ]),
+        exportParam('operator'),
+        exportParam('source'),
+        EXPORT_PARAMS.limit,
+      ],
+    },
+    {
+      key: 'bts',
+      label: 'Stacje bazowe BTS',
+      formats: [],
+      max_rows: 5000,
+      default_rows: 1000,
+      geometry: false,
+      license: null,
+      attribution: null,
+      available: false,
+      unavailable_reason:
+        'Eksport plikowy BTS jest wstrzymany do czasu prawnej decyzji BTS-D08 (licencja CC BY-SA 4.0 i zasada izolacji surowych źródeł).',
+      params: [],
+    },
+  ],
+}
+
+// ---------------------------------------------------------------------------
+// Wave 3 personal saved map views and favorites
+// ---------------------------------------------------------------------------
+
+export const savedMapViews = [
+  {
+    id: 'view-krakow',
+    name: 'Kraków — stacje',
+    query: 'station=station-2&layers=stations&panel=stations',
+    created_at: FIXTURE_NOW,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    id: 'view-bts',
+    name: 'BTS — warstwa',
+    query: 'layers=bts',
+    created_at: '2026-12-13T12:00:00Z',
+    updated_at: '2026-12-13T12:00:00Z',
+  },
+  {
+    id: 'view-wave7-enriched',
+    name: 'Sieć — warstwy rozszerzone',
+    query:
+      'layers=network-performance,network-coverage,network-asn-presence,network-outage-events,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0',
+    created_at: '2026-12-14T12:00:00Z',
+    updated_at: '2026-12-14T12:00:00Z',
+  },
+]
+
+export const favorites = [
+  {
+    entity_type: 'STATION',
+    entity_key: 'station-1',
+    label: 'Warszawa RRL',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: FIXTURE_NOW,
+  },
+  {
+    entity_type: 'BTS_SITE',
+    entity_key: 'uke:1111111111111111',
+    label: 'uke:1111111111111111',
+    subtitle: 'orange',
+    available: true,
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    entity_type: 'REPEATER',
+    entity_key: 'repeater-1',
+    label: 'SP5E2E',
+    subtitle: 'Warszawa',
+    available: true,
+    created_at: '2026-12-14T11:00:00Z',
+  },
+  {
+    entity_type: 'STATION',
+    entity_key: 'station-stale',
+    label: null,
+    subtitle: null,
+    available: false,
+    created_at: '2026-12-12T12:00:00Z',
+  },
+]
+
+// ---------------------------------------------------------------------------
+// Wave 5 notification center and user preferences
+// ---------------------------------------------------------------------------
+
+export const notificationPreferences = {
+  toast_enabled: true,
+  sound_enabled: false,
+  default_map_query: null,
+  frequency_unit: 'auto',
+  distance_unit: 'km',
+  updated_at: FIXTURE_NOW,
+}
+
+export const FLAG_UPDATE_TIME = '2026-12-14T12:30:00Z'
+
+export const featureFlags = [
+  {
+    key: 'experimental_map_layers',
+    enabled: false,
+    description:
+      'Pokazuj eksperymentalne warstwy mapy (BTS klastry/heatmapa, siatka Maidenhead, offline pack).',
+    updated_by_username: null,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    key: 'maintenance_mode',
+    enabled: false,
+    description:
+      'Tryb konserwacji: zwykli użytkownicy widzą komunikat, API zwraca 503 (admini mają dostęp).',
+    updated_by_username: null,
+    updated_at: FIXTURE_NOW,
+  },
+  {
+    key: 'read_only_mode',
+    enabled: false,
+    description:
+      'Tryb tylko do odczytu: mutacje zwykłych użytkowników zwracają 503 (admini mogą zapisywać).',
+    updated_by_username: null,
+    updated_at: FIXTURE_NOW,
+  },
+]
+
+export const notifications = [
+  {
+    id: 'notification-station-new',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
+    watchdog_name: 'Watchdog Warszawa',
+    event_type: 'STATION_NEW',
+    entity_type: 'STATION',
+    entity_id: 'station-1',
+    title: 'Nowa stacja: Warszawa RRL',
+    body: 'Wykryto nową stację Warszawa RRL w obszarze watchdoga.',
+    status: 'UNREAD',
+    read_at: null,
+    dismissed_at: null,
+    created_at: '2026-12-14T11:45:00Z',
+  },
+  {
+    id: 'notification-bts-new',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
+    watchdog_name: 'Watchdog Warszawa',
+    event_type: 'BTS_NEW',
+    entity_type: 'BTS_SITE',
+    entity_id: 'uke:1111111111111111',
+    title: 'Nowy BTS: Orange',
+    body: 'Matcher wykrył nową stację bazową Orange w obszarze watchdoga.',
+    status: 'UNREAD',
+    read_at: null,
+    dismissed_at: null,
+    created_at: '2026-12-14T11:30:00Z',
+  },
+  {
+    id: 'notification-station-changed',
+    watchdog_id: WATCHDOG_KRAKOW_ID,
+    watchdog_name: 'Watchdog Kraków',
+    event_type: 'STATION_CHANGED',
+    entity_type: 'STATION',
+    entity_id: 'station-2',
+    title: 'Zmiana stacji: Kraków RRL',
+    body: 'Parametry stacji Kraków RRL zmieniły się od ostatniego skanu.',
+    status: 'UNREAD',
+    read_at: null,
+    dismissed_at: null,
+    created_at: '2026-12-14T11:15:00Z',
+  },
+  {
+    id: 'notification-repeater-status',
+    watchdog_id: WATCHDOG_KRAKOW_ID,
+    watchdog_name: 'Watchdog Kraków',
+    event_type: 'REPEATER_STATUS',
+    entity_type: 'REPEATER',
+    entity_id: 'repeater-1',
+    title: 'Zmiana statusu przemiennika SP5E2E',
+    body: 'Przemiennik SP5E2E zmienił status na ONLINE.',
+    status: 'READ',
+    read_at: '2026-12-14T10:30:00Z',
+    dismissed_at: null,
+    created_at: '2026-12-14T10:00:00Z',
+  },
+  {
+    id: 'notification-satellite-pass',
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
+    watchdog_name: 'Watchdog Warszawa',
+    event_type: 'SATELLITE_PASS',
+    entity_type: 'SATELLITE',
+    entity_id: '25544',
+    title: 'Przelot satelity ISS',
+    body: 'Satelita ISS przeleci nad Twoją lokalizacją.',
+    status: 'DISMISSED',
+    read_at: '2026-12-13T09:00:00Z',
+    dismissed_at: '2026-12-13T09:05:00Z',
+    created_at: '2026-12-13T08:00:00Z',
+  },
+]
+
+// ---------------------------------------------------------------------------
+// Wave 6 network cities, facilities, IXPs and sources
+// ---------------------------------------------------------------------------
+
+export const networkSources = [
+  {
+    key: 'GEONAMES',
+    name: 'GeoNames',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution: '© GeoNames (https://www.geonames.org/)',
+    terms_url: 'https://www.geonames.org/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 1200,
+    data_available: true,
+  },
+  {
+    key: 'GHSL_UCDB',
+    name: 'GHSL UCDB',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      '© European Union, Joint Research Centre — GHSL Urban Centre Database R2024A (CC BY 4.0)',
+    terms_url: 'https://ghsl.jrc.ec.europa.eu/ghs_ucdb_2024.php',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 400,
+    data_available: true,
+  },
+  {
+    key: 'OSM',
+    name: 'OpenStreetMap',
+    category: 'NETWORK_INFRA',
+    license: 'ODbL',
+    attribution: '© OpenStreetMap contributors',
+    terms_url: 'https://www.openstreetmap.org/copyright',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 800,
+    data_available: true,
+  },
+  {
+    key: 'PEERINGDB',
+    name: 'PeeringDB',
+    category: 'NETWORK_INFRA',
+    license:
+      'PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)',
+    attribution: 'PeeringDB',
+    terms_url: 'https://www.peeringdb.com/aup',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-14T03:00:00Z',
+    stale: false,
+    record_count: 50,
+    data_available: true,
+  },
+  {
+    key: 'EUROSTAT_GISCO',
+    name: 'Eurostat GISCO',
+    category: 'NETWORK_INFRA',
+    license:
+      'Eurostat/GISCO non-commercial use (© EuroGeographics for the administrative boundaries)',
+    attribution:
+      '© EuroGeographics for the administrative boundaries; Eurostat/GISCO',
+    terms_url:
+      'https://ec.europa.eu/eurostat/web/gisco/geodata/statistical-units',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 200,
+    data_available: true,
+  },
+  {
+    key: 'WIKIDATA',
+    name: 'Wikidata',
+    category: 'NETWORK_INFRA',
+    license: 'CC0 1.0',
+    attribution: 'Wikidata (https://www.wikidata.org/)',
+    terms_url: 'https://www.wikidata.org/wiki/Wikidata:Licensing',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'MONTHLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 30,
+    data_available: true,
+  },
+  {
+    key: 'FUTURE_SOURCE',
+    name: 'Future research source',
+    category: 'NETWORK_INFRA',
+    license: 'Research licence pending',
+    attribution: 'Future source',
+    terms_url: 'https://example.test/future-terms',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'MANUAL',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'EMODNET_HA',
+    name: 'EMODnet Human Activities',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'EMODnet Human Activities (CC BY 4.0). This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer.',
+    terms_url:
+      'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 320,
+    data_available: true,
+  },
+  {
+    key: 'WORLD_BANK_BANDWIDTH',
+    name: 'World Bank Open Data (ITU)',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'International Telecommunication Union (ITU) via World Bank Open Data (CC BY 4.0)',
+    terms_url:
+      'https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 80,
+    data_available: true,
+  },
+  {
+    key: 'MLAB_NDT',
+    name: 'M-Lab NDT',
+    category: 'NETWORK_INFRA',
+    license: 'CC0 1.0',
+    attribution: 'The M-Lab NDT Dataset',
+    terms_url: 'https://www.measurementlab.net/data/ndt/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 50,
+    data_available: true,
+  },
+  {
+    key: 'OOKLA_OPEN',
+    name: 'Speedtest by Ookla',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY-NC-SA 4.0',
+    attribution:
+      'Speedtest by Ookla Global Fixed and Mobile Network Performance Map Tiles (CC BY-NC-SA 4.0)',
+    terms_url: 'https://github.com/teamookla/ookla-open-data',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 30,
+    data_available: true,
+  },
+  {
+    key: 'OPEN_FIBRE_DATA',
+    name: 'Open Fibre Data Standard',
+    category: 'NETWORK_INFRA',
+    license: 'Per-dataset licence — verify before enabling',
+    attribution: 'Open Fibre Data Standard publishers',
+    terms_url: 'https://standard.ofds.info/en/latest/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'ROUTEVIEWS',
+    name: 'RouteViews BGP observations',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution: 'RouteViews (University of Oregon)',
+    terms_url: 'https://www.routeviews.org/routeviews/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 9,
+    data_available: true,
+  },
+  {
+    key: 'RIPE_RIS',
+    name: 'RIPE NCC Routing Information Service (RIS)',
+    category: 'NETWORK_INFRA',
+    license:
+      'RIPE NCC RIS / RIPE Data Repository Terms and Conditions (research/network operation, non-commercial; no redistribution)',
+    attribution: 'RIPE NCC RIS',
+    terms_url:
+      'https://www.ripe.net/about-us/legal/ripe-data-repository-terms-and-conditions',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'RIPESTAT',
+    name: 'RIPE NCC RIPEstat',
+    category: 'NETWORK_INFRA',
+    license:
+      'RIPE NCC RIPEstat Service Terms and Conditions (research/analysis; no re-packaging/compiling/redistribution)',
+    attribution: 'RIPE NCC RIPEstat',
+    terms_url:
+      'https://www.ripe.net/about-us/legal/ripestat-service-terms-and-conditions',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'RPKI_RIPE',
+    name: 'RIPE NCC RPKI repository',
+    category: 'NETWORK_INFRA',
+    license:
+      'RIPE NCC Certification Repository T&C (validation/scientific research only, no redistribution)',
+    attribution: 'RIPE NCC RPKI',
+    terms_url:
+      'https://www.ripe.net/manage-ips-and-asns/resource-management/rpki/legal/ripe-ncc-certification-repository-terms-and-conditions/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'BGP_TOOLS',
+    name: 'bgp.tools',
+    category: 'NETWORK_INFRA',
+    license: 'Free API/bulk under ToS; no formal open license',
+    attribution: 'bgp.tools',
+    terms_url: 'https://bgp.tools/kb/api',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'TOPOLOGY_ZOO',
+    name: 'Internet Topology Zoo',
+    category: 'NETWORK_INFRA',
+    license: 'Per-dataset license to verify (historical topology archive)',
+    attribution: 'Internet Topology Zoo',
+    terms_url: 'http://www.topology-zoo.org/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'CAIDA_AS_RANK',
+    name: 'CAIDA ASRank',
+    category: 'NETWORK_INFRA',
+    license:
+      'CAIDA Acceptable Use Agreement (non-profit research/education; no redistribution)',
+    attribution: 'CAIDA ASRank (University of California San Diego)',
+    terms_url: 'https://www.caida.org/about/legal/aua/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'CAIDA_ITDK',
+    name: 'CAIDA ITDK',
+    category: 'NETWORK_INFRA',
+    license: 'CAIDA AUA; newer ITDK restricted/access request',
+    attribution: 'CAIDA ITDK (University of California San Diego)',
+    terms_url: 'https://catalog.caida.org/dataset/ark_itdk',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'CLOUDFLARE_RADAR',
+    name: 'Cloudflare Radar',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY-NC 4.0',
+    attribution: 'Cloudflare Radar (https://radar.cloudflare.com/)',
+    terms_url: 'https://developers.cloudflare.com/radar/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 8,
+    data_available: true,
+  },
+  {
+    key: 'OONI',
+    name: 'OONI aggregated network interference',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY-NC-SA 4.0',
+    attribution:
+      'Open Observatory of Network Interference (OONI) — data CC BY-NC-SA 4.0',
+    terms_url: 'https://github.com/ooni/license/blob/master/data/LICENSE.md',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'MONTHLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'PCH_IXP_DIRECTORY',
+    name: 'PCH IXP Directory',
+    category: 'NETWORK_INFRA',
+    license:
+      'CC BY-NC-SA 3.0 Unported (PCH API data; site footer CC BY-NC-SA 4.0; non-commercial, attribution, share-alike)',
+    attribution: 'PCH IXP Directory (https://www.pch.net/ixp/data) — CC BY-NC-SA',
+    terms_url: 'https://www.pch.net/ixp/data',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 2,
+    data_available: true,
+  },
+  {
+    key: 'IODA',
+    name: 'IODA (Internet Outage Detection and Analysis)',
+    category: 'NETWORK_INFRA',
+    license:
+      'No formal open license — Copyright Georgia Tech Research Corporation; written permission required',
+    attribution: 'IODA, Georgia Institute of Technology',
+    terms_url: 'https://api.ioda.inetintel.cc.gatech.edu/v2/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'IXP_TRAFFIC_OPTIONAL',
+    name: 'IXP traffic statistics (per-IXP agreement)',
+    category: 'NETWORK_INFRA',
+    license:
+      'Per-IXP written agreement (IX-API partner/contract; public stats pages have no verified open licence)',
+    attribution: 'Per-IXP (do ustalenia w umowie)',
+    terms_url: 'https://www.ix-api.net/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'ISOC_PULSE',
+    name: 'Internet Society Pulse',
+    category: 'NETWORK_INFRA',
+    license:
+      'Internet Society Pulse T&C (non-commercial, aggregated only, no resale/sublicense)',
+    attribution: 'Provided by Internet Society — Pulse',
+    terms_url: 'https://pulse.internetsociety.org/terms',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'ARCEP_COVERAGE',
+    name: 'ARCEP Mon réseau mobile coverage',
+    category: 'NETWORK_INFRA',
+    license: 'Licence Ouverte / Open Licence (Etalab)',
+    attribution:
+      'ARCEP — Mon réseau mobile / données ouvertes (data.gouv.fr, Licence Ouverte)',
+    terms_url: 'https://www.data.gouv.fr/datasets/mon-reseau-mobile',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 11,
+    data_available: true,
+  },
+  {
+    key: 'OFCOM_CONNECTED_NATIONS',
+    name: 'Ofcom Connected Nations',
+    category: 'NETWORK_INFRA',
+    license: 'Open Government Licence v3.0',
+    attribution: '© Ofcom — Connected Nations (Open Government Licence v3.0)',
+    terms_url: 'https://www.ofcom.org.uk/about-ofcom/our-research/opendata',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 6,
+    data_available: true,
+  },
+  {
+    key: 'RTR_BROADBAND_ATLAS',
+    name: 'RTR Breitbandatlas coverage',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 3.0 AT',
+    attribution: 'Breitbandatlas — © RTR-GmbH / Breitbandbüro (CC BY 3.0 AT)',
+    terms_url: 'https://www.data.gv.at/breitbandatlas',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 5,
+    data_available: true,
+  },
+  {
+    key: 'ANACOM_COVERAGE',
+    name: 'ANACOM fixed broadband coverage',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'ANACOM — Cobertura da Rede Fixa de Comunicações Eletrónicas (GEO.ANACOM, CC BY 4.0)',
+    terms_url:
+      'https://dados.gov.pt/datasets/cobertura-da-rede-fixa-de-comunicacoes-eletronicas',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 4,
+    data_available: true,
+  },
+  {
+    key: 'IT_AGCOM_COVERAGE',
+    name: 'AGCOM BroadbandMap coverage',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'BroadbandMap di Agcom — Autorità per le garanzie nelle comunicazioni (CC BY 4.0)',
+    terms_url: 'https://www.agcom.it/termini-e-condizioni',
+    enabled: false,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'QUARTERLY',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'EU_BROADBAND_COVERAGE',
+    name: 'EU Open Data Portal broadband coverage',
+    category: 'NETWORK_INFRA',
+    license: 'Per-dataset EU Open Data Portal terms to verify',
+    attribution: 'European Commission / EU Open Data Portal',
+    terms_url: 'https://data.europa.eu/en',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'EU_DESI_DIGITAL_DECADE',
+    name: 'DESI / Digital Decade',
+    category: 'NETWORK_INFRA',
+    license: 'Per-document/Eurostat terms to verify',
+    attribution: 'European Commission — DESI / Digital Decade',
+    terms_url:
+      'https://digital-decade-desi.digital-strategy.ec.europa.eu/',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'EU_NATIONAL_COVERAGE',
+    name: 'National regulatory coverage portals',
+    category: 'NETWORK_INFRA',
+    license:
+      'Per-country portal terms to verify/outreach (DE BNetzA, ES, IE ComReg, NL, BE BIPT, PL UKE, Nordics)',
+    attribution: 'National regulatory/coverage portals (per country)',
+    terms_url: 'https://data.europa.eu/en',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: false,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale: true,
+    record_count: 0,
+    data_available: false,
+  },
+  {
+    key: 'TEST_ENERGY_DISCLOSURE',
+    name: 'Synthetic facility energy disclosure (fixture)',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0 (synthetic fixture)',
+    attribution:
+      'Synthetic energy disclosure for fixture tests — dane wyłącznie testowe',
+    terms_url: 'https://example.test/energy/terms',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 3,
+    data_available: true,
+  },
+  {
+    key: 'WRI_AQUEDUCT',
+    name: 'WRI Aqueduct 4.0 water risk',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'Source: WRI Aqueduct 4.0 (World Resources Institute, CC BY 4.0)',
+    terms_url: 'https://www.wri.org/aqueduct/faq',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'GLOBAL_SOLAR_ATLAS',
+    name: 'Global Solar Atlas 2.0',
+    category: 'NETWORK_INFRA',
+    license:
+      'CC BY 4.0 (World Bank/Solargis with mandatory World Bank terms and attribution)',
+    attribution:
+      'Data/information/map obtained from the Global Solar Atlas 2.0 (Solargis s.r.o. for World Bank Group/ESMAP, CC BY 4.0)',
+    terms_url: 'https://globalsolaratlas.info/support/terms-of-use',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'GLOBAL_WIND_ATLAS',
+    name: 'Global Wind Atlas 4.0',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0 (DTU/World Bank)',
+    attribution:
+      'Data/information/map obtained from the Global Wind Atlas 4.0 (DTU Wind and Energy Systems/World Bank Group/ESMAP, CC BY 4.0)',
+    terms_url: 'https://globalwindatlas.info/en/about/TermsOfUse',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+  {
+    key: 'WRI_POWER_PLANTS',
+    name: 'Global Power Plant Database v1.3.0',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution:
+      'Global Energy Observatory, Google, KTH Royal Institute of Technology in Stockholm, Enipedia, World Resources Institute. 2021. Global Power Plant Database v1.3.0 (CC BY 4.0)',
+    terms_url:
+      'https://datasets.wri.org/datasets/global-power-plant-database',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: FIXTURE_NOW,
+    stale: false,
+    record_count: 1,
+    data_available: true,
+  },
+]
+
+export const networkCities = [
+  {
+    id: 1,
+    city_key: 'pl:testowo-1',
+    name: 'Testowo',
+    country_code: 'PL',
+    lat: 52.2297,
+    lon: 21.0122,
+    population: 123456,
+    population_year: 2024,
+    timezone: 'Europe/Warsaw',
+    facility_count: 1,
+    ixp_count: 1,
+    operator_count: 1,
+    boundary_count: 1,
+    declared_ixp_speed_mbps: 140000,
+    declared_ixp_port_count: 2,
+    sources: ['GEONAMES', 'OSM', 'PEERINGDB'],
+    active: true,
+  },
+  {
+    id: 2,
+    city_key: 'de:testburg-2',
+    name: 'Testburg',
+    country_code: 'DE',
+    lat: 52.52,
+    lon: 13.405,
+    population: 654321,
+    population_year: 2024,
+    timezone: 'Europe/Berlin',
+    facility_count: 0,
+    ixp_count: 0,
+    operator_count: 0,
+    boundary_count: 1,
+    declared_ixp_speed_mbps: 0,
+    declared_ixp_port_count: 0,
+    sources: ['GEONAMES', 'GHSL_UCDB'],
+    active: true,
+  },
+]
+
+export const networkFacilities = [
+  {
+    id: 100,
+    name: 'Test Data Center A',
+    operator_name: 'Test Operator',
+    city_id: 1,
+    city_name: 'Testowo',
+    country_code: 'PL',
+    facility_type: 'DATACENTER',
+    status: 'ACTIVE',
+    location_precision: 'EXACT_PUBLIC',
+    lat: 52.23,
+    lon: 21.01,
+    net_count: 30,
+    ix_count: 2,
+    carrier_count: 5,
+    declared_ixp_speed_mbps: 140000,
+    operational_ixp_speed_mbps: 100000,
+    declared_ixp_port_count: 2,
+    source_key: 'PEERINGDB',
+    fetched_at: FIXTURE_NOW,
+  },
+]
+
+export const networkIxps = [
+  {
+    id: 200,
+    name: 'TEST-IX-A',
+    operator_name: 'Test IX Operator',
+    city_id: 1,
+    city_name: 'Testowo',
+    country_code: 'PL',
+    status: 'ACTIVE',
+    location_precision: 'CITY',
+    lat: 52.2297,
+    lon: 21.0122,
+    net_count: 120,
+    fac_count: 4,
+    declared_speed_mbps: 140000,
+    operational_speed_mbps: 100000,
+    declared_port_count: 2,
+    operational_port_count: 1,
+    rs_peer_port_count: 1,
+    source_key: 'PEERINGDB',
+    fetched_at: FIXTURE_NOW,
+  },
+]
+
+export const networkOperators = [
+  {
+    id: 300,
+    name: 'AS64500 Test Network',
+    asn: 64500,
+    operator_type: 'NETWORK',
+    country_code: 'PL',
+    info_traffic: '1-5Gbps',
+    info_scope: 'Europe',
+    info_types: ['NSP'],
+    info_prefixes4: 100,
+    info_prefixes6: 20,
+    facility_count: 3,
+    ixp_count: 1,
+    declared_ixp_speed_mbps: 140000,
+    source_key: 'PEERINGDB',
+  },
+]
+
+export const networkCityDetails = {
+  1: {
+    city: networkCities[0],
+    boundaries: [
+      {
+        id: 10,
+        name: 'Testowo — granica administracyjna',
+        boundary_type: 'ADMIN',
+        country_code: 'PL',
+        admin_code: '146501',
+        nuts_code: 'PL911',
+        lau_code: null,
+        teryt_code: '146501',
+        population: 123456,
+        area_km2: 100.5,
+        source_key: 'EUROSTAT_GISCO',
+      },
+    ],
+    facilities: networkFacilities,
+    ixps: networkIxps,
+    operators: networkOperators,
+    sources: networkCities[0].sources,
+  },
+  2: {
+    city: networkCities[1],
+    boundaries: [
+      {
+        id: 20,
+        name: 'Testburg — granica administracyjna',
+        boundary_type: 'ADMIN',
+        country_code: 'DE',
+        admin_code: '11000',
+        nuts_code: 'DE300',
+        lau_code: null,
+        teryt_code: null,
+        population: 654321,
+        area_km2: 891.7,
+        source_key: 'EUROSTAT_GISCO',
+      },
+    ],
+    facilities: [],
+    ixps: [],
+    operators: [],
+    sources: networkCities[1].sources,
+  },
+}
+
+export const networkAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  totals: {
+    cities: 2,
+    boundaries: 2,
+    facilities: 1,
+    ixps: 1,
+    operators: 1,
+    facility_operators: 1,
+    ixp_members: 120,
+    declared_ixp_speed_mbps: 140000,
+    operational_ixp_speed_mbps: 100000,
+    declared_ixp_port_count: 2,
+  },
+  traffic_classes: [
+    { info_traffic: '1-5Gbps', networks: 12 },
+    { info_traffic: '100+Tbps', networks: 1 },
+  ],
+  by_country: [
+    {
+      country_code: 'PL',
+      country_name_pl: 'Polska',
+      cities: 1,
+      boundaries: 1,
+      facilities: 1,
+      ixps: 1,
+      operators: 1,
+      declared_ixp_speed_mbps: 140000,
+    },
+    {
+      country_code: 'DE',
+      country_name_pl: 'Niemcy',
+      cities: 1,
+      boundaries: 1,
+      facilities: 0,
+      ixps: 0,
+      operators: 0,
+      declared_ixp_speed_mbps: 0,
+    },
+  ],
+  top_cities: networkCities,
+  by_source: [
+    { source_key: 'GEONAMES', record_count: 1200, data_available: true, stale: false },
+    { source_key: 'GHSL_UCDB', record_count: 400, data_available: true, stale: false },
+    { source_key: 'OSM', record_count: 800, data_available: true, stale: false },
+    { source_key: 'PEERINGDB', record_count: 50, data_available: true, stale: false },
+    {
+      source_key: 'EUROSTAT_GISCO',
+      record_count: 200,
+      data_available: true,
+      stale: false,
+    },
+    { source_key: 'WIKIDATA', record_count: 30, data_available: true, stale: false },
+  ],
+  freshness: networkSources,
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 network routes, landing points, connectivity and bandwidth
+// ---------------------------------------------------------------------------
+
+function networkSourceByKey(key) {
+  const source = networkSources.find((item) => item.key === key)
+  if (!source) {
+    throw new Error(`missing fixture network source: ${key}`)
+  }
+  return source
+}
+
+function networkAttributionByKey(key) {
+  const source = networkSourceByKey(key)
+  return {
+    source_key: source.key,
+    license: source.license,
+    attribution: source.attribution,
+    terms_url: source.terms_url,
+  }
+}
+
+const FACILITY_OSM_GRID_NOTICE =
+  'Odległość do sieci OSM jest przybliżeniem topologicznym, nie gwarancją przyłącza.'
+const FACILITY_WRI_POWER_PLANT_NOTICE =
+  'Odległość do najbliższej elektrowni (WRI GPPD v1.3.0, 2021) to kontekst — nie gwarancja przyłącza ani dostępnej mocy.'
+const FACILITY_NO_ENERGY_NOTICE =
+  'Brak danych energii/PUE — nie szacujemy.'
+
+// Synthetic facility detail fixtures (TEST-NET/documentation data only; no
+// real disclosures, contacts, raw payloads or coordinates beyond summary).
+export const networkFacilityDetails = {
+  100: {
+    facility: networkFacilities[0],
+    energy: [
+      {
+        metric: 'IT_POWER_KW',
+        value: 500,
+        unit: 'kW',
+        period_year: 2024,
+        provenance: 'SELF_REPORTED',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url: null,
+      },
+      {
+        metric: 'PUE',
+        value: 1.4,
+        unit: 'ratio',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url:
+          'https://example.test/disclosures/test-facility-pue-2024',
+      },
+      {
+        metric: 'WUE_L_PER_KWH',
+        value: 1.8,
+        unit: 'L/kWh',
+        period_year: 2024,
+        provenance: 'OPERATOR_DISCLOSURE',
+        source_key: 'TEST_ENERGY_DISCLOSURE',
+        source_url: null,
+      },
+    ],
+    context: [
+      {
+        context_type: 'GRID_PROXIMITY',
+        value: 1.2,
+        unit: 'km',
+        period_year: 2024,
+        provenance: 'DERIVED',
+        source_key: 'OSM',
+      },
+      {
+        context_type: 'POWER_PLANT_PROXIMITY',
+        value: 8.4,
+        unit: 'km',
+        period_year: 2021,
+        provenance: 'DERIVED',
+        source_key: 'WRI_POWER_PLANTS',
+      },
+      {
+        context_type: 'SOLAR_PVOUT',
+        value: 3.2,
+        unit: 'kWh/kWp/day',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'GLOBAL_SOLAR_ATLAS',
+      },
+      {
+        context_type: 'WATER_RISK',
+        value: 2.1,
+        unit: 'score',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'WRI_AQUEDUCT',
+      },
+      {
+        context_type: 'WIND_POWER_DENSITY',
+        value: 420,
+        unit: 'W/m2',
+        period_year: 2024,
+        provenance: 'SOURCE',
+        source_key: 'GLOBAL_WIND_ATLAS',
+      },
+    ],
+    attributions: [
+      networkAttributionByKey('GLOBAL_SOLAR_ATLAS'),
+      networkAttributionByKey('GLOBAL_WIND_ATLAS'),
+      networkAttributionByKey('OSM'),
+      networkAttributionByKey('PEERINGDB'),
+      networkAttributionByKey('TEST_ENERGY_DISCLOSURE'),
+      networkAttributionByKey('WRI_AQUEDUCT'),
+      networkAttributionByKey('WRI_POWER_PLANTS'),
+    ],
+    notices: [
+      FACILITY_OSM_GRID_NOTICE,
+      FACILITY_WRI_POWER_PLANT_NOTICE,
+    ],
+  },
+  // Direct-deep-link-only fixture (`/network?tab=facilities&facility=101`):
+  // intentionally absent from `networkFacilities` (PL-only list) so tests can
+  // open an empty-energy DE facility detail without adding a list row.
+  101: {
+    facility: {
+      id: 101,
+      name: 'Test Data Center B',
+      operator_name: 'Test Operator B',
+      city_id: 2,
+      city_name: 'Testburg',
+      country_code: 'DE',
+      facility_type: 'COLOCATION',
+      status: 'ACTIVE',
+      location_precision: 'CITY',
+      lat: 52.52,
+      lon: 13.405,
+      net_count: null,
+      ix_count: null,
+      carrier_count: null,
+      declared_ixp_speed_mbps: 0,
+      operational_ixp_speed_mbps: 0,
+      declared_ixp_port_count: 0,
+      source_key: 'PEERINGDB',
+      fetched_at: FIXTURE_NOW,
+    },
+    energy: [],
+    context: [],
+    attributions: [networkAttributionByKey('PEERINGDB')],
+    notices: [FACILITY_NO_ENERGY_NOTICE],
+  },
+}
+
+export const networkLandingPoints = [
+  {
+    id: 41,
+    name: 'Test Landing A',
+    scope: 'EUROPE',
+    city_id: 1,
+    city_name: 'Testowo',
+    country_code: 'PL',
+    external_country_code: null,
+    external_country_name: null,
+    location_precision: 'EXACT_PUBLIC',
+    status: 'ACTIVE',
+    lat: 54.35,
+    lon: 18.65,
+    source_key: 'OSM',
+  },
+  {
+    id: 42,
+    name: 'Test Landing B',
+    scope: 'EUROPE',
+    city_id: 2,
+    city_name: 'Testburg',
+    country_code: 'DE',
+    external_country_code: null,
+    external_country_name: null,
+    location_precision: 'CITY',
+    status: 'ACTIVE',
+    lat: 54.0,
+    lon: 10.0,
+    source_key: 'EMODNET_HA',
+  },
+  {
+    id: 43,
+    name: 'Test External Landing',
+    scope: 'EXTERNAL',
+    city_id: null,
+    city_name: null,
+    country_code: null,
+    external_country_code: 'US',
+    external_country_name: 'United States',
+    location_precision: 'APPROXIMATE',
+    status: 'PLANNED',
+    lat: 40.7,
+    lon: -74.0,
+    source_key: 'WIKIDATA',
+  },
+]
+
+export const networkRoutes = [
+  {
+    id: 31,
+    source_key: 'OSM',
+    external_id: 'osm:relation/31',
+    name: 'TEST-CABLE-1',
+    route_type: 'SUBMARINE_CABLE',
+    status: 'ACTIVE',
+    cross_border: true,
+    owners: ['Test Operator A', 'TEST-AS64500'],
+    length_km: 123.4,
+    capacity_gbps: 1.2,
+    fiber_pairs: 48,
+    rfs_year: 2022,
+    confidence: 'MEDIUM',
+    has_approximate_segments: false,
+    segment_count: 2,
+    landing_count: 2,
+    active: true,
+  },
+  {
+    id: 32,
+    source_key: 'EMODNET_HA',
+    external_id: 'emodnet:route/32',
+    name: 'TEST-EMODNET-1',
+    route_type: 'SUBMARINE_CABLE',
+    status: 'UNDER_CONSTRUCTION',
+    cross_border: true,
+    owners: ['Test Operator C'],
+    length_km: null,
+    capacity_gbps: null,
+    fiber_pairs: null,
+    rfs_year: 2024,
+    confidence: 'LOW',
+    has_approximate_segments: true,
+    segment_count: 1,
+    landing_count: 3,
+    active: true,
+  },
+  {
+    id: 33,
+    source_key: 'OSM',
+    external_id: 'osm:way/33',
+    name: 'Test Fiber A–B',
+    route_type: 'TERRESTRIAL_FIBER',
+    status: 'PLANNED',
+    cross_border: false,
+    owners: ['Test Operator A', 'Test Operator B'],
+    length_km: 456.7,
+    capacity_gbps: 10,
+    fiber_pairs: 96,
+    rfs_year: 2025,
+    confidence: 'HIGH',
+    has_approximate_segments: false,
+    segment_count: 1,
+    landing_count: 1,
+    active: true,
+  },
+]
+
+const routeAttributions = {
+  OSM: {
+    source_key: 'OSM',
+    license: 'ODbL',
+    attribution: '© OpenStreetMap contributors',
+    terms_url: 'https://www.openstreetmap.org/copyright',
+  },
+  EMODNET_HA: {
+    source_key: 'EMODNET_HA',
+    license: 'CC BY 4.0',
+    attribution:
+      'EMODnet Human Activities (CC BY 4.0). This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer.',
+    terms_url:
+      'https://emodnet.ec.europa.eu/en/terms-use-emodnet-online-services-data-and-data-products',
+  },
+}
+
+export const networkRouteDetails = {
+  31: {
+    route: networkRoutes[0],
+    segments: [
+      {
+        id: 501,
+        external_id: 'osm:way/501:0',
+        from_city_id: 1,
+        from_city_name: 'Testowo',
+        to_city_id: 2,
+        to_city_name: 'Testburg',
+        from_landing_id: null,
+        from_landing_name: null,
+        to_landing_id: null,
+        to_landing_name: null,
+        from_country_code: 'PL',
+        to_country_code: 'DE',
+        geometry_kind: 'SOURCE_GEOMETRY',
+        is_approximate: false,
+        confidence: 'HIGH',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [21.0122, 52.2297],
+            [13.405, 52.52],
+          ],
+        },
+      },
+      {
+        id: 502,
+        external_id: 'osm:way/502:0',
+        from_city_id: null,
+        from_city_name: null,
+        to_city_id: null,
+        to_city_name: null,
+        from_landing_id: 41,
+        from_landing_name: 'Test Landing A',
+        to_landing_id: 42,
+        to_landing_name: 'Test Landing B',
+        from_country_code: 'PL',
+        to_country_code: 'DE',
+        geometry_kind: 'SOURCE_GEOMETRY',
+        is_approximate: false,
+        confidence: 'MEDIUM',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [18.65, 54.35],
+            [10.0, 54.0],
+          ],
+        },
+      },
+    ],
+    landings: [networkLandingPoints[0], networkLandingPoints[1]],
+    attribution: routeAttributions.OSM,
+  },
+  32: {
+    route: networkRoutes[1],
+    segments: [
+      {
+        id: 503,
+        external_id: 'emodnet:route/32:0',
+        from_city_id: 1,
+        from_city_name: 'Testowo',
+        to_city_id: null,
+        to_city_name: null,
+        from_landing_id: null,
+        from_landing_name: null,
+        to_landing_id: 42,
+        to_landing_name: 'Test Landing B',
+        from_country_code: 'PL',
+        to_country_code: 'DE',
+        geometry_kind: 'STRAIGHT_APPROX',
+        is_approximate: true,
+        confidence: 'LOW',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [21.0122, 52.2297],
+            [10.0, 54.0],
+          ],
+        },
+      },
+    ],
+    landings: [
+      networkLandingPoints[0],
+      networkLandingPoints[1],
+      networkLandingPoints[2],
+    ],
+    attribution: routeAttributions.EMODNET_HA,
+  },
+  33: {
+    route: networkRoutes[2],
+    segments: [
+      {
+        id: 504,
+        external_id: 'osm:way/504:0',
+        from_city_id: 1,
+        from_city_name: 'Testowo',
+        to_city_id: null,
+        to_city_name: null,
+        from_landing_id: null,
+        from_landing_name: null,
+        to_landing_id: 41,
+        to_landing_name: 'Test Landing A',
+        from_country_code: 'PL',
+        to_country_code: 'PL',
+        geometry_kind: 'SOURCE_GEOMETRY',
+        is_approximate: false,
+        confidence: 'HIGH',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [21.0122, 52.2297],
+            [18.65, 54.35],
+          ],
+        },
+      },
+    ],
+    landings: [networkLandingPoints[0]],
+    attribution: routeAttributions.OSM,
+  },
+}
+
+export const networkBackboneAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  totals: {
+    routes: 3,
+    active_routes: 1,
+    cross_border_routes: 2,
+    submarine_cables: 2,
+    terrestrial_fiber: 1,
+    landing_points: 3,
+    segments: 4,
+    approximate_segments: 1,
+  },
+  known_length_km: 580.1,
+  by_country: [
+    {
+      country_code: 'PL',
+      country_name_pl: 'Polska',
+      routes: 3,
+      submarine_cables: 2,
+      cross_border_routes: 2,
+      landings: 1,
+    },
+    {
+      country_code: 'DE',
+      country_name_pl: 'Niemcy',
+      routes: 2,
+      submarine_cables: 2,
+      cross_border_routes: 2,
+      landings: 1,
+    },
+  ],
+  by_status: [
+    { status: 'ACTIVE', routes: 1 },
+    { status: 'UNDER_CONSTRUCTION', routes: 1 },
+    { status: 'PLANNED', routes: 1 },
+  ],
+  by_type: [
+    {
+      route_type: 'SUBMARINE_CABLE',
+      routes: 2,
+      known_length_km: 123.4,
+    },
+    {
+      route_type: 'TERRESTRIAL_FIBER',
+      routes: 1,
+      known_length_km: 456.7,
+    },
+  ],
+  top_owners: [
+    { owner: 'Test Operator A', routes: 2 },
+    { owner: 'Test Operator B', routes: 1 },
+    { owner: 'Test Operator C', routes: 1 },
+    { owner: 'TEST-AS64500', routes: 1 },
+  ],
+  by_source: [
+    { source_key: 'OSM', routes: 2, landings: 1, data_available: true },
+    {
+      source_key: 'EMODNET_HA',
+      routes: 1,
+      landings: 1,
+      data_available: true,
+    },
+    {
+      source_key: 'WIKIDATA',
+      routes: 0,
+      landings: 1,
+      data_available: true,
+    },
+    {
+      source_key: 'OPEN_FIBRE_DATA',
+      routes: 0,
+      landings: 0,
+      data_available: false,
+    },
+  ],
+  freshness: [
+    networkSourceByKey('OSM'),
+    networkSourceByKey('EMODNET_HA'),
+    networkSourceByKey('WIKIDATA'),
+    networkSourceByKey('OPEN_FIBRE_DATA'),
+  ],
+}
+
+export const cityConnectivity = {
+  1: {
+    city_id: 1,
+    routes: [
+      {
+        segment_id: 501,
+        route_id: 31,
+        route_name: 'TEST-CABLE-1',
+        route_type: 'SUBMARINE_CABLE',
+        status: 'ACTIVE',
+        cross_border: true,
+        is_approximate: false,
+        geometry_kind: 'SOURCE_GEOMETRY',
+        confidence: 'HIGH',
+        other_city_id: 2,
+        other_city_name: 'Testburg',
+        other_country_code: 'DE',
+        other_landing_id: null,
+        other_landing_name: null,
+      },
+      {
+        segment_id: 503,
+        route_id: 32,
+        route_name: 'TEST-EMODNET-1',
+        route_type: 'SUBMARINE_CABLE',
+        status: 'UNDER_CONSTRUCTION',
+        cross_border: true,
+        is_approximate: true,
+        geometry_kind: 'STRAIGHT_APPROX',
+        confidence: 'LOW',
+        other_city_id: null,
+        other_city_name: null,
+        other_country_code: 'DE',
+        other_landing_id: 42,
+        other_landing_name: 'Test Landing B',
+      },
+    ],
+  },
+  2: {
+    city_id: 2,
+    routes: [
+      {
+        segment_id: 501,
+        route_id: 31,
+        route_name: 'TEST-CABLE-1',
+        route_type: 'SUBMARINE_CABLE',
+        status: 'ACTIVE',
+        cross_border: true,
+        is_approximate: false,
+        geometry_kind: 'SOURCE_GEOMETRY',
+        confidence: 'HIGH',
+        other_city_id: 1,
+        other_city_name: 'Testowo',
+        other_country_code: 'PL',
+        other_landing_id: null,
+        other_landing_name: null,
+      },
+    ],
+  },
+}
+
+export const networkBandwidthAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  declared_ixp_available: true,
+  country_bandwidth_available: true,
+  measured_available: true,
+  declared_ixp: {
+    total_declared_speed_mbps: 140000,
+    total_operational_speed_mbps: 100000,
+    total_declared_port_count: 2,
+    total_operational_port_count: 1,
+    ixp_count: 1,
+    top_ixps: [
+      {
+        ixp_id: 200,
+        name: 'TEST-IX-A',
+        city_name: 'Testowo',
+        country_code: 'PL',
+        declared_speed_mbps: 140000,
+        operational_speed_mbps: 100000,
+        declared_port_count: 2,
+        operational_port_count: 1,
+        source_key: 'PEERINGDB',
+      },
+    ],
+  },
+  country_bandwidth: [
+    {
+      country_code: 'PL',
+      country_name_pl: 'Polska',
+      year: 2024,
+      indicator: 'IT.NET.BNDW',
+      value: 1234.5,
+      unit: 'Mbps',
+      source_key: 'WORLD_BANK_BANDWIDTH',
+    },
+    {
+      country_code: 'PL',
+      country_name_pl: 'Polska',
+      year: 2024,
+      indicator: 'IT.NET.BNDW.PC',
+      value: 0.42,
+      unit: 'bps_per_user',
+      source_key: 'WORLD_BANK_BANDWIDTH',
+    },
+  ],
+  measured: [
+    {
+      source_key: 'MLAB_NDT',
+      country_code: 'PL',
+      city_id: 1,
+      city_name: 'Testowo',
+      operator_id: null,
+      operator_name: null,
+      network_kind: 'ALL',
+      period_start: '2026-01-01',
+      period_end: '2026-01-31',
+      sample_count: 250,
+      median_download_mbps: 350.5,
+      median_upload_mbps: 120.2,
+      median_latency_ms: 18.4,
+    },
+    {
+      source_key: 'OOKLA_OPEN',
+      country_code: 'DE',
+      city_id: 2,
+      city_name: 'Testburg',
+      operator_id: null,
+      operator_name: 'Test ISP',
+      network_kind: 'FIXED',
+      period_start: '2026-01-01',
+      period_end: '2026-03-31',
+      sample_count: 250,
+      median_download_mbps: 850,
+      median_upload_mbps: 200,
+      median_latency_ms: 12,
+    },
+  ],
+  by_source: [
+    { source_key: 'PEERINGDB', records: 1, data_available: true },
+    { source_key: 'WORLD_BANK_BANDWIDTH', records: 2, data_available: true },
+    { source_key: 'MLAB_NDT', records: 1, data_available: true },
+    { source_key: 'OOKLA_OPEN', records: 1, data_available: true },
+  ],
+  freshness: [
+    networkSourceByKey('PEERINGDB'),
+    networkSourceByKey('WORLD_BANK_BANDWIDTH'),
+    networkSourceByKey('MLAB_NDT'),
+    networkSourceByKey('OOKLA_OPEN'),
+  ],
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 logical ASN routing fixtures (synthetic TEST-NET/documentation data)
+// ---------------------------------------------------------------------------
+
+export const networkAsns = [
+  {
+    id: 1,
+    asn: 64500,
+    name: 'Test AS',
+    country_code: 'PL',
+    operator_id: 300,
+    operator_name: 'AS64500 Test Network',
+    ixp_count: 1,
+    city_count: 1,
+    prefix_count_v4: 1,
+    prefix_count_v6: 1,
+    prefix_count_invalid_rpki: 0,
+    sources: ['ROUTEVIEWS'],
+    observed_at: '2026-12-10',
+  },
+  {
+    id: 2,
+    asn: 64501,
+    name: 'Test Peer',
+    country_code: 'DE',
+    operator_id: null,
+    operator_name: null,
+    ixp_count: 0,
+    city_count: 0,
+    prefix_count_v4: 0,
+    prefix_count_v6: 0,
+    prefix_count_invalid_rpki: 0,
+    sources: ['ROUTEVIEWS'],
+    observed_at: '2026-12-11',
+  },
+]
+
+export const networkPrefixes = [
+  {
+    prefix: '198.51.100.0/24',
+    af: 4,
+    origin_asn: 64500,
+    origin_name: 'Test AS',
+    country_code: 'PL',
+    rpki_status: 'UNKNOWN',
+    observed_at: '2026-12-10',
+    source_key: 'ROUTEVIEWS',
+  },
+  {
+    prefix: '2001:db8::/32',
+    af: 6,
+    origin_asn: 64500,
+    origin_name: 'Test AS',
+    country_code: 'PL',
+    rpki_status: 'UNKNOWN',
+    observed_at: '2026-12-10',
+    source_key: 'ROUTEVIEWS',
+  },
+]
+
+export const networkPeering = [
+  {
+    from_asn: 64500,
+    from_name: 'Test AS',
+    to_asn: 64501,
+    to_name: 'Test Peer',
+    relationship: 'UPSTREAM',
+    collectors_count: 5,
+    observed_at: '2026-12-10',
+    source_key: 'ROUTEVIEWS',
+  },
+  {
+    from_asn: 64501,
+    from_name: 'Test Peer',
+    to_asn: 64500,
+    to_name: 'Test AS',
+    relationship: 'PEER',
+    collectors_count: 2,
+    observed_at: '2026-12-11',
+    source_key: 'ROUTEVIEWS',
+  },
+  {
+    from_asn: 64500,
+    from_name: 'Test AS',
+    to_asn: 64501,
+    to_name: 'Test Peer',
+    relationship: 'DOWNSTREAM',
+    collectors_count: 1,
+    observed_at: '2026-12-09',
+    source_key: 'ROUTEVIEWS',
+  },
+]
+
+export const networkAsnDetails = {
+  64500: {
+    asn: networkAsns[0],
+    prefixes: networkPrefixes.filter((prefix) => prefix.origin_asn === 64500),
+    edges: networkPeering.filter(
+      (edge) => edge.from_asn === 64500 || edge.to_asn === 64500,
+    ),
+    ixps: [
+      {
+        ix_name: 'TEST-IX-A',
+        city_name: 'Testowo',
+        country_code: 'PL',
+        location_precision: 'CITY',
+      },
+    ],
+    logical_notice:
+      'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+  },
+  64501: {
+    asn: networkAsns[1],
+    prefixes: networkPrefixes.filter((prefix) => prefix.origin_asn === 64501),
+    edges: networkPeering.filter(
+      (edge) => edge.from_asn === 64501 || edge.to_asn === 64501,
+    ),
+    ixps: [],
+    logical_notice:
+      'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+  },
+}
+
+export const networkRoutingAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  logical_notice:
+    'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+  totals: {
+    asns: 2,
+    prefixes_v4: 1,
+    prefixes_v6: 1,
+    edges: 2,
+    peering_edges: 3,
+    observations: 2,
+    collectors: 2,
+  },
+  by_country: [
+    {
+      country_code: 'PL',
+      country_name_pl: 'Polska',
+      asns: 1,
+      prefixes_v4: 1,
+      prefixes_v6: 1,
+      edges: 2,
+      observations: 2,
+    },
+    {
+      country_code: 'DE',
+      country_name_pl: 'Niemcy',
+      asns: 1,
+      prefixes_v4: 0,
+      prefixes_v6: 0,
+      edges: 2,
+      observations: 0,
+    },
+  ],
+  by_relationship: [
+    { relationship: 'DOWNSTREAM', edges: 1 },
+    { relationship: 'PEER', edges: 1 },
+    { relationship: 'UPSTREAM', edges: 1 },
+  ],
+  by_source: [
+    {
+      source_key: 'ROUTEVIEWS',
+      asns: 2,
+      prefixes: 2,
+      edges: 3,
+      observations: 2,
+      data_available: true,
+    },
+    {
+      source_key: 'RIPE_RIS',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'RIPESTAT',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'RPKI_RIPE',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'CAIDA_AS_RANK',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'CAIDA_ITDK',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'BGP_TOOLS',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'TOPOLOGY_ZOO',
+      asns: 0,
+      prefixes: 0,
+      edges: 0,
+      observations: 0,
+      data_available: false,
+    },
+  ],
+  freshness: [
+    networkSourceByKey('ROUTEVIEWS'),
+    networkSourceByKey('RIPE_RIS'),
+    networkSourceByKey('RIPESTAT'),
+    networkSourceByKey('RPKI_RIPE'),
+    networkSourceByKey('CAIDA_AS_RANK'),
+    networkSourceByKey('CAIDA_ITDK'),
+    networkSourceByKey('BGP_TOOLS'),
+    networkSourceByKey('TOPOLOGY_ZOO'),
+  ],
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 outages, network quality/metrics and IXP traffic fixtures
+// (synthetic TEST-NET/documentation data only; no real incident or IXP feed)
+// ---------------------------------------------------------------------------
+
+const OUTAGE_CLOUDFLARE_RADAR_SAMPLE_NOTICE =
+  'Dane Cloudflare Radar pochodzą z próbki sieci Cloudflare — nie są pełnym obrazem Internetu; brak zdarzenia nie oznacza braku awarii.'
+const OUTAGE_OONI_ANOMALY_NOTICE =
+  'Dane OONI to zagregowane wskaźniki anomalii — nie potwierdzona awaria; CC BY-NC-SA 4.0, tylko niekomercyjnie.'
+const OUTAGE_PCH_TRAFFIC_UNIT_NOTICE =
+  'PCH IXP Directory: publiczne statystyki tylko po weryfikacji jednostki/okresu; brak danych = brak wartości.'
+const OUTAGE_IXP_TRAFFIC_PENDING_NOTICE =
+  'Statystyki IXP_OPTIONAL: wymagana umowa i pisemna zgoda.'
+
+export const networkOutages = [
+  {
+    id: 901,
+    source_key: 'CLOUDFLARE_RADAR',
+    external_id: 'synthetic-radar-pl-001',
+    title: 'Testowa awaria sieci w Polsce (dane syntetyczne)',
+    scope: 'COUNTRY',
+    country_code: 'PL',
+    asn: null,
+    city_id: 1,
+    city_name: 'Testowo',
+    ixp_id: null,
+    severity: 'HIGH',
+    started_at: '2026-12-13T08:00:00Z',
+    ended_at: '2026-12-13T10:30:00Z',
+    detected_at: '2026-12-13T08:05:00Z',
+    source_url: 'https://example.test/radar/outages/synthetic-pl-001',
+  },
+  {
+    id: 902,
+    source_key: 'CLOUDFLARE_RADAR',
+    external_id: 'synthetic-radar-as64500-002',
+    title: 'Testowa awaria sieci AS64500 (dane syntetyczne)',
+    scope: 'ASN',
+    country_code: 'PL',
+    asn: 64500,
+    city_id: 1,
+    city_name: 'Testowo',
+    ixp_id: null,
+    severity: 'MEDIUM',
+    started_at: '2026-12-12T14:00:00Z',
+    ended_at: null,
+    detected_at: '2026-12-12T14:10:00Z',
+    source_url: null,
+  },
+  {
+    id: 903,
+    source_key: 'CLOUDFLARE_RADAR',
+    external_id: 'synthetic-radar-de-003',
+    title: 'Testowa awaria sieci w Niemczech (dane syntetyczne)',
+    scope: 'COUNTRY',
+    country_code: 'DE',
+    asn: null,
+    city_id: 2,
+    city_name: 'Testburg',
+    ixp_id: null,
+    severity: 'LOW',
+    started_at: '2026-12-11T09:00:00Z',
+    ended_at: '2026-12-11T09:45:00Z',
+    detected_at: '2026-12-11T09:05:00Z',
+    source_url: null,
+  },
+]
+
+export const networkIxpTraffic = {
+  generated_at: FIXTURE_NOW,
+  available: true,
+  gated: false,
+  notice: `${OUTAGE_PCH_TRAFFIC_UNIT_NOTICE} ${OUTAGE_IXP_TRAFFIC_PENDING_NOTICE}`,
+  samples: [
+    {
+      source_key: 'PCH_IXP_DIRECTORY',
+      ixp_id: 200,
+      ixp_external_id: 'ix:pl-test-a',
+      ixp_name: 'TEST-IX-A',
+      metric: 'TRAFFIC_GBPS_AVG',
+      period_start: '2026-12-01',
+      period_end: '2026-12-02',
+      value: 120.5,
+      unit: 'Gbps',
+      sample_kind: 'PUBLIC_STATS',
+    },
+    {
+      source_key: 'PCH_IXP_DIRECTORY',
+      ixp_id: 200,
+      ixp_external_id: 'ix:pl-test-a',
+      ixp_name: 'TEST-IX-A',
+      metric: 'TRAFFIC_GBPS_PEAK',
+      period_start: '2026-12-01',
+      period_end: '2026-12-02',
+      value: 180.25,
+      unit: 'Gbps',
+      sample_kind: 'PUBLIC_STATS',
+    },
+  ],
+}
+
+export const networkOutageAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  outages_available: true,
+  metrics_available: true,
+  ixp_traffic_available: true,
+  notices: [
+    OUTAGE_CLOUDFLARE_RADAR_SAMPLE_NOTICE,
+    OUTAGE_OONI_ANOMALY_NOTICE,
+    OUTAGE_PCH_TRAFFIC_UNIT_NOTICE,
+    OUTAGE_IXP_TRAFFIC_PENDING_NOTICE,
+  ],
+  totals: {
+    outages: 3,
+    countries: 2,
+    asns: 1,
+    metric_points: 14,
+  },
+  by_country: [
+    {
+      country_code: 'PL',
+      country_name_pl: 'Polska',
+      outages: 2,
+      asns: 1,
+      metric_points: 14,
+    },
+    {
+      country_code: 'DE',
+      country_name_pl: 'Niemcy',
+      outages: 1,
+      asns: 0,
+      metric_points: 0,
+    },
+  ],
+  by_metric: [
+    {
+      metric: 'ANOMALY_INDEX',
+      unit: 'percent',
+      points: 2,
+      latest_value: 12.5,
+      latest_period_end: '2026-12-13T00:00:00Z',
+    },
+    {
+      metric: 'JITTER_MS',
+      unit: 'ms',
+      points: 2,
+      latest_value: 4.2,
+      latest_period_end: '2026-12-13T00:00:00Z',
+    },
+    {
+      metric: 'LATENCY_MS',
+      unit: 'ms',
+      points: 2,
+      latest_value: 12.5,
+      latest_period_end: '2026-12-13T00:00:00Z',
+    },
+    {
+      metric: 'PACKET_LOSS_PCT',
+      unit: 'percent',
+      points: 2,
+      latest_value: 0.8,
+      latest_period_end: '2026-12-13T00:00:00Z',
+    },
+    {
+      metric: 'QUALITY_INDEX',
+      unit: 'index',
+      points: 3,
+      latest_value: 4.1,
+      latest_period_end: '2026-12-13T00:00:00Z',
+    },
+    {
+      metric: 'TRAFFIC_INDEX',
+      unit: 'index',
+      points: 3,
+      latest_value: 3.6,
+      latest_period_end: '2026-12-13T00:00:00Z',
+    },
+  ],
+  outages: networkOutages,
+  ixp_samples: networkIxpTraffic.samples,
+  by_source: [
+    {
+      source_key: 'CLOUDFLARE_RADAR',
+      outages: 3,
+      metrics: 5,
+      ixp_samples: 0,
+      data_available: true,
+    },
+    {
+      source_key: 'OONI',
+      outages: 0,
+      metrics: 1,
+      ixp_samples: 0,
+      data_available: true,
+    },
+    {
+      source_key: 'PCH_IXP_DIRECTORY',
+      outages: 0,
+      metrics: 0,
+      ixp_samples: 2,
+      data_available: true,
+    },
+    {
+      source_key: 'IODA',
+      outages: 0,
+      metrics: 0,
+      ixp_samples: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'IXP_TRAFFIC_OPTIONAL',
+      outages: 0,
+      metrics: 0,
+      ixp_samples: 0,
+      data_available: false,
+    },
+    {
+      source_key: 'ISOC_PULSE',
+      outages: 0,
+      metrics: 0,
+      ixp_samples: 0,
+      data_available: false,
+    },
+  ],
+  freshness: [
+    networkSourceByKey('CLOUDFLARE_RADAR'),
+    networkSourceByKey('OONI'),
+    networkSourceByKey('PCH_IXP_DIRECTORY'),
+    networkSourceByKey('IODA'),
+    networkSourceByKey('IXP_TRAFFIC_OPTIONAL'),
+    networkSourceByKey('ISOC_PULSE'),
+  ],
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 country coverage packs and aggregated units (synthetic data only)
+// ---------------------------------------------------------------------------
+
+export const networkCoveragePacks = [
+  {
+    source_key: 'ANACOM_COVERAGE',
+    country_code: 'PT',
+    license: 'CC BY 4.0',
+    attribution:
+      'ANACOM — Cobertura da Rede Fixa de Comunicações Eletrónicas (GEO.ANACOM, CC BY 4.0)',
+    terms_url:
+      'https://dados.gov.pt/datasets/cobertura-da-rede-fixa-de-comunicacoes-eletronicas',
+    dataset_version: 'anacom-2026-q3',
+    latest_period: '2026-09-30',
+    unit_count: 1,
+    data_available: true,
+  },
+  {
+    source_key: 'ARCEP_COVERAGE',
+    country_code: 'FR',
+    license: 'Licence Ouverte / Open Licence (Etalab)',
+    attribution:
+      'ARCEP — Mon réseau mobile / données ouvertes (data.gouv.fr, Licence Ouverte)',
+    terms_url: 'https://www.data.gouv.fr/datasets/mon-reseau-mobile',
+    dataset_version: 'arcep-2026-q3',
+    latest_period: '2026-09-30',
+    unit_count: 4,
+    data_available: true,
+  },
+  {
+    source_key: 'OFCOM_CONNECTED_NATIONS',
+    country_code: 'GB',
+    license: 'Open Government Licence v3.0',
+    attribution: '© Ofcom — Connected Nations (Open Government Licence v3.0)',
+    terms_url: 'https://www.ofcom.org.uk/about-ofcom/our-research/opendata',
+    dataset_version: 'ofcom-2026-q3',
+    latest_period: '2026-09-30',
+    unit_count: 3,
+    data_available: true,
+  },
+  {
+    source_key: 'RTR_BROADBAND_ATLAS',
+    country_code: 'AT',
+    license: 'CC BY 3.0 AT',
+    attribution: 'Breitbandatlas — © RTR-GmbH / Breitbandbüro (CC BY 3.0 AT)',
+    terms_url: 'https://www.data.gv.at/breitbandatlas',
+    dataset_version: 'rtr-2026-q3',
+    latest_period: '2026-09-30',
+    unit_count: 2,
+    data_available: true,
+  },
+]
+
+export const networkCoverageUnits = [
+  {
+    unit_id: 101,
+    unit_code: 'FR-LAU-1',
+    unit_name: 'Testbourg Alpha',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 80,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: true,
+  },
+  {
+    unit_id: 101,
+    unit_code: 'FR-LAU-1',
+    unit_name: 'Testbourg Alpha',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: '5G',
+    metric: 'COVERAGE_PCT',
+    value: 91,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: true,
+  },
+  {
+    unit_id: 101,
+    unit_code: 'FR-LAU-1',
+    unit_name: 'Testbourg Alpha',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 65,
+    unit: 'percent',
+    period_date: '2026-06-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: true,
+  },
+  {
+    unit_id: 102,
+    unit_code: 'FR-LAU-2',
+    unit_name: 'Testbourg Beta',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 60,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: false,
+  },
+  {
+    unit_id: 102,
+    unit_code: 'FR-LAU-2',
+    unit_name: 'Testbourg Beta',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 50,
+    unit: 'percent',
+    period_date: '2026-06-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: false,
+  },
+  {
+    unit_id: 103,
+    unit_code: 'FR-NUTS-1',
+    unit_name: 'Testbourg Region',
+    country_code: 'FR',
+    level: 'NUTS',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 80,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: false,
+  },
+  {
+    unit_id: 104,
+    unit_code: 'FR-LAU-3',
+    unit_name: 'Testbourg Delta',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 90,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: false,
+  },
+  {
+    unit_id: 201,
+    unit_code: 'GB-LAU-1',
+    unit_name: 'Testburg',
+    country_code: 'GB',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 75,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'OFCOM_CONNECTED_NATIONS',
+    has_geometry: true,
+  },
+  {
+    unit_id: 202,
+    unit_code: 'GB-LAU-2',
+    unit_name: 'Testburg North',
+    country_code: 'GB',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 85,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'OFCOM_CONNECTED_NATIONS',
+    has_geometry: false,
+  },
+  {
+    unit_id: 203,
+    unit_code: 'GB-COUNTRY-1',
+    unit_name: 'Testburg Country',
+    country_code: 'GB',
+    level: 'COUNTRY',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 95,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'OFCOM_CONNECTED_NATIONS',
+    has_geometry: false,
+  },
+  {
+    unit_id: 301,
+    unit_code: 'AT-MUN-1',
+    unit_name: 'Testtal',
+    country_code: 'AT',
+    level: 'MUNICIPALITY',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 40,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'RTR_BROADBAND_ATLAS',
+    has_geometry: false,
+  },
+  {
+    unit_id: 301,
+    unit_code: 'AT-MUN-1',
+    unit_name: 'Testtal',
+    country_code: 'AT',
+    level: 'MUNICIPALITY',
+    technology: 'GIGABIT',
+    metric: 'COVERAGE_PCT',
+    value: 88.5,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'RTR_BROADBAND_ATLAS',
+    has_geometry: false,
+  },
+  {
+    unit_id: 302,
+    unit_code: 'AT-MUN-2',
+    unit_name: 'Testtal Ost',
+    country_code: 'AT',
+    level: 'MUNICIPALITY',
+    technology: 'GIGABIT',
+    metric: 'COVERAGE_PCT',
+    value: 66.5,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'RTR_BROADBAND_ATLAS',
+    has_geometry: false,
+  },
+  {
+    unit_id: 401,
+    unit_code: 'PT-LAU-1',
+    unit_name: 'Testópolis',
+    country_code: 'PT',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 72,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ANACOM_COVERAGE',
+    has_geometry: true,
+  },
+  {
+    unit_id: 401,
+    unit_code: 'PT-LAU-1',
+    unit_name: 'Testópolis',
+    country_code: 'PT',
+    level: 'LAU',
+    technology: 'FIXED',
+    metric: 'MAX_DOWNLOAD_MBPS',
+    value: 940.5,
+    unit: 'Mbps',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ANACOM_COVERAGE',
+    has_geometry: true,
+  },
+  {
+    unit_id: 401,
+    unit_code: 'PT-LAU-1',
+    unit_name: 'Testópolis',
+    country_code: 'PT',
+    level: 'LAU',
+    technology: '5G',
+    metric: 'COVERAGE_PCT',
+    value: 95,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'OUTDOOR',
+    source_key: 'ANACOM_COVERAGE',
+    has_geometry: true,
+  },
+  {
+    unit_id: 501,
+    unit_code: 'PL-LAU-1',
+    unit_name: 'Testowo',
+    country_code: 'PL',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 99,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'EU_BROADBAND_COVERAGE',
+    has_geometry: false,
+  },
+  {
+    unit_id: 601,
+    unit_code: 'IT-LAU-1',
+    unit_name: 'Test Italia',
+    country_code: 'IT',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 50,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'IT_AGCOM_COVERAGE',
+    has_geometry: false,
+  },
+]
+
+const coverageTechStats = ({
+  technology,
+  metric,
+  unit,
+  units,
+  min_value,
+  median_value,
+  max_value,
+  source_key,
+}) => ({
+  technology,
+  metric,
+  unit,
+  units,
+  min_value,
+  median_value,
+  max_value,
+  period_max: '2026-09-30',
+  source_key,
+})
+
+export const networkCoverageAnalytics = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  available: true,
+  country_code: null,
+  packs: networkCoveragePacks,
+  by_country: [
+    {
+      country_code: 'AT',
+      country_name_pl: 'Austria',
+      units: 2,
+      latest_period: '2026-09-30',
+      technology_breakdown: [
+        coverageTechStats({
+          technology: 'FTTH',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 1,
+          min_value: 40,
+          median_value: 40,
+          max_value: 40,
+          source_key: 'RTR_BROADBAND_ATLAS',
+        }),
+        coverageTechStats({
+          technology: 'GIGABIT',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 2,
+          min_value: 66.5,
+          median_value: 77.5,
+          max_value: 88.5,
+          source_key: 'RTR_BROADBAND_ATLAS',
+        }),
+      ],
+    },
+    {
+      country_code: 'FR',
+      country_name_pl: 'Francja',
+      units: 4,
+      latest_period: '2026-09-30',
+      technology_breakdown: [
+        coverageTechStats({
+          technology: '5G',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 1,
+          min_value: 91,
+          median_value: 91,
+          max_value: 91,
+          source_key: 'ARCEP_COVERAGE',
+        }),
+        coverageTechStats({
+          technology: 'FTTH',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 4,
+          min_value: 60,
+          median_value: 80,
+          max_value: 90,
+          source_key: 'ARCEP_COVERAGE',
+        }),
+      ],
+    },
+    {
+      country_code: 'GB',
+      country_name_pl: 'Wielka Brytania',
+      units: 3,
+      latest_period: '2026-09-30',
+      technology_breakdown: [
+        coverageTechStats({
+          technology: 'FTTH',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 3,
+          min_value: 75,
+          median_value: 85,
+          max_value: 95,
+          source_key: 'OFCOM_CONNECTED_NATIONS',
+        }),
+      ],
+    },
+    {
+      country_code: 'PT',
+      country_name_pl: 'Portugalia',
+      units: 1,
+      latest_period: '2026-09-30',
+      technology_breakdown: [
+        coverageTechStats({
+          technology: '5G',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 1,
+          min_value: 95,
+          median_value: 95,
+          max_value: 95,
+          source_key: 'ANACOM_COVERAGE',
+        }),
+        coverageTechStats({
+          technology: 'FIXED',
+          metric: 'MAX_DOWNLOAD_MBPS',
+          unit: 'Mbps',
+          units: 1,
+          min_value: 940.5,
+          median_value: 940.5,
+          max_value: 940.5,
+          source_key: 'ANACOM_COVERAGE',
+        }),
+        coverageTechStats({
+          technology: 'FTTH',
+          metric: 'COVERAGE_PCT',
+          unit: 'percent',
+          units: 1,
+          min_value: 72,
+          median_value: 72,
+          max_value: 72,
+          source_key: 'ANACOM_COVERAGE',
+        }),
+      ],
+    },
+  ],
+  by_technology: [
+    coverageTechStats({
+      technology: '5G',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 1,
+      min_value: 95,
+      median_value: 95,
+      max_value: 95,
+      source_key: 'ANACOM_COVERAGE',
+    }),
+    coverageTechStats({
+      technology: '5G',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 1,
+      min_value: 91,
+      median_value: 91,
+      max_value: 91,
+      source_key: 'ARCEP_COVERAGE',
+    }),
+    coverageTechStats({
+      technology: 'FIXED',
+      metric: 'MAX_DOWNLOAD_MBPS',
+      unit: 'Mbps',
+      units: 1,
+      min_value: 940.5,
+      median_value: 940.5,
+      max_value: 940.5,
+      source_key: 'ANACOM_COVERAGE',
+    }),
+    coverageTechStats({
+      technology: 'FTTH',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 1,
+      min_value: 72,
+      median_value: 72,
+      max_value: 72,
+      source_key: 'ANACOM_COVERAGE',
+    }),
+    coverageTechStats({
+      technology: 'FTTH',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 4,
+      min_value: 60,
+      median_value: 80,
+      max_value: 90,
+      source_key: 'ARCEP_COVERAGE',
+    }),
+    coverageTechStats({
+      technology: 'FTTH',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 3,
+      min_value: 75,
+      median_value: 85,
+      max_value: 95,
+      source_key: 'OFCOM_CONNECTED_NATIONS',
+    }),
+    coverageTechStats({
+      technology: 'FTTH',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 1,
+      min_value: 40,
+      median_value: 40,
+      max_value: 40,
+      source_key: 'RTR_BROADBAND_ATLAS',
+    }),
+    coverageTechStats({
+      technology: 'GIGABIT',
+      metric: 'COVERAGE_PCT',
+      unit: 'percent',
+      units: 2,
+      min_value: 66.5,
+      median_value: 77.5,
+      max_value: 88.5,
+      source_key: 'RTR_BROADBAND_ATLAS',
+    }),
+  ],
+  by_source: [
+    {
+      source_key: 'ANACOM_COVERAGE',
+      units: 1,
+      stats: 3,
+      latest_period: '2026-09-30',
+      data_available: true,
+    },
+    {
+      source_key: 'ARCEP_COVERAGE',
+      units: 4,
+      stats: 5,
+      latest_period: '2026-09-30',
+      data_available: true,
+    },
+    {
+      source_key: 'OFCOM_CONNECTED_NATIONS',
+      units: 3,
+      stats: 3,
+      latest_period: '2026-09-30',
+      data_available: true,
+    },
+    {
+      source_key: 'RTR_BROADBAND_ATLAS',
+      units: 2,
+      stats: 3,
+      latest_period: '2026-09-30',
+      data_available: true,
+    },
+  ],
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 synthetic network history changes, trends and watchlist fixtures
+// (TEST-NET/documentation synthetic data only; no real disclosures, contacts,
+// raw payloads, coordinates or PII).
+// ---------------------------------------------------------------------------
+
+export const networkChanges = [
+  {
+    id: 1,
+    entity_type: 'ROUTE',
+    entity_id: 32,
+    entity_key: '32',
+    source_key: 'OSM',
+    change_kind: 'UPDATED',
+    changed_fields: ['capacity_gbps', 'fiber_pairs'],
+    before: { capacity_gbps: 800, fiber_pairs: 12, active: true },
+    after: { capacity_gbps: 1200, fiber_pairs: 16, active: true },
+    snapshot_date: '2026-12-10',
+    created_at: '2026-12-10T03:00:00Z',
+  },
+  {
+    id: 2,
+    entity_type: 'ROUTE',
+    entity_id: 32,
+    entity_key: '32',
+    source_key: 'OSM',
+    change_kind: 'DEACTIVATED',
+    changed_fields: ['active'],
+    before: { active: true },
+    after: { active: false },
+    snapshot_date: '2026-11-20',
+    created_at: '2026-11-20T03:00:00Z',
+  },
+  {
+    id: 3,
+    entity_type: 'CITY',
+    entity_id: 1,
+    entity_key: '1',
+    source_key: 'GEONAMES',
+    change_kind: 'UPDATED',
+    changed_fields: ['population'],
+    before: { population: 100000, active: true },
+    after: { population: 100500, active: true },
+    snapshot_date: '2026-12-01',
+    created_at: '2026-12-01T03:00:00Z',
+  },
+  {
+    id: 4,
+    entity_type: 'COVERAGE_UNIT',
+    entity_id: 101,
+    entity_key: '101',
+    source_key: 'ARCEP_COVERAGE',
+    change_kind: 'CREATED',
+    changed_fields: [
+      'active',
+      'country_code',
+      'technology',
+      'metric',
+      'value',
+      'unit',
+    ],
+    before: {},
+    after: {
+      active: true,
+      country_code: 'FR',
+      technology: 'FTTH',
+      metric: 'COVERAGE_PCT',
+      value: 80,
+      unit: 'percent',
+      level: 'LAU',
+    },
+    snapshot_date: '2026-12-05',
+    created_at: '2026-12-05T03:00:00Z',
+  },
+  {
+    id: 5,
+    entity_type: 'ASN',
+    entity_id: 2,
+    entity_key: '2',
+    source_key: 'ROUTEVIEWS',
+    change_kind: 'REACTIVATED',
+    changed_fields: ['active'],
+    before: { active: false },
+    after: { active: true },
+    snapshot_date: '2026-12-08',
+    created_at: '2026-12-08T03:00:00Z',
+  },
+  {
+    id: 6,
+    entity_type: 'IXP',
+    entity_id: 10,
+    entity_key: '10',
+    source_key: 'PEERINGDB',
+    change_kind: 'UPDATED',
+    changed_fields: ['declared_speed_mbps'],
+    before: { declared_speed_mbps: 130000, active: true },
+    after: { declared_speed_mbps: 140000, active: true },
+    snapshot_date: '2026-12-12',
+    created_at: '2026-12-12T03:00:00Z',
+  },
+  {
+    id: 7,
+    entity_type: 'FACILITY',
+    entity_id: 100,
+    entity_key: '100',
+    source_key: 'OSM',
+    change_kind: 'UPDATED',
+    changed_fields: ['status'],
+    before: { status: 'PLANNED', active: true },
+    after: { status: 'ACTIVE', active: true },
+    snapshot_date: '2026-12-11',
+    created_at: '2026-12-11T03:00:00Z',
+  },
+  {
+    id: 8,
+    entity_type: 'ROUTE',
+    entity_id: 31,
+    entity_key: '31',
+    source_key: 'OSM',
+    change_kind: 'CREATED',
+    changed_fields: ['active', 'name', 'route_type'],
+    before: {},
+    after: {
+      active: true,
+      name: 'Test Fiber A–B',
+      route_type: 'TERRESTRIAL_FIBER',
+    },
+    snapshot_date: '2026-08-01',
+    created_at: '2026-08-01T03:00:00Z',
+  },
+  {
+    id: 9,
+    entity_type: 'ROUTE',
+    entity_id: 33,
+    entity_key: '33',
+    source_key: 'FUTURE_SOURCE',
+    change_kind: 'CREATED',
+    changed_fields: ['active'],
+    before: {},
+    after: { active: true },
+    snapshot_date: '2026-12-09',
+    created_at: '2026-12-09T03:00:00Z',
+  },
+  {
+    id: 10,
+    entity_type: 'COVERAGE_UNIT',
+    entity_id: 205,
+    entity_key: '205',
+    source_key: 'IT_AGCOM_COVERAGE',
+    change_kind: 'UPDATED',
+    changed_fields: ['active'],
+    before: { active: true },
+    after: { active: false },
+    snapshot_date: '2026-12-09',
+    created_at: '2026-12-09T03:30:00Z',
+  },
+]
+
+// `source_key` is fixture-source-gating metadata stripped by the fixture
+// server; the API series response contains only metric/entity/unit/points.
+export const networkTrends = [
+  {
+    metric: 'declared_ixp_speed_mbps',
+    entity_type: 'IXP',
+    entity_key: '10',
+    unit: 'Mbps',
+    source_key: 'PEERINGDB',
+    points: [
+      { period_date: '2026-10-01', value: 120000 },
+      { period_date: '2026-11-01', value: 130000 },
+      { period_date: '2026-12-01', value: 140000 },
+    ],
+  },
+  {
+    metric: 'operational_ixp_speed_mbps',
+    entity_type: 'IXP',
+    entity_key: '10',
+    unit: 'Mbps',
+    source_key: 'PEERINGDB',
+    points: [
+      { period_date: '2026-10-01', value: 90000 },
+      { period_date: '2026-11-01', value: 100000 },
+      { period_date: '2026-12-01', value: 110000 },
+    ],
+  },
+  {
+    metric: 'declared_ixp_port_count',
+    entity_type: 'IXP',
+    entity_key: '10',
+    unit: 'count',
+    source_key: 'PEERINGDB',
+    points: [
+      { period_date: '2026-10-01', value: 48 },
+      { period_date: '2026-11-01', value: 52 },
+      { period_date: '2026-12-01', value: 56 },
+    ],
+  },
+  {
+    metric: 'routes_active',
+    entity_type: 'SOURCE',
+    entity_key: 'ROUTEVIEWS',
+    unit: 'count',
+    source_key: 'ROUTEVIEWS',
+    points: [
+      { period_date: '2026-10-01', value: 120 },
+      { period_date: '2026-11-01', value: 124 },
+      { period_date: '2026-12-01', value: 128 },
+    ],
+  },
+  {
+    metric: 'routes_active',
+    entity_type: 'SOURCE',
+    entity_key: 'RIPE_RIS',
+    unit: 'count',
+    source_key: 'RIPE_RIS',
+    points: [
+      { period_date: '2026-10-01', value: 99 },
+      { period_date: '2026-11-01', value: 101 },
+    ],
+  },
+  {
+    metric: 'landings_active',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    unit: 'count',
+    source_key: 'EMODNET_HA',
+    points: [
+      { period_date: '2026-10-01', value: 4 },
+      { period_date: '2026-11-01', value: 4 },
+      { period_date: '2026-12-01', value: 5 },
+    ],
+  },
+  {
+    metric: 'landings_external',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    unit: 'count',
+    source_key: 'EMODNET_HA',
+    points: [
+      { period_date: '2026-10-01', value: 2 },
+      { period_date: '2026-11-01', value: 2 },
+      { period_date: '2026-12-01', value: 2 },
+    ],
+  },
+  {
+    metric: 'coverage_gigabit_pct',
+    entity_type: 'COVERAGE',
+    entity_key: 'PL',
+    unit: 'percent_median_units',
+    source_key: 'OFCOM_CONNECTED_NATIONS',
+    points: [
+      { period_date: '2026-10-01', value: 62.5 },
+      { period_date: '2026-11-01', value: 64 },
+      { period_date: '2026-12-01', value: 66.5 },
+    ],
+  },
+  {
+    metric: 'coverage_5g_pct',
+    entity_type: 'COVERAGE',
+    entity_key: 'PL',
+    unit: 'percent_median_units',
+    source_key: 'OFCOM_CONNECTED_NATIONS',
+    points: [
+      { period_date: '2026-10-01', value: 70 },
+      { period_date: '2026-11-01', value: 72 },
+      { period_date: '2026-12-01', value: 75 },
+    ],
+  },
+  {
+    metric: 'coverage_ftth_pct',
+    entity_type: 'COVERAGE',
+    entity_key: 'FR',
+    unit: 'percent_median_units',
+    source_key: 'ARCEP_COVERAGE',
+    points: [
+      { period_date: '2026-10-01', value: 78 },
+      { period_date: '2026-11-01', value: 80 },
+      { period_date: '2026-12-01', value: 82 },
+    ],
+  },
+  {
+    metric: 'country_bandwidth_mbps',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    unit: 'Mbps',
+    source_key: 'WORLD_BANK_BANDWIDTH',
+    points: [
+      { period_date: '2025-01-01', value: 850000 },
+      { period_date: '2026-01-01', value: 920000 },
+    ],
+  },
+  {
+    metric: 'country_bandwidth_bps_per_user',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    unit: 'bps_per_user',
+    source_key: 'WORLD_BANK_BANDWIDTH',
+    points: [
+      { period_date: '2025-01-01', value: 212500 },
+      { period_date: '2026-01-01', value: 230000 },
+    ],
+  },
+  {
+    metric: 'measured_median_download_mbps',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    unit: 'Mbps',
+    source_key: 'MLAB_NDT',
+    points: [
+      { period_date: '2026-09-30', value: 310 },
+      { period_date: '2026-10-31', value: 318 },
+      { period_date: '2026-11-30', value: 325 },
+    ],
+  },
+  {
+    metric: 'measured_median_latency_ms',
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    unit: 'ms',
+    source_key: 'MLAB_NDT',
+    points: [
+      { period_date: '2026-09-30', value: 14.2 },
+      { period_date: '2026-10-31', value: 13.8 },
+      { period_date: '2026-11-30', value: 13.5 },
+    ],
+  },
+]
+
+export const networkWatchlist = [
+  {
+    id: 1,
+    watchdog_id: WATCHDOG_WARSZAWA_ID,
+    entity_type: 'COUNTRY',
+    entity_key: 'PL',
+    change_filter: 'ANY',
+    active: true,
+    created_at: '2026-12-01T10:00:00Z',
+    updated_at: '2026-12-01T10:00:00Z',
+  },
+]
+
+// ---------------------------------------------------------------------------
+// Synthetic network graph paths and logical resilience simulation fixtures
+// (Wave 7 Task 21). Coordinates derive only from the synthetic cities and
+// landings defined above; no real infrastructure, raw or PII fields.
+// ---------------------------------------------------------------------------
+
+export const networkGraphPaths = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  from_city_id: 1,
+  to_city_id: 2,
+  max_hops: 4,
+  logical_notice:
+    'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+  paths: [
+    {
+      hops: 1,
+      total_length_km: 123.4,
+      bottleneck_capacity_gbps: 1.2,
+      has_approximate_segment: false,
+      complete_capacity: true,
+      source_keys: ['GEONAMES', 'OSM'],
+      segments: [
+        {
+          segment_id: 501,
+          route_id: 31,
+          route_name: 'TEST-CABLE-1',
+          route_type: 'SUBMARINE_CABLE',
+          from_city_id: 1,
+          from_landing_id: null,
+          from_name: 'Testowo',
+          to_city_id: 2,
+          to_landing_id: null,
+          to_name: 'Testburg',
+          from_country_code: 'PL',
+          to_country_code: 'DE',
+          length_km: 123.4,
+          capacity_gbps: 1.2,
+          fiber_pairs: 48,
+          is_approximate: false,
+          geometry_kind: 'SOURCE_GEOMETRY',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [21.0122, 52.2297],
+              [17.21, 52.41],
+              [13.405, 52.52],
+            ],
+          },
+        },
+      ],
+    },
+    {
+      hops: 2,
+      total_length_km: null,
+      bottleneck_capacity_gbps: null,
+      has_approximate_segment: true,
+      complete_capacity: false,
+      source_keys: ['EMODNET_HA', 'GEONAMES', 'OSM'],
+      segments: [
+        {
+          segment_id: 503,
+          route_id: 32,
+          route_name: 'TEST-EMODNET-1',
+          route_type: 'SUBMARINE_CABLE',
+          from_city_id: 1,
+          from_landing_id: null,
+          from_name: 'Testowo',
+          to_city_id: null,
+          to_landing_id: 42,
+          to_name: 'Test Landing B',
+          from_country_code: 'PL',
+          to_country_code: 'DE',
+          length_km: null,
+          capacity_gbps: null,
+          fiber_pairs: null,
+          is_approximate: true,
+          geometry_kind: 'STRAIGHT_APPROX',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [21.0122, 52.2297],
+              [10.0, 54.0],
+            ],
+          },
+        },
+        {
+          segment_id: 505,
+          route_id: 33,
+          route_name: 'Test Fiber A–B',
+          route_type: 'TERRESTRIAL_FIBER',
+          from_city_id: null,
+          from_landing_id: 42,
+          from_name: 'Test Landing B',
+          to_city_id: 2,
+          to_landing_id: null,
+          to_name: 'Testburg',
+          from_country_code: 'DE',
+          to_country_code: 'DE',
+          length_km: 456.7,
+          capacity_gbps: 10,
+          fiber_pairs: 96,
+          is_approximate: false,
+          geometry_kind: 'SOURCE_GEOMETRY',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [10.0, 54.0],
+              [11.5, 53.2],
+              [13.405, 52.52],
+            ],
+          },
+        },
+      ],
+    },
+  ],
+}
+
+const resilienceLogicalNotice =
+  'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.'
+
+export const networkResilience = {
+  city: {
+    1: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'CITY', id_code: '1', name: 'Testowo' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 1,
+        landings: 2,
+        affected_routes: 2,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'CITY_REMOVED' },
+        { route_id: 33, name: 'Test Fiber A–B', reason: 'CITY_REMOVED' },
+      ],
+      isolated_cities: [
+        { city_id: 2, city_name: 'Testburg', country_code: 'DE' },
+      ],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+  route: {
+    31: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'ROUTE', id_code: '31', name: 'TEST-CABLE-1' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 2,
+        landings: 3,
+        affected_routes: 1,
+        affected_landings: 0,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'ROUTE_REMOVED' },
+      ],
+      isolated_cities: [],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+  landing: {
+    41: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'LANDING', id_code: '41', name: 'Test Landing A' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 2,
+        landings: 2,
+        affected_routes: 1,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'LANDING_REMOVED' },
+      ],
+      isolated_cities: [],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+  country: {
+    PL: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 2,
+        landings: 2,
+        affected_routes: 1,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 33, name: 'Test Fiber A–B', reason: 'COUNTRY_REMOVED' },
+      ],
+      isolated_cities: [
+        { city_id: 2, city_name: 'Testburg', country_code: 'DE' },
+      ],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+}
+
+export const networkResilienceGated = {
+  generated_at: FIXTURE_NOW,
+  gated: true,
+  removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+  before: { routes: 0, landings: 0, connected_pairs: 0 },
+  after: {
+    routes: 0,
+    landings: 0,
+    affected_routes: 0,
+    affected_landings: 0,
+  },
+  affected_routes: [],
+  isolated_cities: [],
+  logical_notice: resilienceLogicalNotice,
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 admin network data quality, imports, conflicts, rules and exports
+// Synthetic fixture-only payloads: no raw source data, contacts, secrets or PII.
+// ---------------------------------------------------------------------------
+
+export const networkAdminSources = [
+  {
+    key: 'GEONAMES',
+    name: 'GeoNames',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY 4.0',
+    attribution: '© GeoNames (synthetic fixture)',
+    terms_url: 'https://www.geonames.org/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-12-14T03:00:00Z',
+    stale_after_secs: 604800,
+    freshness_status: 'FRESH',
+    age_seconds: 32400,
+    record_count: 1200,
+    data_available: true,
+    notes: null,
+  },
+  {
+    key: 'OSM',
+    name: 'OpenStreetMap',
+    category: 'NETWORK_INFRA',
+    license: 'ODbL',
+    attribution: '© OpenStreetMap contributors (synthetic fixture)',
+    terms_url: 'https://www.openstreetmap.org/copyright',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'WEEKLY',
+    last_success_at: '2026-11-01T03:00:00Z',
+    stale_after_secs: 604800,
+    freshness_status: 'STALE',
+    age_seconds: 3718800,
+    record_count: 800,
+    data_available: true,
+    notes: null,
+  },
+  {
+    key: 'PEERINGDB',
+    name: 'PeeringDB',
+    category: 'NETWORK_INFRA',
+    license: 'PeeringDB Acceptable Use Policy',
+    attribution: 'PeeringDB (synthetic fixture)',
+    terms_url: 'https://www.peeringdb.com/aup',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'DAILY',
+    last_success_at: '2026-12-14T03:00:00Z',
+    stale_after_secs: 86400,
+    freshness_status: 'FRESH',
+    age_seconds: 32400,
+    record_count: 50,
+    data_available: true,
+    notes: 'Dane wyłącznie testowe.',
+  },
+  {
+    key: 'OPEN_FIBRE_DATA',
+    name: 'Open Fibre Data Standard',
+    category: 'NETWORK_INFRA',
+    license: null,
+    attribution: null,
+    terms_url: 'https://example.test/open-fibre-terms',
+    enabled: false,
+    license_status: 'pending',
+    consent_required: true,
+    data_freshness: 'UNKNOWN',
+    last_success_at: null,
+    stale_after_secs: null,
+    freshness_status: 'UNKNOWN',
+    age_seconds: null,
+    record_count: 0,
+    data_available: false,
+    notes: 'Wymagana pisemna zgoda — brak danych.',
+  },
+]
+
+export const networkAdminImportRuns = [
+  {
+    id: 101,
+    source_key: 'OSM',
+    import_kind: 'INGEST',
+    dataset_name: 'osm-routes',
+    dataset_version: '2026-12-14',
+    file_sha256: null,
+    record_counts: {},
+    status: 'RUNNING',
+    started_at: '2026-12-14T11:55:00Z',
+    finished_at: null,
+  },
+  {
+    id: 102,
+    source_key: 'PEERINGDB',
+    import_kind: 'INGEST',
+    dataset_name: 'peeringdb.dump',
+    dataset_version: '2026-12-14',
+    file_sha256: 'a'.repeat(64),
+    record_counts: { facilities: 1, ixps: 1 },
+    status: 'SUCCEEDED',
+    started_at: '2026-12-14T03:00:00Z',
+    finished_at: '2026-12-14T03:04:00Z',
+  },
+  {
+    id: 103,
+    source_key: 'OSM',
+    import_kind: 'INGEST',
+    dataset_name: 'osm-fiber',
+    dataset_version: '2026-12-13',
+    file_sha256: 'b'.repeat(64),
+    record_counts: { routes: 3, landings: 3 },
+    status: 'FAILED',
+    error: 'upstream timeout after 30s (sanitized token=***)',
+    started_at: '2026-12-13T03:00:00Z',
+    finished_at: '2026-12-13T03:02:00Z',
+  },
+  {
+    id: 104,
+    source_key: 'GEONAMES',
+    import_kind: 'INGEST',
+    dataset_name: 'geonames-cities',
+    dataset_version: null,
+    file_sha256: 'c'.repeat(64),
+    record_counts: { cities: 2 },
+    status: 'SUCCEEDED',
+    started_at: '2026-12-12T03:00:00Z',
+    finished_at: '2026-12-12T03:01:00Z',
+  },
+]
+
+export const networkAdminConflicts = [
+  {
+    conflict_key: 'aa11'.repeat(16),
+    entity_type: 'CITY',
+    reason: 'SAME_COUNTRY_NORMALIZED_NAME',
+    entities: [
+      {
+        entity_type: 'CITY',
+        id: 901,
+        name: 'Testowo',
+        country_code: 'PL',
+        city_name: null,
+        location_precision: null,
+        status: null,
+        source_key: 'GEONAMES',
+        facility_type: null,
+        route_type: null,
+        distance_m: 1200.5,
+      },
+      {
+        entity_type: 'CITY',
+        id: 902,
+        name: 'Testowo',
+        country_code: 'PL',
+        city_name: null,
+        location_precision: null,
+        status: null,
+        source_key: 'OSM',
+        facility_type: null,
+        route_type: null,
+        distance_m: 1200.5,
+      },
+    ],
+  },
+  {
+    conflict_key: 'bb22'.repeat(16),
+    entity_type: 'FACILITY',
+    reason: 'SAME_COUNTRY_NORMALIZED_NAME_AND_CITY',
+    entities: [
+      {
+        entity_type: 'FACILITY',
+        id: 910,
+        name: 'Test Data Center A',
+        country_code: 'PL',
+        city_name: 'Testowo',
+        location_precision: 'EXACT_PUBLIC',
+        status: 'ACTIVE',
+        source_key: 'PEERINGDB',
+        facility_type: 'DATACENTER',
+        route_type: null,
+        distance_m: null,
+      },
+      {
+        entity_type: 'FACILITY',
+        id: 911,
+        name: 'Test Data Center A',
+        country_code: 'PL',
+        city_name: 'Testowo',
+        location_precision: 'CITY',
+        status: 'ACTIVE',
+        source_key: 'OSM',
+        facility_type: 'DATACENTER',
+        route_type: null,
+        distance_m: 42.5,
+      },
+    ],
+  },
+  {
+    conflict_key: 'cc33'.repeat(16),
+    entity_type: 'ROUTE',
+    reason: 'SAME_NORMALIZED_NAME_AND_TYPE',
+    entities: [
+      {
+        entity_type: 'ROUTE',
+        id: 920,
+        name: 'TEST-CABLE-1',
+        country_code: null,
+        city_name: null,
+        location_precision: null,
+        status: 'ACTIVE',
+        source_key: 'OSM',
+        facility_type: null,
+        route_type: 'SUBMARINE_CABLE',
+        distance_m: null,
+      },
+      {
+        entity_type: 'ROUTE',
+        id: 921,
+        name: 'TEST-CABLE-1',
+        country_code: null,
+        city_name: null,
+        location_precision: null,
+        status: 'PLANNED',
+        source_key: 'EMODNET_HA',
+        facility_type: null,
+        route_type: 'SUBMARINE_CABLE',
+        distance_m: null,
+      },
+    ],
+  },
+]
+
+export const networkAdminRules = [
+  {
+    id: 1,
+    action: 'SUPPRESS',
+    entity_type: 'FACILITY',
+    entity_id: 950,
+    target_id: null,
+    conflict_key: null,
+    reason: 'Testowa dezaktywacja duplikatu (dane syntetyczne)',
+    actor_user_id: '00000000-0000-4000-8000-000000000001',
+    active: true,
+    created_at: '2026-12-10T10:00:00Z',
+    updated_at: '2026-12-10T10:00:00Z',
+  },
+]
+
+export const networkAdminOverview = {
+  generated_at: FIXTURE_NOW,
+  sources: networkAdminSources,
+  import_runs_recent: networkAdminImportRuns.slice(0, 3),
+  conflicts_count: networkAdminConflicts.length,
+  rules_count: networkAdminRules.filter((rule) => rule.active).length,
+}
+
+export const networkAdminExportSourceKeys = ['GEONAMES', 'OSM', 'PEERINGDB']
+
+export const networkAdminExportMeta = {
+  license: 'CC-BY-4.0 (synthetic fixture)',
+  attribution: 'Synthetic network fixture data - test only',
+  sources: networkAdminExportSourceKeys.join(','),
+  terms_url: 'https://example.test/network-export-terms',
+  notice: 'Dane wyłącznie testowe; bez surowych danych, kontaktów ani PII.',
+}
+
+export function networkAdminExportSourceKeysFor(source) {
+  const normalizedSource =
+    typeof source === 'string' ? source.trim().toUpperCase() : ''
+  return normalizedSource
+    ? networkAdminExportSourceKeys.filter((key) => key === normalizedSource)
+    : [...networkAdminExportSourceKeys]
+}
+
+export function networkAdminExportBody(dataset, format, country, source) {
+  const sourceKeys = networkAdminExportSourceKeysFor(source)
+  const rows = sourceKeys.map((sourceKey) => ({
+    source_key: sourceKey,
+    country_code: country || 'PL',
+    name:
+      sourceKey === 'GEONAMES'
+        ? `Synthetic ${dataset} row`
+        : `Synthetic ${dataset} ${sourceKey} row`,
+  }))
+  if (format === 'geojson') {
+    const payload = {
+      type: 'FeatureCollection',
+      metadata: {
+        generated_at: FIXTURE_NOW,
+        dataset,
+        source_keys: sourceKeys,
+        license: 'CC BY 4.0 (synthetic fixture)',
+        attribution: 'Synthetic network fixture data - test only',
+        terms_url: networkAdminExportMeta.terms_url,
+        notices: [networkAdminExportMeta.notice],
+        counts: {
+          rows: rows.length,
+          total: rows.length,
+          by_source: Object.fromEntries(sourceKeys.map((key) => [key, 1])),
+        },
+      },
+      features: rows.map((row) => ({
+        type: 'Feature',
+        geometry:
+          dataset === 'routes' || dataset === 'operators'
+            ? null
+            : { type: 'Point', coordinates: [21.0122, 52.2297] },
+        properties: {
+          dataset,
+          source_key: row.source_key,
+          country_code: row.country_code,
+          name: row.name,
+          location_precision: 'APPROXIMATE',
+        },
+      })),
+    }
+    return JSON.stringify(payload)
+  }
+  return (
+    [
+      'dataset,source_key,country_code,name',
+      ...rows.map(
+        (row) =>
+          `${dataset},${row.source_key},${row.country_code},${row.name}`,
+      ),
+    ].join('\n') + '\n'
+  )
+}

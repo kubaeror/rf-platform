@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { BellPlus, Printer } from 'lucide-react'
+import { Link } from 'react-router-dom'
 
 import {
   DataTable,
@@ -9,6 +11,7 @@ import { ErrorState } from '@/components/data/error-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { StatusBadge } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Sheet,
   SheetContent,
@@ -20,6 +23,9 @@ import {
   cellRadioLabel,
   formatCellNumber,
 } from '@/features/cells/cells'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
+import { WatchdogDialog } from '@/features/watchdogs/WatchdogDialog'
+import { formatWatchdogBtsTargetLabel } from '@/lib/watchdogLabels'
 import { ApiError } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
@@ -233,26 +239,57 @@ function SourceLicense({
   )
 }
 
-function DetailBody({ detail }: { detail: BtsSiteDetail }) {
+function DetailBody({
+  detail,
+  onClose,
+}: {
+  detail: BtsSiteDetail
+  onClose: () => void
+}) {
   const { site } = detail
   const ukeLicense = btsLicenseFor(site, 'UKE')
   const openCellIdLicense = btsLicenseFor(site, 'OPENCELLID')
   const sourceBadges = btsSourceBadges(site)
+  const [watchdogOpen, setWatchdogOpen] = useState(false)
 
   return (
     <div className="flex min-w-0 flex-col gap-5 px-4 pb-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge tone={btsMatchTone(site.match_state)}>
-          {btsMatchLabel(site.match_state)}
-        </StatusBadge>
-        <StatusBadge tone={btsStatusTone(site.status)}>
-          {btsStatusLabel(site.status)}
-        </StatusBadge>
-        {sourceBadges.map((badge) => (
-          <Badge key={badge} variant="secondary">
-            {badge}
-          </Badge>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={btsMatchTone(site.match_state)}>
+            {btsMatchLabel(site.match_state)}
+          </StatusBadge>
+          <StatusBadge tone={btsStatusTone(site.status)}>
+            {btsStatusLabel(site.status)}
+          </StatusBadge>
+          {sourceBadges.map((badge) => (
+            <Badge key={badge} variant="secondary">
+              {badge}
+            </Badge>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <FavoriteToggleButton
+            entityType="BTS_SITE"
+            entityKey={site.site_key}
+            label={site.site_key}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setWatchdogOpen(true)}
+          >
+            <BellPlus aria-hidden="true" />
+            Obserwuj BTS
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <Link to={`/bts/${encodeURIComponent(site.site_key)}/print`}>
+              <Printer aria-hidden="true" />
+              Raport BTS do druku
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <dl className="grid gap-3 sm:grid-cols-2">
@@ -360,6 +397,20 @@ function DetailBody({ detail }: { detail: BtsSiteDetail }) {
           </>
         )}
       </section>
+
+      <WatchdogDialog
+        open={watchdogOpen}
+        onOpenChange={setWatchdogOpen}
+        onCreated={onClose}
+        initialBts={{
+          siteKey: site.site_key,
+          label: formatWatchdogBtsTargetLabel(
+            site.operator_key,
+            site.site_key,
+            site.operator_name,
+          ),
+        }}
+      />
     </div>
   )
 }
@@ -449,7 +500,7 @@ export function BtsDetailDrawer({
                 <LoadingState variant="detail" />
               </div>
             ) : (
-              <DetailBody detail={detail} />
+              <DetailBody detail={detail} onClose={onClose} />
             )}
           </>
         ) : null}

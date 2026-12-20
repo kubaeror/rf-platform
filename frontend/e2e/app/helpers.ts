@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, type Page } from '@playwright/test'
+import { expect, type APIRequestContext, type Page } from '@playwright/test'
 
 export const FIXTURE_ORIGIN =
   process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:4173'
@@ -7,8 +7,10 @@ export const FIXTURE_ORIGIN =
 export const FIXED_TIME = new Date('2026-12-14T12:00:00Z')
 
 export interface PrepareFixturePageOptions {
-  /** Adds the admin fixture session cookie before navigation. */
+  /** Adds the fixture session cookie before navigation. */
   auth?: boolean
+  /** Fixture role for the session cookie when auth is enabled (default admin). */
+  role?: 'admin' | 'user'
   /** Seeds the persisted theme before the pre-paint script runs. */
   theme?: 'light' | 'dark'
   /** Freezes Date.now() so date controls and relative timestamps are stable. */
@@ -24,7 +26,12 @@ export async function prepareFixturePage(
   page: Page,
   options: PrepareFixturePageOptions = {},
 ): Promise<void> {
-  const { auth = true, theme, freezeTime = true } = options
+  const {
+    auth = true,
+    role = 'admin',
+    theme,
+    freezeTime = true,
+  } = options
 
   await page.addInitScript(
     ({ seededTheme }) => {
@@ -63,11 +70,36 @@ export async function prepareFixturePage(
     await page.context().addCookies([
       {
         name: 'rf_fixture_auth',
-        value: 'admin',
+        value: role,
+        url: FIXTURE_ORIGIN,
+      },
+      {
+        name: 'rf_csrf',
+        value: 'fixture-csrf',
         url: FIXTURE_ORIGIN,
       },
     ])
   }
+}
+
+/** Restore every in-memory fixture feature flag to its default-off seed. */
+export async function resetFixtureFlags(
+  request: APIRequestContext,
+): Promise<void> {
+  const response = await request.post('/__fixtures/flags/reset')
+  expect(response.ok()).toBeTruthy()
+}
+
+/** Toggle an in-memory fixture feature flag via the admin PATCH endpoint. */
+export async function setFixtureFlag(
+  request: APIRequestContext,
+  key: string,
+  enabled: boolean,
+): Promise<void> {
+  const response = await request.patch(`/api/v1/admin/flags/${key}`, {
+    data: { enabled },
+  })
+  expect(response.ok()).toBeTruthy()
 }
 
 export async function gotoFixture(
@@ -78,6 +110,19 @@ export async function gotoFixture(
   await page.goto(path, {
     waitUntil: options.waitUntil ?? 'networkidle',
   })
+}
+
+export async function selectOption(
+  page: Page,
+  comboboxName: string,
+  optionName: string,
+): Promise<void> {
+  await page
+    .getByRole('combobox', { name: comboboxName, exact: true })
+    .click()
+  await page
+    .getByRole('option', { name: optionName, exact: true })
+    .click()
 }
 
 export async function waitForRouteReady(
@@ -335,4 +380,62 @@ export function isMobileViewport(page: Page): boolean {
 export function isDesktopViewport(page: Page): boolean {
   const viewport = page.viewportSize()
   return (viewport?.width ?? 0) >= 1024
+}
+
+/**
+ * Adds both fixture stations to the ephemeral comparison and opens the
+ * comparison sheet. Returns the visible dialog for further assertions.
+ */
+export async function openComparePanel(page: Page) {
+  await gotoFixture(page, '/map?station=station-1&panel=stations')
+  await expect(page.getByTestId('map-shell')).toBeVisible()
+  await expect(page.getByTestId('map-loading')).toHaveCount(0, {
+    timeout: 15_000,
+  })
+  await expect(page.getByTestId('map-error')).toHaveCount(0)
+
+  await expect(
+    page.getByRole('button', { name: 'Dodaj do porównania' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Dodaj do porównania' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Usuń z porównania' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Zamknij panel' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toHaveCount(0)
+
+  await page.keyboard.press('Control+k')
+  const palette = page.getByRole('dialog', {
+    name: 'Wyszukiwanie globalne',
+  })
+  await expect(palette).toBeVisible()
+  await palette.getByRole('combobox').fill('Kraków')
+  const option = palette.getByRole('option', { name: /Kraków RRL/ })
+  await expect(option).toBeVisible()
+  await option.click()
+
+  await expect(
+    page.getByRole('heading', { level: 2, name: 'Kraków RRL' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Dodaj do porównania' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Usuń z porównania' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Zamknij panel' }).click()
+  await expect(
+    page.getByRole('dialog', { name: 'Panel analizy' }),
+  ).toHaveCount(0)
+
+  const bar = page.getByTestId('compare-bar')
+  await expect(bar).toBeVisible()
+  await bar.getByRole('button', { name: 'Porównaj (2)' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Porównanie stacji' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText('Warszawa RRL')).toBeVisible()
+  await expect(dialog.getByText('Kraków RRL')).toBeVisible()
+  await expect(dialog.getByText(/145,500 MHz/)).toBeVisible()
+  return dialog
 }

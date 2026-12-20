@@ -1,0 +1,54 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "external_id": "GEO-ROUTE-1",
+        "name": "Synthetic Geo Line",
+        "route_type": "TERRESTRIAL_FIBER",
+        "status": "ACTIVE",
+        "cross_border": false,
+        "owners": "Synthetic Owner A; Synthetic Owner B ; Synthetic Owner A",
+        "length_km": 50.25,
+        "capacity_gbps": 100.0,
+        "fiber_pairs": 24,
+        "rfs_year": 2023,
+        "confidence": "HIGH",
+        "landings": [],
+        "from_city": "geonames:756135",
+        "to_city": "geonames:3099434",
+        "geometry_kind": "SOURCE_GEOMETRY",
+        "is_approximate": false,
+        "contact_email": "ignored@example.test",
+        "phone": "+48000000000"
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[21.0, 52.2], [20.5, 52.1], [19.0, 51.9]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "external_id": "GEO-ROUTE-2",
+        "name": "Synthetic Geo Multi",
+        "route_type": "SUBMARINE_CABLE",
+        "status": "PLANNED",
+        "owners": ["Synthetic Owner C", "Synthetic Owner D"],
+        "from_city": "geonames:756135",
+        "to_city": "geonames:3099434",
+        "geometry_kind": "SIMPLIFIED_GEOMETRY",
+        "is_approximate": false,
+        "raw": {"note": "raw-secret-value"}
+      },
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [[21.0, 52.2], [20.0, 52.0]],
+          [[20.0, 52.0], [19.0, 51.9], [18.5, 51.8]]
+        ]
+      }
+    }
+  ]
+}

@@ -24,6 +24,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "UKE_HOTSPOTS";
 const CATEGORY: &str = "HOTSPOT";
@@ -269,6 +270,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("UKE_HOTSPOTS has no bulk source URL"))?;
     let now = Utc::now();
+    let request_key = http_cache::redacted_key("uke_hotspots", &["resource"]);
     let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
     if !budget.allowed {
         tracing::info!(
@@ -281,7 +283,12 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         }));
     }
 
-    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, url).await?;
+    if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!("UKE_HOTSPOTS request is in cache backoff; skipping fetch");
+        return Ok(Some(RunStats::default()));
+    }
+    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .user_agent(USER_AGENT_VALUE)
@@ -294,16 +301,32 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         request = request.header(IF_MODIFIED_SINCE, last_modified);
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|error| anyhow::anyhow!("UKE hotspot request failed: {}", error.without_url()))?;
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let message = format!("UKE hotspot request failed: {}", error.without_url());
+            if let Err(cache_error) = http_cache::record_error(
+                pool,
+                SOURCE,
+                &request_key,
+                now,
+                fetch_runtime::ErrorStatus::Error,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
+            )
+            .await
+            {
+                tracing::error!(%cache_error, "UKE hotspot cache error write failed");
+            }
+            anyhow::bail!("{message}");
+        }
+    };
     let status = response.status();
     let etag = header_value(&response, ETAG);
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, url, now).await?;
+        fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
         return Ok(Some(RunStats::default()));
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
@@ -318,10 +341,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            &request_key,
             now,
             error_status,
             &format!("UKE hotspots HTTP {status}"),
@@ -331,10 +354,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         anyhow::bail!("UKE hotspot rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("UKE hotspots HTTP {status}"),
@@ -358,6 +381,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             anyhow::bail!("UKE hotspot response exceeds the size limit");
         }
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            fetch_runtime::record_not_modified(pool, SOURCE, &request_key, now).await?;
+            return Ok::<_, anyhow::Error>(RunStats::default());
+        }
         let report = parse_xlsx(&bytes)?;
         if report.entries.is_empty() {
             anyhow::bail!("UKE hotspot response contains no valid hotspot rows");
@@ -366,7 +393,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         fetch_runtime::record_success(
             pool,
             SOURCE,
-            url,
+            &request_key,
             now,
             etag.as_deref(),
             last_modified.as_deref(),
@@ -383,14 +410,18 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     .await;
 
     if let Err(error) = &processed {
-        if let Err(cache_error) = fetch_runtime::record_error(
+        let message = format!(
+            "UKE hotspots response processing failed: {}",
+            http_cache::without_url_message(error)
+        );
+        if let Err(cache_error) = http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
-            "UKE hotspots response processing failed",
-            None,
+            &message,
+            Some(now + chrono::Duration::seconds(300)),
         )
         .await
         {

@@ -12,8 +12,15 @@ import type {
   LorawanGatewayParams,
   LorawanGatewaysResponse,
   NumberingPlansResponse,
+  SatelliteDetail,
+  SatellitePassesResponse,
   SatellitesResponse,
 } from '@/types/api'
+
+import {
+  isValidSatellitePassRequest,
+  type SatellitePassRequest,
+} from './satelliteSearch'
 
 /** Rows requested per page on every Open Data tab. */
 export const OPEN_DATA_PAGE_SIZE = 50
@@ -291,6 +298,56 @@ export function useSatellites(params: SatellitesParams) {
         signal,
       }),
     placeholderData: keepPreviousData,
+  })
+}
+
+/** One satellite plus metadata and current transponders. */
+export function useSatelliteDetail(noradId: number | null) {
+  const enabled =
+    noradId !== null && Number.isSafeInteger(noradId) && noradId > 0
+
+  return useQuery<SatelliteDetail>({
+    queryKey: ['satellites', 'detail', noradId],
+    queryFn: ({ signal }) =>
+      apiFetch<SatelliteDetail>(`/api/v1/satellites/${noradId}`, { signal }),
+    enabled,
+  })
+}
+
+/**
+ * SGP4 pass predictions for one satellite and observer. Invalid observer or
+ * window input is rejected before any request is issued.
+ */
+export function useSatellitePasses(
+  params: SatellitePassRequest,
+  enabled = true,
+) {
+  const valid = isValidSatellitePassRequest(params)
+
+  return useQuery<SatellitePassesResponse>({
+    queryKey: [
+      'satellites',
+      'passes',
+      params.noradId,
+      params.lat,
+      params.lon,
+      params.hours,
+      params.minElevationDeg,
+    ],
+    queryFn: ({ signal }) =>
+      apiFetch<SatellitePassesResponse>(
+        `/api/v1/satellites/${params.noradId}/passes`,
+        {
+          query: {
+            lat: params.lat,
+            lon: params.lon,
+            hours: params.hours,
+            min_elevation_deg: params.minElevationDeg,
+          },
+          signal,
+        },
+      ),
+    enabled: enabled && valid,
   })
 }
 

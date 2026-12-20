@@ -1,6 +1,5 @@
 import {
   addDays,
-  addMonths,
   differenceInCalendarDays,
   format,
   isAfter,
@@ -91,14 +90,9 @@ export function maxAsOfOffset(): number {
   return differenceInCalendarDays(today(), minAsOfDate())
 }
 
-/** Human-readable badge text; `Live` means "follow the current data". */
+/** Human-readable chip/badge text; `null` means follow the current data. */
 export function formatAsOfLabel(asOf: string | null): string {
-  return asOf ? format(asOfToDate(asOf), LABEL_FORMAT) : 'Live'
-}
-
-/** Advance an `as_of` value by whole months, clamped to today. */
-export function addMonthsAsOf(asOf: string | null, amount: number): string {
-  return dateToAsOf(addMonths(asOfToDate(asOf), amount))
+  return asOf ? format(asOfToDate(asOf), LABEL_FORMAT) : 'Teraz'
 }
 
 /** Move an `as_of` value by whole days, clamped to the supported range. */

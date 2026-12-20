@@ -268,3 +268,86 @@ async fn get_raw_reports_missing_keys() {
 
     assert!(matches!(error, IngestError::Storage(_)));
 }
+
+#[tokio::test]
+async fn put_raw_dedup_skips_existing_object_until_force() {
+    let store = RawStore::new(Arc::new(InMemory::new()));
+    let snapshot = snapshot();
+    let bytes = Bytes::from_static(b"raw archive bytes");
+    let sha = sha256_hex(&bytes);
+
+    let first = store
+        .put_raw_dedup(&snapshot, bytes.clone(), false)
+        .await
+        .expect("first put");
+    assert!(first.written);
+    assert_eq!(
+        first.key,
+        format!("uke/RRL/1070/2026-09-30/{sha}-1070-300.zip")
+    );
+
+    let second = store
+        .put_raw_dedup(&snapshot, bytes.clone(), false)
+        .await
+        .expect("second put");
+    assert!(
+        !second.written,
+        "existing content-addressed object needs no PUT"
+    );
+    assert_eq!(second.key, first.key);
+
+    let forced = store
+        .put_raw_dedup(&snapshot, bytes, true)
+        .await
+        .expect("forced put");
+    assert!(forced.written, "--force must repeat the PUT");
+    assert_eq!(forced.key, first.key);
+}
+
+#[tokio::test]
+async fn put_manifest_dedup_skips_existing_manifest_until_force() {
+    let store = RawStore::new(Arc::new(InMemory::new()));
+    let snapshot = snapshot();
+    let bytes = Bytes::from_static(b"raw archive bytes");
+    let sha = sha256_hex(&bytes);
+    let key = format!("uke/RRL/1070/2026-09-30/{sha}-1070-300.zip");
+
+    let first = store
+        .put_manifest_dedup(
+            &snapshot,
+            &key,
+            &sha,
+            bytes.len() as u64,
+            "application/zip",
+            false,
+        )
+        .await
+        .expect("first manifest");
+    assert_eq!(first, Some(format!("{key}.manifest.json")));
+
+    let second = store
+        .put_manifest_dedup(
+            &snapshot,
+            &key,
+            &sha,
+            bytes.len() as u64,
+            "application/zip",
+            false,
+        )
+        .await
+        .expect("second manifest");
+    assert_eq!(second, None, "existing manifest needs no second PUT");
+
+    let forced = store
+        .put_manifest_dedup(
+            &snapshot,
+            &key,
+            &sha,
+            bytes.len() as u64,
+            "application/zip",
+            true,
+        )
+        .await
+        .expect("forced manifest");
+    assert_eq!(forced, Some(format!("{key}.manifest.json")));
+}

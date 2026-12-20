@@ -1,4 +1,5 @@
 import type {
+  Feature,
   FeatureCollection,
   LineString,
   Point,
@@ -28,9 +29,39 @@ import type { SondePosition, StationDetail } from '@/types/api'
 import {
   BTS_SITES_LABEL_MIN_ZOOM,
   BTS_SITES_LAYER_MIN_ZOOM,
+  MAP_TEXT_FONT,
   SOURCE_IDS,
 } from './mapConfig'
+import {
+  BTS_CLUSTERS_LAYER_MAX_ZOOM,
+  BTS_CLUSTERS_MAX_ZOOM,
+  BTS_CLUSTERS_MIN_ZOOM,
+} from './btsDensity'
 import { getMapPalette, type MapPalette } from './mapPalette'
+import type { MaidenheadGrid } from './maidenheadGrid'
+import {
+  DEFAULT_COVERAGE_METRIC,
+  NETWORK_ASN_PRESENCE_MIN_ZOOM,
+  NETWORK_CITIES_MIN_ZOOM,
+  NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+  NETWORK_CITY_LABELS_MIN_ZOOM,
+  NETWORK_CITY_MAX_RADIUS,
+  NETWORK_CITY_MIN_RADIUS,
+  NETWORK_COVERAGE_MIN_ZOOM,
+  NETWORK_FACILITIES_MIN_ZOOM,
+  NETWORK_FACILITY_MAX_RADIUS,
+  NETWORK_FACILITY_MIN_RADIUS,
+  NETWORK_IXP_RADIUS,
+  NETWORK_IXPS_MIN_ZOOM,
+  NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+  NETWORK_PERFORMANCE_MIN_ZOOM,
+  coverageMetricProperty,
+  type CoverageMetric,
+} from './networkLayers'
+import {
+  NETWORK_LANDING_POINTS_MIN_ZOOM,
+  NETWORK_ROUTES_MIN_ZOOM,
+} from './routeLayers'
 import type {
   CurrentTileLayer,
   LiveTileLayer,
@@ -79,9 +110,31 @@ export const LAYER_IDS = {
   humanActivityPipelineLines: 'human-activities-pipeline-lines',
   humanActivityPointCircles: 'human-activities-point-circles',
   atlasProbeCircles: 'atlas-probes-circles',
+  networkCityCircles: 'network-cities-circles',
+  networkCityLabels: 'network-cities-labels',
+  networkCityBoundaryFill: 'network-city-boundaries-fill',
+  networkCityBoundaryLines: 'network-city-boundaries-lines',
+  networkFacilityCircles: 'network-facilities-circles',
+  networkIxpCircles: 'network-ixps-circles',
+  fiberRouteLines: 'fiber-routes-lines',
+  fiberRouteApproxLines: 'fiber-routes-approx-lines',
+  submarineCableLines: 'submarine-cables-lines',
+  submarineCableApproxLines: 'submarine-cables-approx-lines',
+  submarineLandingCircles: 'submarine-landings-circles',
+  networkPerformanceDeclared: 'network-performance-declared',
+  networkPerformanceMeasured: 'network-performance-measured',
+  networkCoverageFill: 'network-coverage-fill',
+  networkAsnPresenceCircles: 'network-asn-presence-circles',
+  networkOutageEventsCircles: 'network-outage-events-circles',
+  pathHighlightLines: 'path-highlight-lines',
+  pathHighlightApproxLines: 'path-highlight-approx-lines',
+  pathHighlightEndpoints: 'path-highlight-endpoints',
   cellSiteCircles: 'cell-sites-circles',
   btsSiteCircles: 'bts-sites-circles',
   btsSiteLabels: 'bts-sites-labels',
+  btsClusterCircles: 'bts-clusters-circles',
+  btsClusterLabels: 'bts-clusters-labels',
+  btsHeatmap: 'bts-heatmap',
   satellitePositionCircles: 'satellite-positions-circles',
   liveRepeaterCircles: 'live-repeaters-circles',
   liveRepeaterLabels: 'live-repeaters-labels',
@@ -101,6 +154,11 @@ export const LAYER_IDS = {
   scanCircle: 'scan-circle',
   losLine: 'los-line',
   losTarget: 'los-target',
+  measureLine: 'measure-line',
+  measureCircle: 'measure-circle',
+  measurePoints: 'measure-points',
+  maidenheadGridLines: 'maidenhead-grid-lines',
+  maidenheadGridLabels: 'maidenhead-grid-labels',
 } as const
 
 /** GeoJSON source identifiers for the client-side overlays. */
@@ -110,6 +168,11 @@ export const OVERLAY_SOURCE_IDS = {
   losLine: 'los-line',
   sondeTrack: 'sonde-track',
   drapHaf: DRAP_SOURCE_ID,
+  measureLine: 'measure-line',
+  measureCircle: 'measure-circle',
+  measurePoints: 'measure-points',
+  maidenheadGrid: 'maidenhead-grid',
+  pathHighlight: 'path-highlight',
 } as const
 
 /** The global render order shared by `addLayers` and the fallback rebuild. */
@@ -125,8 +188,11 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.linkLines,
   LAYER_IDS.expiredLinkLines,
   LAYER_IDS.networkSiteCircles,
+  LAYER_IDS.btsHeatmap,
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
   LAYER_IDS.externalSiteCircles,
   LAYER_IDS.osmSiteCircles,
   LAYER_IDS.broadbandSiteCircles,
@@ -156,6 +222,25 @@ export const LAYER_ORDER: readonly string[] = [
   LAYER_IDS.humanActivityPipelineLines,
   LAYER_IDS.humanActivityPointCircles,
   LAYER_IDS.atlasProbeCircles,
+  LAYER_IDS.networkCityBoundaryFill,
+  LAYER_IDS.networkCityBoundaryLines,
+  LAYER_IDS.networkCoverageFill,
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
+  LAYER_IDS.networkCityCircles,
+  LAYER_IDS.networkCityLabels,
+  LAYER_IDS.submarineLandingCircles,
+  LAYER_IDS.networkFacilityCircles,
+  LAYER_IDS.networkIxpCircles,
+  LAYER_IDS.networkPerformanceDeclared,
+  LAYER_IDS.networkPerformanceMeasured,
+  LAYER_IDS.networkAsnPresenceCircles,
+  LAYER_IDS.networkOutageEventsCircles,
+  LAYER_IDS.pathHighlightLines,
+  LAYER_IDS.pathHighlightApproxLines,
+  LAYER_IDS.pathHighlightEndpoints,
   LAYER_IDS.cellSiteCircles,
   LAYER_IDS.satellitePositionCircles,
   LAYER_IDS.stationCircles,
@@ -818,6 +903,104 @@ export function setGeoJsonSourceData(
   source?.setData(data)
 }
 
+/** GeoJSON source data for the client-side Maidenhead overlay. */
+export function maidenheadGridSourceData(
+  grid: MaidenheadGrid,
+): FeatureCollection {
+  const labelFeatures: Feature<Point>[] = grid.cells.map((cell) => ({
+    type: 'Feature',
+    properties: { label: cell.label, id: cell.id },
+    geometry: {
+      type: 'Point',
+      coordinates: cell.labelAt,
+    },
+  }))
+
+  return {
+    type: 'FeatureCollection',
+    features: [...grid.lineFeatures, ...labelFeatures],
+  }
+}
+
+export function maidenheadGridLineLayer(
+  palette: MapPalette = LIGHT_PALETTE,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.maidenheadGridLines,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+    filter: ['==', ['geometry-type'], 'LineString'],
+    paint: {
+      'line-color': palette.maidenheadGrid.line,
+      'line-width': 1,
+      'line-opacity': 0.55,
+    },
+  }
+}
+
+export function maidenheadGridLabelLayer(
+  palette: MapPalette = LIGHT_PALETTE,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.maidenheadGridLabels,
+    type: 'symbol',
+    source: OVERLAY_SOURCE_IDS.maidenheadGrid,
+    filter: ['==', ['geometry-type'], 'Point'],
+    layout: {
+      'text-field': ['get', 'label'],
+      'text-size': 11,
+      'text-allow-overlap': false,
+      'text-anchor': 'center',
+    },
+    paint: {
+      'text-color': palette.maidenheadGrid.label,
+      'text-halo-color': palette.maidenheadGrid.halo,
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+/** Dynamically add the Maidenhead source and its line/label layers. */
+export function addMaidenheadGridOverlay(
+  map: MapLibreMap,
+  palette: MapPalette = LIGHT_PALETTE,
+): void {
+  map.addSource(OVERLAY_SOURCE_IDS.maidenheadGrid, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
+  map.addLayer(maidenheadGridLineLayer(palette))
+  map.addLayer(maidenheadGridLabelLayer(palette))
+}
+
+/** Remove the dynamic Maidenhead layers and source cleanly. */
+export function removeMaidenheadGridOverlay(map: MapLibreMap): void {
+  for (const layerId of [
+    LAYER_IDS.maidenheadGridLabels,
+    LAYER_IDS.maidenheadGridLines,
+  ]) {
+    if (map.getLayer(layerId)) {
+      map.removeLayer(layerId)
+    }
+  }
+
+  if (map.getSource(OVERLAY_SOURCE_IDS.maidenheadGrid)) {
+    map.removeSource(OVERLAY_SOURCE_IDS.maidenheadGrid)
+  }
+}
+
+/** Update the Maidenhead overlay source with cells/labels and grid lines. */
+export function setMaidenheadGridData(
+  map: MapLibreMap,
+  grid: MaidenheadGrid,
+): void {
+  setGeoJsonSourceData(
+    map,
+    OVERLAY_SOURCE_IDS.maidenheadGrid,
+    maidenheadGridSourceData(grid),
+  )
+}
+
 function stationCircleLayer(palette: MapPalette): AddLayerObject {
   return {
     id: LAYER_IDS.stationCircles,
@@ -973,6 +1156,134 @@ function btsSiteLabelLayer(palette: MapPalette): AddLayerObject {
       'text-color': palette.labelText,
       'text-halo-color': palette.labelHalo,
       'text-halo-width': 1.5,
+    },
+  }
+}
+
+/**
+ * Wave 5 Mapa 2.0 low-zoom BTS density clusters. The backend tile only
+ * answers zooms 5–9 with `{ count }` per grid cell; circles scale with the
+ * cluster size and the count is drawn as the symbol label. Both layers are
+ * hidden above z9 so the unified individual-site layer takes over at z10.
+ */
+function btsClusterCircleLayer(palette: MapPalette): AddLayerObject {
+  const countExtra = [
+    'min',
+    12,
+    ['*', 2, ['sqrt', ['coalesce', ['get', 'count'], 1]]],
+  ]
+
+  return {
+    id: LAYER_IDS.btsClusterCircles,
+    type: 'circle',
+    source: SOURCE_IDS.btsClusters,
+    'source-layer': 'bts_clusters',
+    minzoom: BTS_CLUSTERS_MIN_ZOOM,
+    maxzoom: BTS_CLUSTERS_LAYER_MAX_ZOOM,
+    paint: {
+      // `zoom` must only appear at the top level of an interpolate expression.
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        BTS_CLUSTERS_MIN_ZOOM,
+        ['+', 7, countExtra],
+        BTS_CLUSTERS_MAX_ZOOM,
+        ['+', 11, countExtra],
+      ] as unknown as ExpressionSpecification,
+      'circle-color': palette.btsClusters.fill,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.92,
+    },
+  }
+}
+
+function btsClusterLabelLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsClusterLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.btsClusters,
+    'source-layer': 'bts_clusters',
+    minzoom: BTS_CLUSTERS_MIN_ZOOM,
+    maxzoom: BTS_CLUSTERS_LAYER_MAX_ZOOM,
+    layout: {
+      'text-field': ['to-string', ['coalesce', ['get', 'count'], 0]] as unknown as ExpressionSpecification,
+      'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 9, 12] as unknown as ExpressionSpecification,
+      'text-anchor': 'center',
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
+    },
+    paint: {
+      'text-color': palette.btsClusters.text,
+      'text-halo-color': palette.btsClusters.fill,
+      'text-halo-width': 1,
+    },
+  }
+}
+
+/**
+ * BTS density heatmap rendered from the existing unified `bts_sites` source.
+ * Weight, intensity and radius respond to zoom; the colour stops come from the
+ * validated light/dark heatmap palette tokens.
+ */
+function btsHeatmapLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.btsHeatmap,
+    type: 'heatmap',
+    source: SOURCE_IDS.btsSites,
+    'source-layer': 'bts_sites',
+    minzoom: BTS_SITES_LAYER_MIN_ZOOM,
+    paint: {
+      'heatmap-weight': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        6,
+        0.5,
+        9,
+        1,
+        12,
+        0.6,
+      ] as unknown as ExpressionSpecification,
+      'heatmap-intensity': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        6,
+        0.7,
+        9,
+        1.4,
+        12,
+        0.9,
+      ] as unknown as ExpressionSpecification,
+      'heatmap-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        6,
+        10,
+        9,
+        22,
+        12,
+        28,
+      ] as unknown as ExpressionSpecification,
+      'heatmap-opacity': 0.72,
+      'heatmap-color': [
+        'interpolate-hcl',
+        ['linear'],
+        ['heatmap-density'],
+        0,
+        palette.btsHeatmap.transparent,
+        0.2,
+        palette.btsHeatmap.low,
+        0.45,
+        palette.btsHeatmap.medium,
+        0.7,
+        palette.btsHeatmap.high,
+        0.9,
+        palette.btsHeatmap.max,
+      ] as unknown as ExpressionSpecification,
     },
   }
 }
@@ -1596,6 +1907,576 @@ function atlasProbeCircleLayer(palette: MapPalette): AddLayerObject {
 }
 
 /**
+ * Wave 6 Europe network layers. All four MVT sources are current-only and
+ * server-gated; the client only controls visibility and styling.
+ */
+function networkCityWeightExpression(): ExpressionSpecification {
+  return [
+    '+',
+    ['coalesce', ['get', 'population'], 0],
+    ['*', 25000, ['coalesce', ['get', 'facility_count'], 0]],
+  ] as unknown as ExpressionSpecification
+}
+
+const NETWORK_CITY_WEIGHT = networkCityWeightExpression()
+
+function networkCityCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkCities,
+    'source-layer': 'network_cities',
+    minzoom: NETWORK_CITIES_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        4,
+        [
+          'interpolate',
+          ['linear'],
+          NETWORK_CITY_WEIGHT,
+          300000,
+          NETWORK_CITY_MIN_RADIUS,
+          3000000,
+          NETWORK_CITY_MIN_RADIUS + 4,
+        ],
+        9,
+        [
+          'interpolate',
+          ['linear'],
+          NETWORK_CITY_WEIGHT,
+          10000,
+          NETWORK_CITY_MIN_RADIUS,
+          3000000,
+          NETWORK_CITY_MAX_RADIUS,
+        ],
+      ] as unknown as ExpressionSpecification,
+      'circle-color': palette.networkCity,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function networkCityLabelLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityLabels,
+    type: 'symbol',
+    source: SOURCE_IDS.networkCities,
+    'source-layer': 'network_cities',
+    minzoom: NETWORK_CITY_LABELS_MIN_ZOOM,
+    layout: {
+      'text-field': ['get', 'name'],
+      'text-font': [MAP_TEXT_FONT],
+      'text-size': 11,
+      'text-offset': [0, 1.2],
+      'text-anchor': 'top',
+      'text-allow-overlap': false,
+    },
+    paint: {
+      'text-color': palette.labelText,
+      'text-halo-color': palette.labelHalo,
+      'text-halo-width': 1.5,
+    },
+  }
+}
+
+function networkCityBoundaryFillLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityBoundaryFill,
+    type: 'fill',
+    source: SOURCE_IDS.networkCityBoundaries,
+    'source-layer': 'network_city_boundaries',
+    minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+    paint: {
+      'fill-color': palette.networkBoundary,
+      'fill-opacity': [
+        'match',
+        ['get', 'boundary_type'],
+        'ADMIN',
+        0.1,
+        'URBAN_AREA',
+        0.14,
+        'METRO',
+        0.2,
+        'MUNICIPALITY',
+        0.12,
+        0.08,
+      ] as unknown as ExpressionSpecification,
+    },
+  }
+}
+
+function networkCityBoundaryLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCityBoundaryLines,
+    type: 'line',
+    source: SOURCE_IDS.networkCityBoundaries,
+    'source-layer': 'network_city_boundaries',
+    minzoom: NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.networkBoundary,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.8, 10, 2],
+      'line-opacity': [
+        'match',
+        ['get', 'boundary_type'],
+        'ADMIN',
+        0.85,
+        'URBAN_AREA',
+        0.75,
+        'METRO',
+        0.95,
+        'MUNICIPALITY',
+        0.7,
+        0.6,
+      ] as unknown as ExpressionSpecification,
+    },
+  }
+}
+
+function networkFacilityCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkFacilityCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkFacilities,
+    'source-layer': 'network_facilities',
+    minzoom: NETWORK_FACILITIES_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        5,
+        NETWORK_FACILITY_MIN_RADIUS,
+        12,
+        NETWORK_FACILITY_MAX_RADIUS,
+      ],
+      'circle-color': palette.networkFacility,
+      'circle-stroke-width': 1.5,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function networkIxpCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkIxpCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkIxps,
+    'source-layer': 'network_ixps',
+    minzoom: NETWORK_IXPS_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        4,
+        NETWORK_IXP_RADIUS - 1,
+        10,
+        NETWORK_IXP_RADIUS + 1,
+      ],
+      'circle-color': palette.networkIxp,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/**
+ * Wave 7 Europe fiber routes, submarine cables and landing points. All three
+ * sources are current-only and server-gated; exact/source geometry is solid,
+ * city-to-city approximations are dashed, and landing points use a thicker
+ * outline only for EXACT_PUBLIC coordinates.
+ */
+function fiberRouteLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.fiberRouteLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], false],
+    ],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.fiberRoute,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.75, 8, 2.0],
+      'line-opacity': 0.85,
+    },
+  }
+}
+
+function fiberRouteApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.fiberRouteApproxLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'TERRESTRIAL_FIBER'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.fiberRoute,
+      'line-width': 1.5,
+      'line-dasharray': [2, 2],
+      'line-opacity': 0.7,
+    },
+  }
+}
+
+function submarineCableLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineCableLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], false],
+    ],
+    layout: {
+      'line-cap': 'round',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.submarineCable,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 0.9, 8, 2.5],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function submarineCableApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineCableApproxLines,
+    type: 'line',
+    source: SOURCE_IDS.networkRoutes,
+    'source-layer': 'network_routes',
+    minzoom: NETWORK_ROUTES_MIN_ZOOM,
+    filter: [
+      'all',
+      ['==', ['get', 'route_type'], 'SUBMARINE_CABLE'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: {
+      'line-cap': 'butt',
+      'line-join': 'round',
+    },
+    paint: {
+      'line-color': palette.submarineCable,
+      'line-width': 1.8,
+      'line-dasharray': [3, 2],
+      'line-opacity': 0.75,
+    },
+  }
+}
+
+function submarineLandingCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.submarineLandingCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkLandingPoints,
+    'source-layer': 'network_landing_points',
+    minzoom: NETWORK_LANDING_POINTS_MIN_ZOOM,
+    paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 4, 8, 5],
+      'circle-color': [
+        'case',
+        ['==', ['get', 'scope'], 'EXTERNAL'],
+        palette.externalLanding,
+        palette.landingPoint,
+      ] as unknown as ExpressionSpecification,
+      'circle-stroke-width': [
+        'case',
+        ['==', ['get', 'scope'], 'EXTERNAL'],
+        3,
+        ['==', ['get', 'location_precision'], 'EXACT_PUBLIC'],
+        2,
+        1,
+      ] as unknown as ExpressionSpecification,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+function networkPerformanceDeclaredCircleLayer(
+  palette: MapPalette,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkPerformanceDeclared,
+    type: 'circle',
+    source: SOURCE_IDS.networkPerformance,
+    'source-layer': 'network_performance',
+    minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+    filter: ['has', 'declared_ixp_speed_mbps'],
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'declared_ixp_speed_mbps'], 0],
+        1000,
+        5,
+        100000,
+        9,
+        1000000,
+        13,
+      ],
+      'circle-color': palette.networkPerformanceDeclared,
+      'circle-opacity': 0.25,
+      'circle-stroke-color': palette.networkPerformanceDeclared,
+      'circle-stroke-width': 2.5,
+      'circle-stroke-opacity': 0.95,
+    },
+  }
+}
+
+function networkPerformanceMeasuredCircleLayer(
+  palette: MapPalette,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkPerformanceMeasured,
+    type: 'circle',
+    source: SOURCE_IDS.networkPerformance,
+    'source-layer': 'network_performance',
+    minzoom: NETWORK_PERFORMANCE_MIN_ZOOM,
+    filter: ['has', 'measured_median_download_mbps'],
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'measured_median_download_mbps'], 0],
+        10,
+        3,
+        300,
+        5,
+        1000,
+        8,
+      ],
+      'circle-color': palette.networkPerformanceMeasured,
+      'circle-opacity': 0.9,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-stroke-width': 1,
+    },
+  }
+}
+
+/** Coverage fill colour expression for the selected URL coverageMetric. */
+export function networkCoverageFillExpression(
+  palette: MapPalette,
+  metric: CoverageMetric = DEFAULT_COVERAGE_METRIC,
+): ExpressionSpecification {
+  const property = coverageMetricProperty(metric)
+  return [
+    'case',
+    ['all', ['has', property], ['!=', ['get', property], null]],
+    [
+      'interpolate',
+      ['linear'],
+      ['to-number', ['get', property], 0],
+      0,
+      palette.networkCoverage.ramp[0],
+      50,
+      palette.networkCoverage.ramp[1],
+      100,
+      palette.networkCoverage.ramp[2],
+    ],
+    palette.networkCoverage.missing,
+  ] as unknown as ExpressionSpecification
+}
+
+function networkCoverageFillLayer(
+  palette: MapPalette,
+  metric: CoverageMetric = DEFAULT_COVERAGE_METRIC,
+): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkCoverageFill,
+    type: 'fill',
+    source: SOURCE_IDS.networkCoverage,
+    'source-layer': 'network_coverage',
+    minzoom: NETWORK_COVERAGE_MIN_ZOOM,
+    paint: {
+      'fill-color': networkCoverageFillExpression(palette, metric),
+      'fill-opacity': 0.55,
+    },
+  }
+}
+
+function networkAsnPresenceCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkAsnPresenceCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkAsnPresence,
+    'source-layer': 'network_asn_presence',
+    minzoom: NETWORK_ASN_PRESENCE_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['coalesce', ['get', 'ixp_count'], 1],
+        1,
+        4,
+        10,
+        8,
+      ],
+      'circle-color': palette.networkAsnPresence,
+      'circle-opacity': 0.65,
+      'circle-stroke-color': palette.networkAsnPresence,
+      'circle-stroke-width': 1.5,
+    },
+  }
+}
+
+/** Severity colours for outage event points, kept in the theme palette. */
+export function outageSeverityColorExpression(
+  palette: MapPalette,
+): ExpressionSpecification {
+  return [
+    'match',
+    ['get', 'severity'],
+    'CRITICAL',
+    palette.networkOutage.critical,
+    'HIGH',
+    palette.networkOutage.high,
+    'MEDIUM',
+    palette.networkOutage.medium,
+    'LOW',
+    palette.networkOutage.low,
+    palette.networkOutage.unknown,
+  ] as unknown as ExpressionSpecification
+}
+
+function networkOutageEventsCircleLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.networkOutageEventsCircles,
+    type: 'circle',
+    source: SOURCE_IDS.networkOutageEvents,
+    'source-layer': 'network_outage_events',
+    minzoom: NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+    paint: {
+      'circle-radius': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+        4,
+        8,
+        7,
+      ],
+      'circle-color': outageSeverityColorExpression(palette),
+      'circle-opacity': 0.9,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-stroke-width': 1.5,
+    },
+  }
+}
+
+function pathHighlightLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.pathHighlightLines,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.pathHighlight,
+    filter: [
+      'all',
+      ['==', ['geometry-type'], 'LineString'],
+      ['!=', ['get', 'is_approximate'], true],
+    ],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': palette.pathHighlight.line,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 2, 2, 8, 5],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function pathHighlightApproxLineLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.pathHighlightApproxLines,
+    type: 'line',
+    source: OVERLAY_SOURCE_IDS.pathHighlight,
+    filter: [
+      'all',
+      ['==', ['geometry-type'], 'LineString'],
+      ['==', ['get', 'is_approximate'], true],
+    ],
+    layout: { 'line-cap': 'butt', 'line-join': 'round' },
+    paint: {
+      'line-color': palette.pathHighlight.approximate,
+      'line-width': 3,
+      'line-dasharray': [2, 2],
+      'line-opacity': 0.9,
+    },
+  }
+}
+
+function pathHighlightEndpointLayer(palette: MapPalette): AddLayerObject {
+  return {
+    id: LAYER_IDS.pathHighlightEndpoints,
+    type: 'circle',
+    source: OVERLAY_SOURCE_IDS.pathHighlight,
+    filter: ['==', ['geometry-type'], 'Point'],
+    paint: {
+      'circle-radius': 5,
+      'circle-color': palette.pathHighlight.endpoint,
+      'circle-stroke-color': palette.markerStroke,
+      'circle-stroke-width': 2,
+      'circle-opacity': 0.95,
+    },
+  }
+}
+
+/** Apply the selected coverageMetric to the coverage fill layer without a tile refetch. */
+export function applyCoverageMetricPaint(
+  map: MapLibreMap,
+  palette: MapPalette,
+  metric: CoverageMetric = DEFAULT_COVERAGE_METRIC,
+): void {
+  const maybeSetPaint = (
+    map as unknown as {
+      setPaintProperty?: (
+        layerId: string,
+        name: string,
+        value: unknown,
+      ) => void
+    }
+  ).setPaintProperty
+  if (typeof maybeSetPaint !== 'function') {
+    return
+  }
+  maybeSetPaint.call(
+    map,
+    LAYER_IDS.networkCoverageFill,
+    'fill-color',
+    networkCoverageFillExpression(palette, metric),
+  )
+}
+
+/**
  * Phase C14a OpenCelliD cells. The MVT endpoint only answers z >= 10, so the
  * layer is hidden below that zoom instead of drawing overzoomed low-zoom
  * markers. Colours follow the radio legend; the popup carries the estimated
@@ -1980,6 +2861,8 @@ export function layersForTileLayer(
       return [LAYER_IDS.networkSiteCircles]
     case 'bts_sites':
       return [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels]
+    case 'bts_clusters':
+      return [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels]
     case 'external_sites':
       return [LAYER_IDS.externalSiteCircles]
     case 'osm':
@@ -2035,6 +2918,37 @@ export function layersForTileLayer(
       ]
     case 'atlas_probes':
       return [LAYER_IDS.atlasProbeCircles]
+    case 'network_cities':
+      return [LAYER_IDS.networkCityCircles, LAYER_IDS.networkCityLabels]
+    case 'network_city_boundaries':
+      return [
+        LAYER_IDS.networkCityBoundaryFill,
+        LAYER_IDS.networkCityBoundaryLines,
+      ]
+    case 'network_facilities':
+      return [LAYER_IDS.networkFacilityCircles]
+    case 'network_ixps':
+      return [LAYER_IDS.networkIxpCircles]
+    case 'network_routes':
+      return [
+        LAYER_IDS.fiberRouteLines,
+        LAYER_IDS.fiberRouteApproxLines,
+        LAYER_IDS.submarineCableLines,
+        LAYER_IDS.submarineCableApproxLines,
+      ]
+    case 'network_landing_points':
+      return [LAYER_IDS.submarineLandingCircles]
+    case 'network_performance':
+      return [
+        LAYER_IDS.networkPerformanceDeclared,
+        LAYER_IDS.networkPerformanceMeasured,
+      ]
+    case 'network_coverage':
+      return [LAYER_IDS.networkCoverageFill]
+    case 'network_asn_presence':
+      return [LAYER_IDS.networkAsnPresenceCircles]
+    case 'network_outage_events':
+      return [LAYER_IDS.networkOutageEventsCircles]
     case 'cell_sites':
       return [LAYER_IDS.cellSiteCircles]
     case 'satellite_positions':
@@ -2078,6 +2992,10 @@ export function addLayerForTileLayer(
     case 'bts_sites':
       map.addLayer(btsSiteCircleLayer(palette))
       map.addLayer(btsSiteLabelLayer(palette))
+      return
+    case 'bts_clusters':
+      map.addLayer(btsClusterCircleLayer(palette))
+      map.addLayer(btsClusterLabelLayer(palette))
       return
     case 'external_sites':
       map.addLayer(externalSiteCircleLayer(palette))
@@ -2148,6 +3066,42 @@ export function addLayerForTileLayer(
       return
     case 'atlas_probes':
       map.addLayer(atlasProbeCircleLayer(palette))
+      return
+    case 'network_cities':
+      map.addLayer(networkCityCircleLayer(palette))
+      map.addLayer(networkCityLabelLayer(palette))
+      return
+    case 'network_city_boundaries':
+      map.addLayer(networkCityBoundaryFillLayer(palette))
+      map.addLayer(networkCityBoundaryLineLayer(palette))
+      return
+    case 'network_facilities':
+      map.addLayer(networkFacilityCircleLayer(palette))
+      return
+    case 'network_ixps':
+      map.addLayer(networkIxpCircleLayer(palette))
+      return
+    case 'network_routes':
+      map.addLayer(fiberRouteLineLayer(palette))
+      map.addLayer(fiberRouteApproxLineLayer(palette))
+      map.addLayer(submarineCableLineLayer(palette))
+      map.addLayer(submarineCableApproxLineLayer(palette))
+      return
+    case 'network_landing_points':
+      map.addLayer(submarineLandingCircleLayer(palette))
+      return
+    case 'network_performance':
+      map.addLayer(networkPerformanceDeclaredCircleLayer(palette))
+      map.addLayer(networkPerformanceMeasuredCircleLayer(palette))
+      return
+    case 'network_coverage':
+      map.addLayer(networkCoverageFillLayer(palette))
+      return
+    case 'network_asn_presence':
+      map.addLayer(networkAsnPresenceCircleLayer(palette))
+      return
+    case 'network_outage_events':
+      map.addLayer(networkOutageEventsCircleLayer(palette))
       return
     case 'cell_sites':
       map.addLayer(cellSiteCircleLayer(palette))
@@ -2227,6 +3181,10 @@ function addOverlaySources(map: MapLibreMap): void {
     type: 'geojson',
     data: emptyFeatureCollection(),
   })
+  map.addSource(OVERLAY_SOURCE_IDS.pathHighlight, {
+    type: 'geojson',
+    data: emptyFeatureCollection(),
+  })
 }
 
 /**
@@ -2242,7 +3200,9 @@ export function addLayers(
   map.addLayer(scanCircleLayer(palette))
   addLayerForTileLayer(map, 'links', palette)
   addLayerForTileLayer(map, 'network_sites', palette)
+  map.addLayer(btsHeatmapLayer(palette))
   addLayerForTileLayer(map, 'bts_sites', palette)
+  addLayerForTileLayer(map, 'bts_clusters', palette)
   addLayerForTileLayer(map, 'external_sites', palette)
   addLayerForTileLayer(map, 'osm', palette)
   addLayerForTileLayer(map, 'broadband_sites', palette)
@@ -2262,6 +3222,19 @@ export function addLayers(
   addLayerForTileLayer(map, 'seabed_habitats', palette)
   addLayerForTileLayer(map, 'human_activities', palette)
   addLayerForTileLayer(map, 'atlas_probes', palette)
+  addLayerForTileLayer(map, 'network_city_boundaries', palette)
+  addLayerForTileLayer(map, 'network_coverage', palette)
+  addLayerForTileLayer(map, 'network_routes', palette)
+  addLayerForTileLayer(map, 'network_cities', palette)
+  addLayerForTileLayer(map, 'network_landing_points', palette)
+  addLayerForTileLayer(map, 'network_facilities', palette)
+  addLayerForTileLayer(map, 'network_ixps', palette)
+  addLayerForTileLayer(map, 'network_performance', palette)
+  addLayerForTileLayer(map, 'network_asn_presence', palette)
+  addLayerForTileLayer(map, 'network_outage_events', palette)
+  map.addLayer(pathHighlightLineLayer(palette))
+  map.addLayer(pathHighlightApproxLineLayer(palette))
+  map.addLayer(pathHighlightEndpointLayer(palette))
   addLayerForTileLayer(map, 'cell_sites', palette)
   addLayerForTileLayer(map, 'satellite_positions', palette)
   addLayerForTileLayer(map, 'stations', palette)
@@ -2386,6 +3359,18 @@ export function applyVisibility(
     map,
     LAYER_IDS.btsSiteLabels,
     btsSitesVisible && filters.showLabels,
+  )
+  const btsClustersVisible = currentVisible && filters.showBtsClusters
+  setLayerVisibility(map, LAYER_IDS.btsClusterCircles, btsClustersVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.btsClusterLabels,
+    btsClustersVisible && filters.showLabels,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.btsHeatmap,
+    currentVisible && filters.showBtsHeatmap,
   )
   setLayerVisibility(
     map,
@@ -2536,6 +3521,108 @@ export function applyVisibility(
     map,
     LAYER_IDS.atlasProbeCircles,
     currentVisible && filters.showAtlasProbes,
+  )
+  const networkCitiesVisible =
+    currentVisible && filters.showNetworkCities
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityCircles,
+    networkCitiesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityLabels,
+    networkCitiesVisible && filters.showLabels,
+  )
+  const networkBoundariesVisible =
+    currentVisible && filters.showNetworkCityBoundaries
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityBoundaryFill,
+    networkBoundariesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCityBoundaryLines,
+    networkBoundariesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkFacilityCircles,
+    currentVisible && filters.showNetworkFacilities,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkIxpCircles,
+    currentVisible && filters.showNetworkIxps,
+  )
+  const fiberRoutesVisible = currentVisible && filters.showFiberRoutes
+  setLayerVisibility(
+    map,
+    LAYER_IDS.fiberRouteLines,
+    fiberRoutesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.fiberRouteApproxLines,
+    fiberRoutesVisible,
+  )
+  const submarineCablesVisible =
+    currentVisible && filters.showSubmarineCables
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineCableLines,
+    submarineCablesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineCableApproxLines,
+    submarineCablesVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.submarineLandingCircles,
+    currentVisible && filters.showSubmarineLandings,
+  )
+  const networkPerformanceVisible =
+    currentVisible && filters.showNetworkPerformance
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkPerformanceDeclared,
+    networkPerformanceVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkPerformanceMeasured,
+    networkPerformanceVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkCoverageFill,
+    currentVisible && filters.showNetworkCoverage,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkAsnPresenceCircles,
+    currentVisible && filters.showNetworkAsnPresence,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.networkOutageEventsCircles,
+    currentVisible && filters.showNetworkOutageEvents,
+  )
+  const pathHighlightVisible =
+    currentVisible && filters.showPathHighlight
+  setLayerVisibility(map, LAYER_IDS.pathHighlightLines, pathHighlightVisible)
+  setLayerVisibility(
+    map,
+    LAYER_IDS.pathHighlightApproxLines,
+    pathHighlightVisible,
+  )
+  setLayerVisibility(
+    map,
+    LAYER_IDS.pathHighlightEndpoints,
+    pathHighlightVisible,
   )
   setLayerVisibility(
     map,

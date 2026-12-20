@@ -7,6 +7,7 @@ import {
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
   ATLAS_PEERINGDB_PENDING,
+  ATLAS_PEERINGDB_SECTION_NOTE,
   ATLAS_STATUS_COLORS,
   ATLAS_STATUS_LEGEND,
   atlasProbeExternalUrl,
@@ -201,9 +202,15 @@ describe('atlasProbePopupHtml', () => {
     expect(html).toContain('P&lt;L')
   })
 
-  it('keeps the PeeringDB notice separate from Atlas data', () => {
-    expect(ATLAS_PEERINGDB_PENDING).toContain('PeeringDB')
-    expect(ATLAS_PEERINGDB_PENDING.toLowerCase()).toContain('brak danych')
-    expect(ATLAS_PEERINGDB_PENDING).not.toContain(ATLAS_ATTRIBUTION)
+  it('documents PeeringDB as available on the network section, not pending', () => {
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).toContain('PeeringDB')
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).toContain('Sieć i miasta')
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).toContain('AUP')
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).toContain('niekomercyjne')
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).not.toContain('oczekuje')
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).not.toContain('Brak danych')
+    expect(ATLAS_PEERINGDB_SECTION_NOTE).not.toContain(ATLAS_ATTRIBUTION)
+    // Legacy export name kept as an alias for out-of-scope consumers.
+    expect(ATLAS_PEERINGDB_PENDING).toBe(ATLAS_PEERINGDB_SECTION_NOTE)
   })
 })

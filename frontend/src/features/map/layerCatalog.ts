@@ -15,10 +15,50 @@ import {
   BTS_OPENCELLID_LICENSE,
   BTS_UKE_LICENSE,
 } from '@/features/bts/bts'
+import {
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  COVERAGE_AGGREGATE_NOTE,
+  COVERAGE_ATTRIBUTION,
+  DECLARED_IXP_METRIC_NOTE,
+  MEASURED_PERF_METRIC_NOTE,
+  NETWORK_ATTRIBUTION,
+  NETWORK_NONCOMMERCIAL_NOTE,
+  PATH_APPROXIMATE_WARNING,
+  PATH_COMPLETE_CAPACITY_NOTE,
+  PATH_INCOMPLETE_CAPACITY_NOTE,
+} from '@/features/network/network'
 import type { MapFilters } from './mapUiState'
 
+import {
+  BTS_CLUSTERS_LAYER_LABEL,
+  BTS_CLUSTERS_NOTE,
+  BTS_HEATMAP_LAYER_LABEL,
+  BTS_HEATMAP_NOTE,
+} from './btsDensity'
 import { LAYER_IDS } from './mapLayers'
 import type { MapLayerKey } from './mapSearch'
+import {
+  ASN_PRESENCE_LOGICAL_NOTE,
+  ASN_PRESENCE_NO_BGP_NOTE,
+  NETWORK_DATA_ABSENCE_NOTE,
+  NETWORK_DATA_INCOMPLETE_NOTE,
+  NETWORK_ENRICHED_LAYER_LABELS,
+  NETWORK_LAYER_LABELS,
+  PATH_HIGHLIGHT_NOTICE,
+  ROUTEVIEWS_ATTRIBUTION,
+  CLOUDFLARE_RADAR_ATTRIBUTION,
+  OONI_ATTRIBUTION,
+  PCH_IXP_DIRECTORY_ATTRIBUTION,
+} from './networkLayers'
+import {
+  OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
+  ROUTE_APPROXIMATION_NOTE,
+  ROUTE_LAYER_LABELS,
+} from './routeLayers'
+import {
+  LANDING_PRECISION_NOTE,
+  NETWORK_ROUTES_ATTRIBUTION,
+} from '@/features/network/network'
 
 export type LayerCategoryId =
   | 'connectivity'
@@ -44,6 +84,8 @@ export interface LayerDefinition {
   styleLayers: readonly string[]
   /** Indent child toggles whose parent must be enabled first. */
   parentKey?: MapLayerKey
+  /** Wave 5 experimental layer exposed only when experimental_map_layers is on. */
+  experimental?: boolean
 }
 
 export const LAYER_CATEGORIES: readonly LayerCategory[] = [
@@ -56,7 +98,7 @@ export const LAYER_CATEGORIES: readonly LayerCategory[] = [
 ]
 
 /**
- * Single source of truth for the 33 map layer toggles. The labels are part of
+ * Single source of truth for the 48 map layer toggles. The labels are part of
  * the public accessible surface and must stay stable (Polish).
  */
 export const LAYER_CATALOG: readonly LayerDefinition[] = [
@@ -83,6 +125,15 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     styleLayers: [LAYER_IDS.btsSiteCircles, LAYER_IDS.btsSiteLabels],
   },
   {
+    key: 'bts-clusters',
+    filter: 'showBtsClusters',
+    label: BTS_CLUSTERS_LAYER_LABEL,
+    title: `BTS — klastry (zoom < 10). ${BTS_CLUSTERS_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.btsClusterCircles, LAYER_IDS.btsClusterLabels],
+    experimental: true,
+  },
+  {
     key: 'network-sites',
     filter: 'showNetworkSites',
     label: 'BTS UKE (surowe / historyczne)',
@@ -90,6 +141,118 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
       'UKE — surowe pozwolenia BTS (CC BY 4.0); warstwa diagnostyczna i historyczna',
     category: 'infrastructure',
     styleLayers: [LAYER_IDS.networkSiteCircles],
+  },
+  {
+    key: 'network-cities',
+    filter: 'showNetworkCities',
+    label: NETWORK_LAYER_LABELS.cities,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkCityCircles, LAYER_IDS.networkCityLabels],
+  },
+  {
+    key: 'network-city-boundaries',
+    filter: 'showNetworkCityBoundaries',
+    label: NETWORK_LAYER_LABELS.cityBoundaries,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.networkCityBoundaryFill,
+      LAYER_IDS.networkCityBoundaryLines,
+    ],
+  },
+  {
+    key: 'network-facilities',
+    filter: 'showNetworkFacilities',
+    label: NETWORK_LAYER_LABELS.facilities,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkFacilityCircles],
+  },
+  {
+    key: 'network-ixps',
+    filter: 'showNetworkIxps',
+    label: NETWORK_LAYER_LABELS.ixps,
+    title: `${NETWORK_ATTRIBUTION}. ${NETWORK_NONCOMMERCIAL_NOTE} — ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkIxpCircles],
+  },
+  {
+    key: 'fiber-routes',
+    filter: 'showFiberRoutes',
+    label: ROUTE_LAYER_LABELS.fiberRoutes,
+    title: `${NETWORK_ROUTES_ATTRIBUTION}. ${ROUTE_APPROXIMATION_NOTE} ${OPEN_FIBRE_DATA_ATTRIBUTION_NOTE}`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.fiberRouteLines,
+      LAYER_IDS.fiberRouteApproxLines,
+    ],
+  },
+  {
+    key: 'submarine-cables',
+    filter: 'showSubmarineCables',
+    label: ROUTE_LAYER_LABELS.submarineCables,
+    title: `${NETWORK_ROUTES_ATTRIBUTION}. ${ROUTE_APPROXIMATION_NOTE} ${OPEN_FIBRE_DATA_ATTRIBUTION_NOTE}`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.submarineCableLines,
+      LAYER_IDS.submarineCableApproxLines,
+    ],
+  },
+  {
+    key: 'submarine-landings',
+    filter: 'showSubmarineLandings',
+    label: ROUTE_LAYER_LABELS.submarineLandings,
+    title: `${NETWORK_ROUTES_ATTRIBUTION}. ${LANDING_PRECISION_NOTE} ${ROUTE_APPROXIMATION_NOTE} ${OPEN_FIBRE_DATA_ATTRIBUTION_NOTE}`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.submarineLandingCircles],
+  },
+  {
+    key: 'network-performance',
+    filter: 'showNetworkPerformance',
+    label: NETWORK_ENRICHED_LAYER_LABELS.performance,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.performance} — skale rozdzielone: deklarowana pojemność IXP (PeeringDB / PCH IXP Directory, Gb/s) i zmierzona przepustowość (M-Lab NDT CC0 / Speedtest by Ookla CC BY-NC-SA 4.0, Mbps). ${DECLARED_IXP_METRIC_NOTE} ${MEASURED_PERF_METRIC_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}. ${NETWORK_DATA_INCOMPLETE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.networkPerformanceDeclared,
+      LAYER_IDS.networkPerformanceMeasured,
+    ],
+  },
+  {
+    key: 'network-coverage',
+    filter: 'showNetworkCoverage',
+    label: NETWORK_ENRICHED_LAYER_LABELS.coverage,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.coverage} — ${COVERAGE_ATTRIBUTION}. ${COVERAGE_AGGREGATE_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}. Domyślna metryka pokrycia: gigabit; wybrany wskaźnik zmienia kolor i legendę.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkCoverageFill],
+  },
+  {
+    key: 'network-asn-presence',
+    filter: 'showNetworkAsnPresence',
+    label: NETWORK_ENRICHED_LAYER_LABELS.asnPresence,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.asnPresence} — ${ROUTEVIEWS_ATTRIBUTION}; PeeringDB (AUP, użycie badawcze/niekomercyjne). ${ASN_PRESENCE_LOGICAL_NOTE}. ${ASN_PRESENCE_NO_BGP_NOTE} Liczba prefiksów: obserwowane/deklarowane lub „Brak danych”. ${NETWORK_DATA_ABSENCE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkAsnPresenceCircles],
+  },
+  {
+    key: 'network-outage-events',
+    filter: 'showNetworkOutageEvents',
+    label: NETWORK_ENRICHED_LAYER_LABELS.outageEvents,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.outageEvents} — ${CLOUDFLARE_RADAR_ATTRIBUTION}, ${OONI_ATTRIBUTION}, ${PCH_IXP_DIRECTORY_ATTRIBUTION}. ${CLOUDFLARE_RADAR_SAMPLE_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [LAYER_IDS.networkOutageEventsCircles],
+  },
+  {
+    key: 'path-highlight',
+    filter: 'showPathHighlight',
+    label: NETWORK_ENRICHED_LAYER_LABELS.pathHighlight,
+    title: `${NETWORK_ENRICHED_LAYER_LABELS.pathHighlight} — ${PATH_HIGHLIGHT_NOTICE}. ${PATH_APPROXIMATE_WARNING} ${PATH_COMPLETE_CAPACITY_NOTE} ${PATH_INCOMPLETE_CAPACITY_NOTE} ${NETWORK_DATA_ABSENCE_NOTE}.`,
+    category: 'infrastructure',
+    styleLayers: [
+      LAYER_IDS.pathHighlightLines,
+      LAYER_IDS.pathHighlightApproxLines,
+      LAYER_IDS.pathHighlightEndpoints,
+    ],
   },
   {
     key: 'repeaters',
@@ -349,6 +512,28 @@ export const LAYER_CATALOG: readonly LayerDefinition[] = [
     styleLayers: [LAYER_IDS.satellitePositionCircles],
   },
   {
+    key: 'bts-heatmap',
+    filter: 'showBtsHeatmap',
+    label: BTS_HEATMAP_LAYER_LABEL,
+    title: `BTS — zagęszczenie (heatmapa). ${BTS_HEATMAP_NOTE} ${BTS_OPENCELLID_ATTRIBUTION}`,
+    category: 'display',
+    styleLayers: [LAYER_IDS.btsHeatmap],
+    experimental: true,
+  },
+  {
+    key: 'maidenhead-grid',
+    filter: 'showMaidenheadGrid',
+    label: 'Siatka Maidenhead',
+    title:
+      'Siatka lokatorów Maidenhead (2/4/6 znaków) — niezależna od danych, widoczna także w trybie historycznym',
+    category: 'display',
+    styleLayers: [
+      LAYER_IDS.maidenheadGridLines,
+      LAYER_IDS.maidenheadGridLabels,
+    ],
+    experimental: true,
+  },
+  {
     key: 'labels',
     filter: 'showLabels',
     label: 'Etykiety',
@@ -376,6 +561,7 @@ for (const layer of LAYER_CATALOG) {
 const CANONICAL_LAYER_IDS: Readonly<Record<string, string>> = {
   [LAYER_IDS.stationLabels]: LAYER_IDS.stationCircles,
   [LAYER_IDS.btsSiteLabels]: LAYER_IDS.btsSiteCircles,
+  [LAYER_IDS.btsClusterLabels]: LAYER_IDS.btsClusterCircles,
   [LAYER_IDS.airportLabels]: LAYER_IDS.airportCircles,
   [LAYER_IDS.navaidLabels]: LAYER_IDS.navaidCircles,
   [LAYER_IDS.airspaceLines]: LAYER_IDS.airspaceFill,
@@ -421,4 +607,43 @@ export function layersByCategory(
   categoryId: LayerCategoryId,
 ): LayerDefinition[] {
   return LAYER_CATALOG.filter((layer) => layer.category === categoryId)
+}
+
+const EXPERIMENTAL_LAYER_DEFINITIONS = LAYER_CATALOG.filter(
+  (layer) => layer.experimental === true,
+)
+
+/** Experimental Wave 5 layers gated by the `experimental_map_layers` flag. */
+export const EXPERIMENTAL_LAYER_KEYS: readonly MapLayerKey[] =
+  EXPERIMENTAL_LAYER_DEFINITIONS.map((layer) => layer.key)
+
+export function isExperimentalLayer(key: MapLayerKey): boolean {
+  return EXPERIMENTAL_LAYER_KEYS.includes(key)
+}
+
+/** Layer catalog visible for the current `experimental_map_layers` flag. */
+export function visibleLayerCatalog(
+  experimentalMapLayers: boolean,
+): readonly LayerDefinition[] {
+  return experimentalMapLayers
+    ? LAYER_CATALOG
+    : LAYER_CATALOG.filter((layer) => !layer.experimental)
+}
+
+/** Drop experimental filters when the flag is off so hidden layers never render. */
+export function filterExperimentalLayers(
+  filters: MapFilters,
+  experimentalMapLayers: boolean,
+): MapFilters {
+  if (experimentalMapLayers) {
+    return filters
+  }
+
+  const next = { ...filters } as unknown as Record<string, unknown>
+  for (const layer of EXPERIMENTAL_LAYER_DEFINITIONS) {
+    if (typeof next[layer.filter] === 'boolean') {
+      next[layer.filter] = false
+    }
+  }
+  return next as unknown as MapFilters
 }

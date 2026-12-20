@@ -13,9 +13,13 @@
 # and verified with `head-object --checksum-mode ENABLED`: ContentLength always,
 # and a stored SHA-256 or CRC32 checksum when the endpoint returns one. An
 # endpoint that rejects checksum mode gets one plain-HEAD fallback and a
-# size-only verification warning. BACKUP_HEALTHCHECK_URL is pinged
-# last with a separate URL from the SeaweedFS job; a failed ping only warns
-# because the backup itself already succeeded.
+# size-only verification warning. After the local write or S3 upload+verify
+# succeeds, the script appends one SUCCESS row with the archive size to
+# `backup_runs` through lib-status.sh (using BACKUP_DATABASE_URL as rf_backup).
+# Any failure appends FAILED with a bounded, URL/password-redacted error and
+# still exits non-zero; status recording failures are warning-only (fail-open).
+# BACKUP_HEALTHCHECK_URL is pinged last with a separate URL from the SeaweedFS
+# job; a failed ping only warns because the backup itself already succeeded.
 # shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
@@ -38,10 +42,57 @@ fi
 # shellcheck source=lib-db.sh
 source "$lib_db"
 
+lib_status=""
+for candidate in "$script_dir/lib-status.sh" /usr/local/lib/rf/lib-status.sh; do
+  if [[ -f "$candidate" ]]; then
+    lib_status="$candidate"
+    break
+  fi
+done
+if [[ -z "$lib_status" ]]; then
+  echo "backup-postgis: could not find lib-status.sh" >&2
+  exit 1
+fi
+# shellcheck source=lib-status.sh
+source "$lib_status"
+
+backup_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+backup_finished_at=""
+backup_recorded=0
+backup_error=""
+tmp_dir=""
+local_partial=""
+
 fail() {
+  backup_error="$*"
   echo "postgis backup failed: $*" >&2
   exit 1
 }
+
+cleanup() {
+  local status=$?
+  set +e
+  trap - EXIT INT TERM
+  if (( status != 0 && backup_recorded == 0 )); then
+    backup_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local error_message="$backup_error"
+    if [[ -z "$error_message" ]]; then
+      error_message="postgis backup failed with exit status $status"
+    fi
+    record_backup_run POSTGIS FAILED "$backup_started_at" \
+      "$backup_finished_at" "" "$error_message" || true
+  fi
+  if [[ -n "$tmp_dir" ]]; then
+    rm -rf "$tmp_dir"
+  fi
+  if [[ -n "$local_partial" ]]; then
+    rm -f "$local_partial"
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 require_python3 || exit 1
 : "${BACKUP_DATABASE_URL:?BACKUP_DATABASE_URL must be set to the rf_backup connection string}"
@@ -59,20 +110,6 @@ fi
 tmp_root="${TMPDIR:-/tmp}"
 mkdir -p "$tmp_root"
 tmp_dir="$(mktemp -d "$tmp_root/rf-postgis-backup.XXXXXX")"
-local_partial=""
-
-cleanup() {
-  local status=$?
-  trap - EXIT INT TERM
-  rm -rf "$tmp_dir"
-  if [[ -n "$local_partial" ]]; then
-    rm -f "$local_partial"
-  fi
-  exit "$status"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 object_name="rf-postgis-$(date -u +%F).dump"
 dump_file="$tmp_dir/$object_name"
@@ -119,6 +156,10 @@ PGUSER="$backup_USER" PGPASSWORD="$backup_PASSWORD" \
   run_pg_dump --format=custom --no-owner --schema=public --no-tablespaces \
     --lock-wait-timeout="$lock_wait_timeout" >"$dump_file"
 [[ -s "$dump_file" ]] || fail "pg_dump produced an empty archive"
+# Measure the archive now while it is readable; a mocked/offline S3 verifier may
+# deliberately make the source unreadable after upload to prove verification
+# uses ContentLength rather than re-reading the whole file.
+dump_size_bytes="$(wc -c <"$dump_file" | tr -d '[:space:]')"
 echo "dumped $backup_DB to a custom-format archive"
 
 # Read the archive's table of contents and require the tables every valid
@@ -291,5 +332,10 @@ if [[ -n "${BACKUP_HEALTHCHECK_URL:-}" ]]; then
   curl -fsS --max-time 10 "$BACKUP_HEALTHCHECK_URL" >/dev/null ||
     echo "backup healthcheck ping failed (postgis backup succeeded)" >&2
 fi
+
+backup_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+record_backup_run POSTGIS SUCCESS "$backup_started_at" "$backup_finished_at" \
+  "$dump_size_bytes" ""
+backup_recorded=1
 
 echo "postgis backup completed"

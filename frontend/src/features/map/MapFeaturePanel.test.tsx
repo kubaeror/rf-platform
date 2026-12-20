@@ -16,6 +16,7 @@ import {
   MapUiTestProvider,
   resetRenderedMapUi,
 } from '@/test/render'
+import { ConfigTestProvider } from '@/test/config'
 
 import { MapFeatureDetails } from './MapFeatureDetails'
 import { MapFeatureList } from './MapFeatureList'
@@ -213,6 +214,36 @@ describe('MapFeatureDetails', () => {
     expect(details).toHaveTextContent('SP1ABC')
     expect(details).toHaveTextContent('Status')
     expect(details).toHaveTextContent('Aktywna')
+  })
+
+  it('shows external context links for a feature with coordinates and hides them when invalid', () => {
+    const { rerender } = render(<MapFeatureDetails feature={STATION} />)
+
+    const section = screen.getByTestId('context-links')
+    expect(
+      within(section).getByRole('heading', {
+        level: 4,
+        name: 'Linki zewnętrzne',
+      }),
+    ).toBeInTheDocument()
+    const gpsjam = within(section).getByRole('link', {
+      name: 'GPSJam — zakłócenia GNSS (otwiera nową kartę)',
+    })
+    expect(gpsjam).toHaveAttribute(
+      'href',
+      'https://gpsjam.org/?lat=52.00000&lon=21.00000&z=10',
+    )
+    expect(gpsjam).toHaveAttribute('target', '_blank')
+    expect(gpsjam).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(within(section).getByRole('link', { name: /OpenStreetMap/ }))
+      .toHaveAttribute('href', expect.stringMatching(/^https:\/\//))
+
+    rerender(
+      <MapFeatureDetails
+        feature={{ ...STATION, lngLat: [Number.NaN, Number.NaN] }}
+      />,
+    )
+    expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
   })
 
   it('humanizes raw fallback keys and keeps the raw key as secondary code', () => {
@@ -458,5 +489,49 @@ describe('MapFeaturePanel', () => {
     await user.keyboard('{Escape}')
 
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('hides experimental layers from the active layer list when the flag is off and shows them when enabled', async () => {
+    const user = userEvent.setup()
+    const { handle } = mockHandle()
+    registerMapHandle(handle)
+    const experimentalFilters = {
+      showBtsClusters: true,
+      showMaidenheadGrid: true,
+    }
+
+    mapUiInitial = { filters: experimentalFilters }
+    const first = render(<MapFeaturePanel open onOpenChange={() => {}} />)
+    let dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Warstwa' }),
+    )
+    expect(
+      screen.queryByRole('option', { name: 'BTS — klastry (zoom < 10)' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'Siatka Maidenhead' }),
+    ).not.toBeInTheDocument()
+    first.unmount()
+
+    rtlRender(
+      <ConfigTestProvider experimentalMapLayers>
+        <MapUiTestProvider initialState={{ filters: experimentalFilters }}>
+          <MapFeaturePanel open onOpenChange={() => {}} />
+        </MapUiTestProvider>
+      </ConfigTestProvider>,
+    )
+    dialog = await screen.findByRole('dialog', { name: 'Obiekty mapy' })
+    await user.click(
+      within(dialog).getByRole('combobox', { name: 'Warstwa' }),
+    )
+    expect(
+      await screen.findByRole('option', {
+        name: 'BTS — klastry (zoom < 10)',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: 'Siatka Maidenhead' }),
+    ).toBeInTheDocument()
   })
 })

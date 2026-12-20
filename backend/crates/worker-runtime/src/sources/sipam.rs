@@ -29,6 +29,7 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 use crate::sources::wfs;
 
 pub const SOURCE: &str = "SIPAM";
@@ -60,6 +61,9 @@ pub const DOMAIN_ID_KEYS: [&str; 9] = [
 ];
 
 const BATCH_SIZE: usize = 500;
+
+/// Explicit per-run request cap for the fourteen WFS layers and retries.
+pub const MAX_REQUESTS_PER_RUN: usize = 60;
 const NC_SA_KEYS: [&str; 4] = ["description", "comments", "notes", "additional_description"];
 const COLUMN_KEYS: [&str; 5] = [
     "full_name",
@@ -503,7 +507,7 @@ struct LayerOutcome {
     seen: i64,
     changed: i64,
     pruned: i64,
-    sha256: String,
+    unchanged: bool,
 }
 
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
@@ -526,20 +530,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     validate_endpoint(endpoint)?;
 
     let now = Utc::now();
-    // `reserve_budget` is one reservation per run, not per HTTP request. A
-    // run still issues 14 first-page requests (plus pagination/retries), which
-    // fits the source daily_budget=30; the budget gates runs, not requests.
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "SIPAM budget exhausted; skipping run"
-        );
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("SIPAM budget exhausted; skipping run");
         return Ok(Some(RunStats {
             skipped: true,
             ..RunStats::default()
         }));
     }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = wfs::client(USER_AGENT_VALUE)?;
     let license = policy.license.as_deref().unwrap_or(LICENSE);
@@ -548,19 +547,29 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let mut seen = 0_i64;
     let mut changed = 0_i64;
     let mut failures: Vec<String> = Vec::new();
-    let mut hashes: Vec<(&'static str, String)> = Vec::with_capacity(LAYERS.len());
 
     for layer in LAYERS {
-        match sync_layer(pool, &client, endpoint, layer, now, license, attribution).await {
+        match sync_layer(
+            pool,
+            &client,
+            endpoint,
+            layer,
+            now,
+            license,
+            attribution,
+            &cap,
+        )
+        .await
+        {
             Ok(outcome) => {
                 seen += outcome.seen;
                 changed += outcome.changed;
-                hashes.push((layer.dataset, outcome.sha256));
                 tracing::info!(
                     dataset = layer.dataset,
                     seen = outcome.seen,
                     changed = outcome.changed,
                     pruned = outcome.pruned,
+                    unchanged = outcome.unchanged,
                     "SIPAM layer synced"
                 );
             }
@@ -570,30 +579,22 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                     %error,
                     "SIPAM layer failed; keeping its previous rows and prune"
                 );
+                let cap_exceeded = http_cache::is_request_cap_exceeded(&error).is_some();
                 failures.push(format!("{}: {error:#}", layer.dataset));
+                if cap_exceeded {
+                    break;
+                }
             }
         }
     }
 
     if !failures.is_empty() {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!(
             "SIPAM partial sync: {} layer(s) failed: {}",
             failures.len(),
             failures.join("; ")
         );
-    }
-
-    for (dataset, hash) in hashes {
-        fetch_runtime::record_success(
-            pool,
-            SOURCE,
-            &format!("wfs:{dataset}:4326"),
-            now,
-            None,
-            None,
-            &hash,
-        )
-        .await?;
     }
 
     tracing::info!(seen, changed, "SIPAM snapshot upserted");
@@ -604,6 +605,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_layer(
     pool: &PgPool,
     client: &reqwest::Client,
@@ -612,45 +614,86 @@ async fn sync_layer(
     run_start: DateTime<Utc>,
     license: &str,
     attribution: &str,
+    cap: &http_cache::RequestCap,
 ) -> Result<LayerOutcome> {
     let url = layer_page_url(endpoint, layer, 0)?;
-    let collection = wfs::fetch_features(client, &url, USER_AGENT_VALUE)
-        .await
-        .with_context(|| format!("SIPAM layer {} fetch failed", layer.dataset))?;
-
-    let parsed = parse_features(layer, &collection.features);
-    for skip in &parsed.skipped {
-        tracing::warn!(
-            dataset = layer.dataset,
-            index = skip.index,
-            reason = %skip.reason,
-            "SIPAM feature skipped"
-        );
-    }
-    if parsed.features.is_empty() {
-        bail!(
-            "SIPAM layer {} has no usable features ({} skipped)",
-            layer.dataset,
-            parsed.skipped.len()
-        );
-    }
-
-    let (changed, pruned) = upsert_layer(
+    let key_prefix = format!("sipam:{}:4326", layer.dataset);
+    let cache = wfs::WfsCache {
         pool,
-        layer,
-        &parsed.features,
-        run_start,
-        license,
-        attribution,
-        &url,
-    )
-    .await?;
+        source_key: SOURCE,
+        key_prefix: &key_prefix,
+        now: run_start,
+        cap,
+    };
+    let (collection, pending_writes) =
+        wfs::fetch_features_deferred(client, &url, USER_AGENT_VALUE, Some(&cache))
+            .await
+            .with_context(|| format!("SIPAM layer {} fetch failed", layer.dataset))?;
+    if collection.unchanged {
+        pending_writes.commit(&cache).await?;
+        return Ok(LayerOutcome {
+            seen: collection.features.len() as i64,
+            changed: 0,
+            pruned: 0,
+            unchanged: true,
+        });
+    }
 
+    let processed = async {
+        let parsed = parse_features(layer, &collection.features);
+        for skip in &parsed.skipped {
+            tracing::warn!(
+                dataset = layer.dataset,
+                index = skip.index,
+                reason = %skip.reason,
+                "SIPAM feature skipped"
+            );
+        }
+        if parsed.features.is_empty() {
+            bail!(
+                "SIPAM layer {} has no usable features ({} skipped)",
+                layer.dataset,
+                parsed.skipped.len()
+            );
+        }
+
+        upsert_layer(
+            pool,
+            layer,
+            &parsed.features,
+            run_start,
+            license,
+            attribution,
+            &url,
+        )
+        .await
+    }
+    .await;
+    let (changed, pruned) = match processed {
+        Ok(result) => result,
+        Err(error) => {
+            for key in &collection.request_keys {
+                http_cache::log_record_error(
+                    pool,
+                    SOURCE,
+                    key,
+                    run_start,
+                    http_cache::ErrorStatus::Error,
+                    &http_cache::without_url_message(&error),
+                    Some(run_start + chrono::Duration::seconds(300)),
+                )
+                .await;
+            }
+            return Err(error);
+        }
+    };
+
+    pending_writes.commit(&cache).await?;
     Ok(LayerOutcome {
         seen: collection.features.len() as i64,
         changed,
         pruned,
-        sha256: collection.sha256,
+        unchanged: false,
     })
 }
 

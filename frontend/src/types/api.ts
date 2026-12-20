@@ -305,6 +305,98 @@ export interface SourceFreshness {
   stale: boolean
 }
 
+/** One monthly point from `/api/v1/analytics/coverage/trends`. */
+export interface CoverageTrendPoint {
+  /** Calendar month formatted as `YYYY-MM`. */
+  month: string
+  /** Snapshot date selected inside that month (`YYYY-MM-DD`). */
+  snapshot_date: string
+  stations: number
+  geolocated: number
+  channels: number
+}
+
+/** Monthly historical coverage counts from `/analytics/coverage/trends`. */
+export interface CoverageTrendsResponse {
+  generated_at: string
+  points: CoverageTrendPoint[]
+}
+
+export type GeoPosition = [number, number]
+
+export interface PolygonGeometry {
+  type: 'Polygon'
+  coordinates: GeoPosition[][]
+}
+
+export interface MultiPolygonGeometry {
+  type: 'MultiPolygon'
+  coordinates: GeoPosition[][][]
+}
+
+export type ChoroplethGeometry = PolygonGeometry | MultiPolygonGeometry
+
+/** One voivodeship or county feature from `/analytics/coverage/regions`. */
+export interface RegionChoroplethFeature {
+  teryt_code: string
+  name: string
+  stations: number
+  geolocated: number
+  channels: number
+  geometry: ChoroplethGeometry
+}
+
+/** Voivodeship (level 1) or county (level 2) choropleth features. */
+export interface RegionChoroplethResponse {
+  generated_at: string
+  level: 1 | 2
+  features: RegionChoroplethFeature[]
+}
+
+/** Derived BTS analytics snapshot from `/api/v1/analytics/bts`. */
+export interface BtsAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: BtsAnalyticsTotals
+  by_operator: BtsOperatorAnalytics[]
+  by_match_state: BtsMatchStateAnalytics[]
+  by_member_source: BtsMemberSourceAnalytics[]
+  by_location_precision: BtsLocationPrecisionAnalytics[]
+  freshness: SourceFreshness | null
+}
+
+export interface BtsAnalyticsTotals {
+  sites: number
+  matched: number
+  uke_only: number
+  opencellid_only: number
+  ambiguous: number
+  uke_permits: number
+  opencellid_cells: number
+}
+
+export interface BtsOperatorAnalytics {
+  operator_key: string
+  operator_name: string | null
+  sites: number
+  matched: number
+}
+
+export interface BtsMatchStateAnalytics {
+  match_state: string
+  sites: number
+}
+
+export interface BtsMemberSourceAnalytics {
+  source_key: string
+  members: number
+}
+
+export interface BtsLocationPrecisionAnalytics {
+  location_precision: string
+  sites: number
+}
+
 export interface ScanItem {
   station: StationSummary
   channel: ChannelSummary
@@ -713,7 +805,7 @@ export interface WebSdrParams {
   offset?: number
 }
 
-export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM'
+export type WatchdogChannelType = 'DISCORD_WEBHOOK' | 'TELEGRAM' | 'WEBPUSH'
 
 export type WatchdogEventType =
   | 'STATION_NEW'
@@ -729,6 +821,7 @@ export type WatchdogEventType =
   | 'BTS_CHANGED'
   | 'BTS_MATCH_CHANGED'
   | 'BTS_EXPIRED'
+  | 'SATELLITE_PASS'
 
 /** One watchdog owned by the current user. */
 export interface WatchdogSummary {
@@ -740,10 +833,24 @@ export interface WatchdogSummary {
   center: GeoPoint | null
   radius_meters: number | null
   teryt_code: string | null
+  station_id: string | null
+  station_name: string | null
+  bts_site_key: string | null
+  bts_operator_key: string | null
+  satellite_norad_id: number | null
+  satellite_name: string | null
+  satellite_min_elevation_deg: number
+  satellite_notify_before_min: number
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: string[]
   is_active: boolean
+  quiet_hours_start_min: number | null
+  quiet_hours_end_min: number | null
+  quiet_hours_timezone: string
+  digest_enabled: boolean
+  digest_hour: number
+  last_digest_at: string | null
   last_fired_at: string | null
   created_at: string
   updated_at: string
@@ -756,10 +863,20 @@ export interface WatchdogCreateInput {
   center: GeoPoint | null
   radius_meters: number | null
   teryt_code: string | null
+  station_id: string | null
+  bts_site_key: string | null
+  satellite_norad_id?: number | null
+  satellite_min_elevation_deg?: number
+  satellite_notify_before_min?: number
   freq_min_hz: number | null
   freq_max_hz: number | null
   event_types: WatchdogEventType[]
   is_active: boolean
+  quiet_hours_start_min: number | null
+  quiet_hours_end_min: number | null
+  quiet_hours_timezone: string
+  digest_enabled: boolean
+  digest_hour: number
 }
 
 /**
@@ -773,10 +890,40 @@ export interface WatchdogUpdateInput {
   center?: GeoPoint | null
   radius_meters?: number | null
   teryt_code?: string | null
+  station_id?: string | null
+  bts_site_key?: string | null
+  satellite_norad_id?: number | null
+  satellite_min_elevation_deg?: number
+  satellite_notify_before_min?: number
   freq_min_hz?: number | null
   freq_max_hz?: number | null
   event_types?: WatchdogEventType[]
   is_active?: boolean
+  quiet_hours_start_min?: number | null
+  quiet_hours_end_min?: number | null
+  quiet_hours_timezone?: string
+  digest_enabled?: boolean
+  digest_hour?: number
+}
+
+/** WebPush availability and public VAPID key exposed to signed-in clients. */
+export interface PushConfigResponse {
+  enabled: boolean
+  vapid_public_key: string | null
+}
+
+/** One safe WebPush subscription summary; full endpoint/keys are never sent. */
+export interface PushSubscriptionSummary {
+  id: string
+  endpoint_host: string
+  created_at: string
+  last_success_at: string | null
+  last_failure_at: string | null
+  failure_count: number
+}
+
+export interface PushSubscriptionsResponse {
+  items: PushSubscriptionSummary[]
 }
 
 /** One row from the alert outbox as exposed to its owner or an admin. */
@@ -796,9 +943,95 @@ export interface AlertEventSummary {
   created_at: string
 }
 
+/**
+ * One public SSE alert frame from `/api/v1/events/stream`. Deliberately omits
+ * `user_id`, `body`, `payload`, `dedupe_key`, and watchdog endpoints.
+ */
+export interface AlertStreamEvent {
+  id: string
+  watchdog_id: string
+  event_type: string
+  entity_type: string
+  entity_id: string
+  status: string
+  title: string
+  created_at: string
+}
+
+/** Status of the rotating per-user Atom alert feed token (never the token). */
+export interface WatchdogFeedTokenStatus {
+  enabled: boolean
+  created_at: string | null
+  last_used_at: string | null
+}
+
+/** One-time response from creating or rotating the Atom feed token. */
+export interface WatchdogFeedTokenCreated {
+  token: string
+  feed_path: string
+  created_at: string
+}
+
 export type WatchdogsResponse = Page<WatchdogSummary>
 
 export type AlertEventsResponse = Page<AlertEventSummary>
+
+/** One append-only admin audit row from `GET /api/v1/admin/audit`. */
+export interface AdminAuditEntry {
+  id: number
+  actor_user_id: string | null
+  actor_username: string
+  action: string
+  target_type: string
+  target_id: string | null
+  /** `SUCCESS`, `DENIED`, or `ERROR`; rendered through Polish labels. */
+  outcome: string
+  /** Small JSON object stored by the API (never HTML). */
+  detail: unknown
+  source_ip: string | null
+  created_at: string
+}
+
+export type AdminAuditResponse = Page<AdminAuditEntry>
+
+/** One API request log row from `GET /api/v1/admin/request-log`. */
+export interface RequestLogEntry {
+  id: number
+  created_at: string
+  user_id: string | null
+  username: string | null
+  method: string
+  route: string
+  query: string | null
+  query_keys: string[]
+  status: number
+  duration_ms: number
+  response_bytes: number | null
+  source_ip: string | null
+  user_agent: string | null
+}
+
+export type RequestLogResponse = Page<RequestLogEntry>
+
+/** Applied filters echoed in JSON log exports. */
+export interface RequestLogExportFilters {
+  username: string | null
+  method: string | null
+  route: string | null
+  status: number | null
+  from: string | null
+  to: string | null
+}
+
+/** JSON payload of `GET /api/v1/admin/request-log/export?format=json`. */
+export interface RequestLogExportResponse {
+  generated_at: string
+  filters: RequestLogExportFilters
+  row_count: number
+  limit: number
+  truncated: boolean
+  items: RequestLogEntry[]
+}
 
 /**
  * One telecom-operator register entry. `services` and `networks` are opaque
@@ -1376,6 +1609,28 @@ export interface SatelliteDetail {
   metadata_license: string | null
   metadata_attribution: string | null
   transponders: SatelliteTransponder[]
+}
+
+/** One predicted SGP4 pass above the observer's minimum elevation. */
+export interface SatellitePass {
+  aos_at: string
+  los_at: string
+  max_elevation_at: string
+  max_elevation_deg: number
+  aos_azimuth_deg: number
+  los_azimuth_deg: number
+  max_azimuth_deg: number
+  duration_secs: number
+}
+
+/** SGP4 pass predictions for one satellite and observer window. */
+export interface SatellitePassesResponse {
+  norad_cat_id: number
+  observer: GeoPoint
+  generated_at: string
+  hours: number
+  min_elevation_deg: number
+  passes: SatellitePass[]
 }
 
 /** Database versions and size shown on the admin data-status page. */
@@ -2342,8 +2597,10 @@ export interface BtsQualityResponse {
 }
 
 /**
- * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is
- * disabled/pending with `record_count=0` and must stay a notice only.
+ * One infrastructure source from `/api/infra/v1/sources`. PeeringDB is an
+ * approved/enabled `NETWORK_INFRA` catalog entry with `record_count=0` until
+ * snapshots are ingested; `consent_required` is additive catalog metadata and
+ * the internal consent reference is never exposed.
  */
 export interface InfraSource {
   key: string
@@ -2353,6 +2610,7 @@ export interface InfraSource {
   terms_url: string | null
   enabled: boolean
   license_status: string
+  consent_required?: boolean
   data_freshness: string
   last_success_at: string | null
   last_attempt_at: string | null
@@ -2363,4 +2621,1442 @@ export interface InfraSource {
 
 export interface InfraSourcesResponse {
   sources: InfraSource[]
+}
+
+/**
+ * One public data-source catalog entry from `GET /api/v1/data-sources`.
+ * Only the safe allowlist is exposed; internal env names, URLs, budgets, and
+ * review fields never leave the API.
+ */
+export interface DataSourceInfo {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  consent_required?: boolean
+  data_freshness: string
+  last_success_at: string | null
+}
+
+export interface DataSourcesResponse {
+  generated_at: string
+  sources: DataSourceInfo[]
+}
+
+/** Service tag on a unified search broadcast result. */
+export type SearchBroadcastService = 'DAB' | 'DVB'
+
+/** One broadcast site match tagged with its owning service. */
+export interface SearchBroadcastSite {
+  service: SearchBroadcastService
+  site: BroadcastSite
+}
+
+/** Unified authenticated search response from `GET /api/v1/search`. */
+export interface SearchResponse {
+  query: string
+  stations: StationSummary[]
+  bts_sites: BtsSiteSummary[]
+  operators: ExternalOperator[]
+  equipment: Equipment[]
+  broadcast_sites: SearchBroadcastSite[]
+  amateur_nodes: AmateurNode[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2 changes feed and historical station diff
+// ---------------------------------------------------------------------------
+
+/** Classification of one station between the `from` and `to` snapshots. */
+export type StationDiffChangeKind = 'ADDED' | 'REMOVED' | 'CHANGED'
+
+/** Aggregate counts over every station state at `from` versus `to`. */
+export interface StationDiffTotals {
+  added: number
+  removed: number
+  changed: number
+  unchanged: number
+}
+
+/**
+ * One changed, added, or removed station in a historical diff response.
+ *
+ * `station_name`, `teryt_code`, `operator_id`, and `source_type` come from the
+ * `to` snapshot for ADDED/CHANGED items and from the `from` snapshot for
+ * REMOVED items. `changed_fields` is empty for ADDED/REMOVED and lists the
+ * snake_case field names that differ for CHANGED items.
+ */
+export interface StationDiffItem {
+  station_id: string
+  station_name: string | null
+  /** `ADDED`, `REMOVED`, or `CHANGED`; rendered with a Polish fallback. */
+  change_kind: string
+  changed_fields: string[]
+  from_status: string | null
+  to_status: string | null
+  from_location: GeoPoint | null
+  to_location: GeoPoint | null
+  teryt_code: string | null
+  operator_id: number | null
+  source_type: string | null
+}
+
+/** Historical station diff between two snapshot dates. */
+export interface StationDiffResponse {
+  from: string
+  to: string
+  totals: StationDiffTotals
+  /** Items excluding UNCHANGED stations, sorted by `station_id`. */
+  items: StationDiffItem[]
+  /** `added + removed + changed`. */
+  total: number
+  limit: number
+  offset: number
+}
+
+/** One row of the append-only BTS site-event feed. */
+export interface BtsSiteEventSummary {
+  id: number
+  event_type: string
+  site_key: string
+  operator_key: string
+  match_state: string
+  confidence: number
+  match_method: string | null
+  location: GeoPoint | null
+  created_at: string
+}
+
+export type BtsEventsResponse = Page<BtsSiteEventSummary>
+
+/** Allowed kind of a manifest-driven export filter input. */
+export type ExportParamKind = 'string' | 'number' | 'date' | 'enum' | 'bbox'
+
+export interface ExportParam {
+  name: string
+  kind: ExportParamKind
+  required: boolean
+  values: string[]
+}
+
+export interface ExportResource {
+  key: string
+  label: string
+  formats: string[]
+  max_rows: number
+  default_rows: number
+  params: ExportParam[]
+  geometry: boolean
+  license: string | null
+  attribution: string | null
+  available: boolean
+  unavailable_reason: string | null
+}
+
+export interface ExportManifestResponse {
+  generated_at: string
+  resources: ExportResource[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 3 personal saved map views and favorites
+// ---------------------------------------------------------------------------
+
+/** One saved map view owned by the current user. `query` has no leading `?`. */
+export interface SavedMapView {
+  id: string
+  name: string
+  query: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SavedMapViewsResponse {
+  items: SavedMapView[]
+}
+
+export interface CreateSavedMapViewInput {
+  name: string
+  query: string
+}
+
+export interface UpdateSavedMapViewInput {
+  name?: string
+  query?: string
+}
+
+/** Entity kinds that support personal favorites. */
+export type FavoriteEntityType =
+  | 'STATION'
+  | 'BTS_SITE'
+  | 'REPEATER'
+  | 'NETWORK_CITY'
+  | 'NETWORK_ROUTE'
+  | 'NETWORK_IXP'
+  | 'NETWORK_ASN'
+  | 'NETWORK_LANDING'
+  | 'NETWORK_FACILITY'
+
+/**
+ * One favorite owned by the current user. `label`, `subtitle`, and `available`
+ * are resolved at read time from the current entity; raw source payloads are
+ * never returned. An unavailable entity keeps its row until removed.
+ */
+export interface FavoriteItem {
+  entity_type: FavoriteEntityType
+  entity_key: string
+  label: string | null
+  subtitle: string | null
+  available: boolean
+  created_at: string
+}
+
+export interface FavoritesResponse {
+  items: FavoriteItem[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 4 admin SLO / data health dashboard
+// ---------------------------------------------------------------------------
+
+/** `FRESH`, `STALE`, or `UNTRIED`. */
+export interface SloSourceRow {
+  source_key: string
+  name: string
+  last_success_at: string | null
+  age_seconds: number | null
+  stale_after_secs: number
+  state: string
+}
+
+export interface SloSources {
+  total: number
+  fresh: number
+  stale: number
+  untried: number
+  /** `fresh / total * 100`; `null` when no sources are monitored. */
+  fresh_percent: number | null
+  rows: SloSourceRow[]
+}
+
+/** `HEALTHY`, `UNHEALTHY`, `UNKNOWN`, or `NEVER_RUN`. */
+export interface SloWorkerRow {
+  worker: string
+  last_success_at: string | null
+  expected_interval_secs: number
+  age_seconds: number | null
+  healthy: boolean | null
+  state: string
+}
+
+export interface SloWorkers {
+  total: number
+  healthy: number
+  unhealthy: number
+  /** Unknown health plus workers that have never run. */
+  unknown: number
+  /** `healthy / total * 100`; `null` when there are no workers. */
+  healthy_percent: number | null
+  rows: SloWorkerRow[]
+}
+
+export interface SloIngestFailure {
+  id: number
+  source_type: string
+  snapshot_date: string | null
+  finished_at: string | null
+  error: string | null
+}
+
+export interface SloIngest {
+  window_hours: number
+  total_runs: number
+  succeeded: number
+  failed: number
+  running: number
+  /** `succeeded / (succeeded + failed) * 100`; `null` without finished runs. */
+  success_percent: number | null
+  recent_failures: SloIngestFailure[]
+}
+
+export interface BackupSloRow {
+  kind: string
+  status: string
+  started_at: string
+  finished_at: string
+  age_seconds: number
+  size_bytes: number | null
+  stale: boolean
+  error: string | null
+}
+
+export interface BackupRunSummary {
+  id: number
+  kind: string
+  status: string
+  started_at: string
+  finished_at: string | null
+  size_bytes: number | null
+  error: string | null
+}
+
+export interface SloBackups {
+  rpo_hours: number
+  postgis: BackupSloRow | null
+  seaweedfs: BackupSloRow | null
+  stale_after_secs: number
+  recent_runs: BackupRunSummary[]
+}
+
+export interface SloResponse {
+  generated_at: string
+  sources: SloSources
+  workers: SloWorkers
+  ingest: SloIngest
+  backups: SloBackups
+}
+
+// ---------------------------------------------------------------------------
+// Wave 5 notification center and user preferences
+// ---------------------------------------------------------------------------
+
+/** Derived notification status: dismissed wins over read, otherwise unread. */
+export type NotificationStatus = 'UNREAD' | 'READ' | 'DISMISSED'
+
+/** Query filter for the notification center tabs. */
+export type NotificationFilter = 'unread' | 'all' | 'dismissed'
+
+/**
+ * One alert in the owner's notification center. Internal payload, dedupe key,
+ * delivery attempts, and watchdog endpoints are never returned by the API.
+ */
+export interface NotificationSummary {
+  id: string
+  watchdog_id: string
+  watchdog_name: string | null
+  event_type: string
+  entity_type: string
+  entity_id: string
+  title: string
+  body: string
+  status: NotificationStatus
+  read_at: string | null
+  dismissed_at: string | null
+  created_at: string
+}
+
+export interface UnreadCountResponse {
+  unread: number
+}
+
+export interface MarkAllReadResponse {
+  updated: number
+}
+
+export type FrequencyUnit = 'auto' | 'mhz' | 'ghz'
+export type DistanceUnit = 'km' | 'mi'
+
+/**
+ * Per-user notification and map/measurement preferences. GET returns
+ * synthetic defaults without writing a row; PATCH passes any subset.
+ */
+export interface UserPreferences {
+  toast_enabled: boolean
+  sound_enabled: boolean
+  default_map_query: string | null
+  frequency_unit: FrequencyUnit
+  distance_unit: DistanceUnit
+  updated_at: string
+}
+
+export interface UpdateUserPreferencesInput {
+  toast_enabled?: boolean
+  sound_enabled?: boolean
+  default_map_query?: string | null
+  frequency_unit?: FrequencyUnit
+  distance_unit?: DistanceUnit
+}
+
+/** Public feature switches returned by `GET /api/v1/config`. */
+export interface PublicFeatures {
+  experimental_map_layers: boolean
+}
+
+/** Public, unauthenticated operational configuration for the SPA. */
+export interface PublicConfigResponse {
+  maintenance_mode: boolean
+  read_only_mode: boolean
+  features: PublicFeatures
+  version: string | null
+}
+
+/** One row returned by `GET /api/v1/admin/flags`. */
+export interface FeatureFlagRow {
+  key: string
+  enabled: boolean
+  description: string
+  updated_by_username: string | null
+  updated_at: string
+}
+
+/** Admin feature flag list response. */
+export interface FeatureFlagsResponse {
+  flags: FeatureFlagRow[]
+}
+
+/** Body for `PATCH /api/v1/admin/flags/{key}`. */
+export interface UpdateFeatureFlagInput {
+  enabled: boolean
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6 network cities, facilities and IXP layer
+// ---------------------------------------------------------------------------
+
+/**
+ * One source from `GET /api/infra/v1/network/sources` (NETWORK_INFRA + OSM).
+ * `consent_required` is additive catalog metadata; the internal consent
+ * reference is never exposed by the API or rendered by the UI.
+ */
+export interface NetworkSource {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  consent_required?: boolean
+  data_freshness: string
+  last_success_at: string | null
+  stale: boolean
+  record_count: number
+  data_available: boolean
+}
+
+export interface NetworkSourcesResponse {
+  generated_at: string
+  sources: NetworkSource[]
+}
+
+export interface NetworkCitySummary {
+  id: number
+  city_key: string
+  name: string
+  country_code: string
+  lat: number | null
+  lon: number | null
+  population: number | null
+  population_year: number | null
+  timezone: string | null
+  facility_count: number
+  ixp_count: number
+  operator_count: number
+  boundary_count: number
+  declared_ixp_speed_mbps: number
+  declared_ixp_port_count: number
+  sources: string[]
+  active: boolean
+}
+
+export interface NetworkCityBoundarySummary {
+  id: number
+  name: string
+  boundary_type: string
+  country_code: string
+  admin_code: string | null
+  nuts_code: string | null
+  lau_code: string | null
+  teryt_code: string | null
+  population: number | null
+  area_km2: number | null
+  source_key: string
+}
+
+export interface NetworkFacilitySummary {
+  id: number
+  name: string
+  operator_name: string | null
+  city_id: number | null
+  city_name: string | null
+  country_code: string | null
+  facility_type: string
+  status: string
+  location_precision: string
+  lat: number | null
+  lon: number | null
+  net_count: number | null
+  ix_count: number | null
+  carrier_count: number | null
+  declared_ixp_speed_mbps: number
+  operational_ixp_speed_mbps: number
+  declared_ixp_port_count: number
+  source_key: string
+  fetched_at: string
+}
+
+export interface NetworkIxpSummary {
+  id: number
+  name: string
+  operator_name: string | null
+  city_id: number | null
+  city_name: string | null
+  country_code: string | null
+  status: string
+  location_precision: string
+  lat: number | null
+  lon: number | null
+  net_count: number
+  fac_count: number
+  declared_speed_mbps: number
+  operational_speed_mbps: number
+  declared_port_count: number
+  operational_port_count: number
+  rs_peer_port_count: number
+  source_key: string
+  fetched_at: string
+}
+
+export interface NetworkOperatorSummary {
+  id: number
+  name: string
+  asn: number | null
+  operator_type: string
+  country_code: string | null
+  info_traffic: string | null
+  info_scope: string | null
+  info_types: string[]
+  info_prefixes4: number | null
+  info_prefixes6: number | null
+  facility_count: number
+  ixp_count: number
+  declared_ixp_speed_mbps: number
+  source_key: string
+}
+
+export interface NetworkCityDetail {
+  city: NetworkCitySummary
+  boundaries: NetworkCityBoundarySummary[]
+  facilities: NetworkFacilitySummary[]
+  ixps: NetworkIxpSummary[]
+  operators: NetworkOperatorSummary[]
+  sources: string[]
+}
+
+/** One gated facility energy/water metric from `GET /api/infra/v1/network/facilities/{id}`. */
+export interface NetworkFacilityEnergy {
+  metric: string
+  value: number
+  unit: string
+  period_year: number
+  provenance: string
+  source_key: string
+  source_url: string | null
+}
+
+/** One gated facility energy/water context row. `period_year` is nullable. */
+export interface NetworkFacilityContext {
+  context_type: string
+  value: number
+  unit: string
+  period_year: number | null
+  provenance: string
+  source_key: string
+}
+
+/** Gated facility detail with summary, energy/context rows, attributions and notices. */
+export interface NetworkFacilityDetail {
+  facility: NetworkFacilitySummary
+  energy: NetworkFacilityEnergy[]
+  context: NetworkFacilityContext[]
+  attributions: RouteAttribution[]
+  notices: string[]
+}
+
+export interface NetworkFacilityMetricSourceBreakdown {
+  source_key: string
+  count: number
+}
+
+export interface NetworkFacilityMetricStats {
+  metric: string
+  unit: string
+  count: number
+  min: number
+  median: number
+  max: number
+  period_max: number | null
+  source_breakdown: NetworkFacilityMetricSourceBreakdown[]
+}
+
+export interface NetworkFacilityCountryStats {
+  country_code: string
+  country_name_pl: string
+  reported_facilities: number
+  energy_values: number
+  context_values: number
+}
+
+export interface NetworkFacilitySourceStats {
+  source_key: string
+  energy_values: number
+  context_values: number
+  data_available: boolean
+}
+
+export interface NetworkFacilityDepthAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  available: boolean
+  reported_facilities: number
+  energy_metrics: NetworkFacilityMetricStats[]
+  context_metrics: NetworkFacilityMetricStats[]
+  by_country: NetworkFacilityCountryStats[]
+  by_source: NetworkFacilitySourceStats[]
+  notices: string[]
+}
+
+export interface NetworkTotals {
+  cities: number
+  boundaries: number
+  facilities: number
+  ixps: number
+  operators: number
+  facility_operators: number
+  ixp_members: number
+  declared_ixp_speed_mbps: number
+  operational_ixp_speed_mbps: number
+  declared_ixp_port_count: number
+}
+
+export interface NetworkTrafficClassStats {
+  info_traffic: string
+  networks: number
+}
+
+export interface NetworkCountryStats {
+  country_code: string
+  country_name_pl: string
+  cities: number
+  boundaries: number
+  facilities: number
+  ixps: number
+  operators: number
+  declared_ixp_speed_mbps: number
+}
+
+export interface NetworkSourceStats {
+  source_key: string
+  record_count: number
+  data_available: boolean
+  stale: boolean
+}
+
+export interface NetworkAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: NetworkTotals
+  traffic_classes: NetworkTrafficClassStats[]
+  by_country: NetworkCountryStats[]
+  top_cities: NetworkCitySummary[]
+  by_source: NetworkSourceStats[]
+  freshness: NetworkSource[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 network routes, landing points, connectivity and bandwidth
+// ---------------------------------------------------------------------------
+
+export type RouteType = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
+
+export interface NetworkRouteSummary {
+  id: number
+  source_key: string
+  external_id: string
+  name: string
+  route_type: RouteType | string
+  status: string
+  cross_border: boolean
+  owners: string[]
+  length_km: number | null
+  capacity_gbps: number | null
+  fiber_pairs: number | null
+  rfs_year: number | null
+  confidence: string
+  has_approximate_segments: boolean
+  segment_count: number
+  landing_count: number
+  active: boolean
+}
+
+export interface NetworkRouteSegmentSummary {
+  id: number
+  external_id: string | null
+  from_city_id: number | null
+  from_city_name: string | null
+  to_city_id: number | null
+  to_city_name: string | null
+  from_landing_id: number | null
+  from_landing_name: string | null
+  to_landing_id: number | null
+  to_landing_name: string | null
+  from_country_code: string | null
+  to_country_code: string | null
+  geometry_kind: string
+  is_approximate: boolean
+  confidence: string
+  geometry: unknown
+}
+
+export interface NetworkLandingPointSummary {
+  id: number
+  name: string
+  scope: 'EUROPE' | 'EXTERNAL' | string
+  city_id: number | null
+  city_name: string | null
+  country_code: string | null
+  external_country_code: string | null
+  external_country_name: string | null
+  location_precision: string
+  status: string
+  lat: number | null
+  lon: number | null
+  source_key: string
+}
+
+export interface RouteAttribution {
+  source_key: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+}
+
+export interface NetworkRouteDetail {
+  route: NetworkRouteSummary
+  segments: NetworkRouteSegmentSummary[]
+  landings: NetworkLandingPointSummary[]
+  attribution: RouteAttribution
+}
+
+export interface CityRouteConnection {
+  segment_id: number
+  route_id: number
+  route_name: string
+  route_type: RouteType | string
+  status: string
+  cross_border: boolean
+  is_approximate: boolean
+  geometry_kind: string | null
+  confidence: string
+  other_city_id: number | null
+  other_city_name: string | null
+  other_country_code: string | null
+  other_landing_id: number | null
+  other_landing_name: string | null
+}
+
+export interface CityConnectivityResponse {
+  city_id: number
+  routes: CityRouteConnection[]
+}
+
+export interface BackboneTotals {
+  routes: number
+  active_routes: number
+  cross_border_routes: number
+  submarine_cables: number
+  terrestrial_fiber: number
+  landing_points: number
+  segments: number
+  approximate_segments: number
+}
+
+export interface BackboneCountryStats {
+  country_code: string
+  country_name_pl: string
+  routes: number
+  submarine_cables: number
+  cross_border_routes: number
+  landings: number
+}
+
+export interface BackboneStatusStats {
+  status: string
+  routes: number
+}
+
+export interface BackboneTypeStats {
+  route_type: string
+  routes: number
+  known_length_km: number | null
+}
+
+export interface BackboneOwnerStats {
+  owner: string
+  routes: number
+}
+
+export interface BackboneSourceStats {
+  source_key: string
+  routes: number
+  landings: number
+  data_available: boolean
+}
+
+export interface NetworkBackboneAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  totals: BackboneTotals
+  known_length_km: number | null
+  by_country: BackboneCountryStats[]
+  by_status: BackboneStatusStats[]
+  by_type: BackboneTypeStats[]
+  top_owners: BackboneOwnerStats[]
+  by_source: BackboneSourceStats[]
+  freshness: NetworkSource[]
+}
+
+export interface DeclaredIxpCapacityRow {
+  ixp_id: number
+  name: string
+  city_name: string | null
+  country_code: string | null
+  declared_speed_mbps: number
+  operational_speed_mbps: number
+  declared_port_count: number
+  operational_port_count: number
+  source_key: string
+}
+
+export interface DeclaredIxpCapacity {
+  total_declared_speed_mbps: number
+  total_operational_speed_mbps: number
+  total_declared_port_count: number
+  total_operational_port_count: number
+  ixp_count: number
+  top_ixps: DeclaredIxpCapacityRow[]
+}
+
+export interface CountryBandwidthPoint {
+  country_code: string
+  country_name_pl: string
+  year: number
+  indicator: string
+  value: number
+  unit: string
+  source_key: string
+}
+
+export interface MeasuredPerformanceSample {
+  source_key: string
+  country_code: string
+  city_id: number | null
+  city_name: string | null
+  operator_id: number | null
+  operator_name: string | null
+  network_kind: string
+  period_start: string
+  period_end: string
+  sample_count: number
+  median_download_mbps: number | null
+  median_upload_mbps: number | null
+  median_latency_ms: number | null
+}
+
+export interface NetworkBandwidthSourceStats {
+  source_key: string
+  records: number
+  data_available: boolean
+}
+
+export interface NetworkBandwidthAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  declared_ixp_available: boolean
+  country_bandwidth_available: boolean
+  measured_available: boolean
+  declared_ixp: DeclaredIxpCapacity
+  country_bandwidth: CountryBandwidthPoint[]
+  measured: MeasuredPerformanceSample[]
+  by_source: NetworkBandwidthSourceStats[]
+  freshness: NetworkSource[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 logical ASN routing, prefixes, peering and routing analytics
+// ---------------------------------------------------------------------------
+
+export interface NetworkAsnSummary {
+  id: number
+  asn: number
+  name: string
+  country_code: string | null
+  operator_id: number | null
+  operator_name: string | null
+  ixp_count: number
+  city_count: number
+  prefix_count_v4: number
+  prefix_count_v6: number
+  prefix_count_invalid_rpki: number
+  sources: string[]
+  observed_at: string | null
+}
+
+export interface NetworkPrefixSummary {
+  prefix: string
+  af: number
+  origin_asn: number | null
+  origin_name: string | null
+  country_code: string | null
+  rpki_status: 'VALID' | 'INVALID' | 'UNKNOWN'
+  observed_at: string
+  source_key: string
+}
+
+export interface NetworkPeeringEdgeSummary {
+  from_asn: number
+  from_name: string
+  to_asn: number
+  to_name: string
+  relationship: 'UPSTREAM' | 'DOWNSTREAM' | 'PEER' | 'UNKNOWN'
+  collectors_count: number
+  observed_at: string
+  source_key: string
+}
+
+export interface NetworkAsnIxpPresence {
+  ix_name: string
+  city_name: string | null
+  country_code: string | null
+  location_precision: 'CITY' | 'UNKNOWN'
+}
+
+export interface NetworkAsnDetail {
+  asn: NetworkAsnSummary
+  prefixes: NetworkPrefixSummary[]
+  edges: NetworkPeeringEdgeSummary[]
+  ixps: NetworkAsnIxpPresence[]
+  logical_notice: string
+}
+
+/**
+ * Routing list pages flatten `Page<T>` and add the mandatory logical-topology
+ * notice (`NetworkRoutingPage<T>` on the Rust API side).
+ */
+export interface NetworkRoutingPage<T> extends Page<T> {
+  logical_notice: string
+}
+
+export interface NetworkRoutingTotals {
+  asns: number
+  prefixes_v4: number
+  prefixes_v6: number
+  edges: number
+  peering_edges: number
+  observations: number
+  collectors: number
+}
+
+export interface NetworkRoutingCountryStats {
+  country_code: string
+  country_name_pl: string
+  asns: number
+  prefixes_v4: number
+  prefixes_v6: number
+  edges: number
+  observations: number
+}
+
+export interface NetworkRoutingRelationshipStats {
+  relationship: 'UPSTREAM' | 'DOWNSTREAM' | 'PEER' | 'UNKNOWN'
+  edges: number
+}
+
+export interface NetworkRoutingSourceStats {
+  source_key: string
+  asns: number
+  prefixes: number
+  edges: number
+  observations: number
+  data_available: boolean
+}
+
+export interface NetworkRoutingAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  logical_notice: string
+  totals: NetworkRoutingTotals
+  by_country: NetworkRoutingCountryStats[]
+  by_relationship: NetworkRoutingRelationshipStats[]
+  by_source: NetworkRoutingSourceStats[]
+  freshness: NetworkSource[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 outages, network quality/metrics and IXP traffic analytics
+// ---------------------------------------------------------------------------
+
+export interface NetworkOutageEventSummary {
+  id: number
+  source_key: string
+  external_id: string
+  title: string
+  scope: string
+  country_code: string | null
+  asn: number | null
+  city_id: number | null
+  city_name: string | null
+  ixp_id: number | null
+  severity: string | null
+  started_at: string | null
+  ended_at: string | null
+  detected_at: string
+  source_url: string | null
+}
+
+export interface NetworkOutagesTotals {
+  outages: number
+  countries: number
+  asns: number
+  metric_points: number
+}
+
+export interface NetworkOutageCountryStats {
+  country_code: string
+  country_name_pl: string
+  outages: number
+  asns: number
+  metric_points: number
+}
+
+export interface NetworkMetricSummary {
+  metric: string
+  unit: string
+  points: number
+  latest_value: number
+  latest_period_end: string
+}
+
+export interface NetworkIxpTrafficSummary {
+  source_key: string
+  ixp_id: number | null
+  ixp_external_id: string
+  ixp_name: string | null
+  metric: string
+  period_start: string
+  period_end: string
+  value: number
+  unit: string
+  sample_kind: string
+}
+
+export interface NetworkOutageSourceStats {
+  source_key: string
+  outages: number
+  metrics: number
+  ixp_samples: number
+  data_available: boolean
+}
+
+export interface NetworkOutagesAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  outages_available: boolean
+  metrics_available: boolean
+  ixp_traffic_available: boolean
+  notices: string[]
+  totals: NetworkOutagesTotals
+  by_country: NetworkOutageCountryStats[]
+  by_metric: NetworkMetricSummary[]
+  outages: NetworkOutageEventSummary[]
+  ixp_samples: NetworkIxpTrafficSummary[]
+  by_source: NetworkOutageSourceStats[]
+  freshness: NetworkSource[]
+}
+
+export interface NetworkIxpTrafficResponse {
+  generated_at: string
+  available: boolean
+  gated: boolean
+  notice: string
+  samples: NetworkIxpTrafficSummary[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 country coverage packs, unit summaries and analytics
+// ---------------------------------------------------------------------------
+
+export interface NetworkCoverageUnitSummary {
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  country_code: string
+  level: string
+  technology: string
+  metric: string
+  value: number
+  unit: string
+  period_date: string
+  geography_type: string
+  source_key: string
+  has_geometry: boolean
+}
+
+export interface NetworkCoveragePackSummary {
+  source_key: string
+  country_code: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  dataset_version: string | null
+  latest_period: string | null
+  unit_count: number
+  data_available: boolean
+}
+
+export interface NetworkCoverageTechStats {
+  technology: string
+  metric: string
+  unit: string
+  units: number
+  min_value: number
+  median_value: number
+  max_value: number
+  period_max: string
+  source_key: string
+}
+
+export interface NetworkCoverageCountryStats {
+  country_code: string
+  country_name_pl: string
+  units: number
+  latest_period: string
+  technology_breakdown: NetworkCoverageTechStats[]
+}
+
+export interface NetworkCoverageSourceStats {
+  source_key: string
+  units: number
+  stats: number
+  latest_period: string | null
+  data_available: boolean
+}
+
+export interface NetworkCoverageAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  available: boolean
+  country_code: string | null
+  packs: NetworkCoveragePackSummary[]
+  by_country: NetworkCoverageCountryStats[]
+  by_technology: NetworkCoverageTechStats[]
+  by_source: NetworkCoverageSourceStats[]
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 network history change events, trend series and user watchlist
+// ---------------------------------------------------------------------------
+
+/** One source-gated network change event with sanitized before/after JSON. */
+export interface NetworkChangeEventSummary {
+  id: number
+  entity_type: string
+  entity_id: number
+  entity_key: string | null
+  source_key: string
+  change_kind: string
+  changed_fields: string[]
+  before: unknown
+  after: unknown
+  snapshot_date: string
+  created_at: string
+}
+
+/** Server page wrapper for `/api/infra/v1/network/changes`. */
+export type NetworkChangeEventPage = Page<NetworkChangeEventSummary>
+
+/** One dated point in a network trend series. */
+export interface NetworkTrendPoint {
+  period_date: string
+  value: number
+}
+
+/** One trend series with explicit unit and period-ascending points. */
+export interface NetworkTrendSeries {
+  metric: string
+  entity_type: string
+  entity_key: string
+  unit: string
+  points: NetworkTrendPoint[]
+}
+
+/** Source-gated response from `/api/v1/analytics/network/trends`. */
+export interface NetworkTrendsResponse {
+  generated_at: string
+  from: string
+  to: string
+  metrics: NetworkTrendSeries[]
+  available: boolean
+  gated: boolean
+  notices: string[]
+}
+
+/** One active network watchlist entry owned by the current user. */
+export interface NetworkWatchlistItem {
+  id: number
+  watchdog_id: string
+  entity_type: string
+  entity_key: string
+  change_filter: string
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** Body for `POST /api/infra/v1/network/watchlist`. */
+export interface CreateNetworkWatchlistRequest {
+  watchdog_id: string
+  entity_type: string
+  entity_key: string
+  change_filter: string
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 network graph paths, resilience simulation and synthetic path helpers
+// ---------------------------------------------------------------------------
+
+/** Simplified GeoJSON LineString geometry of one active network segment. */
+export interface NetworkPathGeometry {
+  type: string
+  coordinates: number[][]
+}
+
+/** One active gated segment on a multi-hop network path. */
+export interface NetworkPathSegment {
+  segment_id: number
+  route_id: number
+  route_name: string
+  route_type: string
+  from_city_id: number | null
+  from_landing_id: number | null
+  from_name: string
+  to_city_id: number | null
+  to_landing_id: number | null
+  to_name: string
+  from_country_code: string | null
+  to_country_code: string | null
+  length_km: number | null
+  capacity_gbps: number | null
+  fiber_pairs: number | null
+  is_approximate: boolean
+  geometry_kind: string
+  geometry: NetworkPathGeometry
+}
+
+/** One simple path between two cities with complete-only metrics. */
+export interface NetworkPath {
+  hops: number
+  segments: NetworkPathSegment[]
+  total_length_km: number | null
+  bottleneck_capacity_gbps: number | null
+  has_approximate_segment: boolean
+  complete_capacity: boolean
+  source_keys: string[]
+}
+
+/** Source-gated response from `/api/infra/v1/network/graph/paths`. */
+export interface NetworkPathSearchResponse {
+  generated_at: string
+  gated: boolean
+  from_city_id: number
+  to_city_id: number
+  max_hops: number
+  logical_notice: string
+  paths: NetworkPath[]
+}
+
+/** Simulated failure target metadata. */
+export interface NetworkResilienceRemoved {
+  kind: string
+  id_code: string
+  name: string
+}
+
+/** Graph counts before the simulated failure. */
+export interface NetworkResilienceBefore {
+  routes: number
+  landings: number
+  connected_pairs: number
+}
+
+/** Unaffected and affected counts after the simulated failure. */
+export interface NetworkResilienceAfter {
+  routes: number
+  landings: number
+  affected_routes: number
+  affected_landings: number
+}
+
+/** One route affected by the simulated failure with an uppercase reason code. */
+export interface NetworkResilienceRoute {
+  route_id: number
+  name: string
+  reason: string
+}
+
+/** One city newly isolated by the simulated failure. */
+export interface NetworkIsolatedCity {
+  city_id: number
+  city_name: string
+  country_code: string
+}
+
+/** Source-gated response from `/api/infra/v1/network/graph/resilience`. */
+export interface NetworkResilienceResponse {
+  generated_at: string
+  gated: boolean
+  removed: NetworkResilienceRemoved
+  before: NetworkResilienceBefore
+  after: NetworkResilienceAfter
+  affected_routes: NetworkResilienceRoute[]
+  isolated_cities: NetworkIsolatedCity[]
+  logical_notice: string
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 admin network data quality, curation, rules and exports
+// ---------------------------------------------------------------------------
+
+/** Deterministic source freshness computed from `stale_after_secs`. */
+export type NetworkFreshnessStatus = 'FRESH' | 'STALE' | 'UNKNOWN'
+
+/** One network source health row without consent evidence or secrets. */
+export interface NetworkSourceHealth {
+  key: string
+  name: string
+  category: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  enabled: boolean
+  license_status: string
+  consent_required: boolean
+  data_freshness: string
+  last_success_at: string | null
+  stale_after_secs: number | null
+  freshness_status: NetworkFreshnessStatus
+  age_seconds: number | null
+  record_count: number
+  data_available: boolean
+  notes: string | null
+}
+
+/** One sanitized network import run summary. */
+export interface NetworkImportRunSummary {
+  id: number
+  source_key: string
+  import_kind: string
+  dataset_name: string
+  dataset_version: string | null
+  file_sha256: string | null
+  record_counts: Record<string, unknown>
+  status: string
+  error?: string
+  started_at: string
+  finished_at: string | null
+}
+
+/** One safe entity row taking part in a conflict candidate. */
+export interface NetworkConflictEntity {
+  entity_type: string
+  id: number
+  name: string
+  country_code: string | null
+  city_name: string | null
+  location_precision: string | null
+  status: string | null
+  source_key: string | null
+  facility_type: string | null
+  route_type: string | null
+  distance_m: number | null
+}
+
+/** One deterministic duplicate/conflict candidate for admin review. */
+export interface NetworkConflictCandidate {
+  conflict_key: string
+  entity_type: string
+  reason: string
+  entities: NetworkConflictEntity[]
+}
+
+/** Admin network overview envelope with sources, recent runs and counters. */
+export interface NetworkAdminOverview {
+  generated_at: string
+  sources: NetworkSourceHealth[]
+  import_runs_recent: NetworkImportRunSummary[]
+  conflicts_count: number
+  rules_count: number
+}
+
+export type NetworkCurationAction =
+  | 'SUPPRESS'
+  | 'MERGE'
+  | 'APPROXIMATE'
+  | 'DISMISS_CONFLICT'
+
+export type NetworkCurationEntityType =
+  | 'CITY'
+  | 'FACILITY'
+  | 'IXP'
+  | 'OPERATOR'
+  | 'ROUTE'
+  | 'LANDING'
+  | 'ASN'
+  | 'CONFLICT'
+
+/** One persisted admin curation rule. */
+export interface NetworkCurationRule {
+  id: number
+  action: NetworkCurationAction | string
+  entity_type: NetworkCurationEntityType | string
+  entity_id: number | null
+  target_id: number | null
+  conflict_key: string | null
+  reason: string
+  actor_user_id: string | null
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** Body for `POST /api/admin/network/curation`. */
+export interface NetworkCurationCreateRequest {
+  action: NetworkCurationAction
+  entity_type: NetworkCurationEntityType
+  entity_id?: number
+  target_id?: number
+  conflict_key?: string
+  reason: string
+}
+
+export type NetworkExportDataset =
+  | 'routes'
+  | 'landings'
+  | 'facilities'
+  | 'ixps'
+  | 'operators'
+  | 'coverage'
+
+export type NetworkExportFormat = 'csv' | 'geojson'
+
+export interface NetworkExportInput {
+  dataset: NetworkExportDataset
+  format: NetworkExportFormat
+  source?: string
+  country?: string
 }

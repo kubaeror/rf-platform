@@ -61,11 +61,23 @@ pub async fn require_auth(
         return ApiError::internal("authentication unavailable").into_response();
     };
 
-    request.extensions_mut().insert(CurrentUser {
+    let user = CurrentUser {
         id: row.id,
         username: row.username,
         role,
-    });
+    };
+
+    // Record the actor for the outer request-log middleware before the
+    // handler or admin guard runs. Missing context is normal in tests that
+    // mount auth middleware without the request logger.
+    if let Some(context) = request
+        .extensions()
+        .get::<crate::request_log::RequestLogContext>()
+    {
+        context.set_actor(user.id, user.username.clone());
+    }
+
+    request.extensions_mut().insert(user);
 
     next.run(request).await
 }

@@ -11,7 +11,6 @@ import { cn } from '@/lib/utils'
 
 import {
   addDaysAsOf,
-  addMonthsAsOf,
   asOfToDate,
   asOfToOffset,
   dateToAsOf,
@@ -22,9 +21,14 @@ import {
   offsetToAsOf,
   today,
 } from './date'
+import {
+  DEFAULT_TIME_STEP,
+  TIME_STEPS,
+  useTimePlayback,
+  type TimeStep,
+} from './useTimePlayback'
 
 export const DEBOUNCE_MS = 150
-export const PLAY_INTERVAL_MS = 1500
 
 export interface TimeTravelControlProps {
   asOf: string | null
@@ -78,16 +82,43 @@ export function TimeTravelControl({
 }: TimeTravelControlProps) {
   const [draft, setDraft] = useState(() => asOfToDate(asOf))
   const [previousAsOf, setPreviousAsOf] = useState(asOf)
-  const [playing, setPlaying] = useState(false)
+  const [stepDays, setStepDays] = useState<TimeStep>(DEFAULT_TIME_STEP)
+  const pendingPlayRef = useRef<string | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draftRef = useRef(draft)
   const dateInputId = useId()
+  const stepSelectId = useId()
   const reducedMotion = useReducedMotion()
 
   const maxOffset = maxAsOfOffset()
   const draftAsOf = dateToAsOf(draft)
   const offset = asOfToOffset(draftAsOf)
-  const live = asOf === null && draftAsOf === dateToAsOf(today())
+  const todayAsOf = dateToAsOf(today())
+  const live = asOf === null && draftAsOf === todayAsOf
+
+  function cancelDebounce() {
+    if (debounceRef.current !== null) {
+      clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+  }
+
+  function handlePlaybackChange(next: string | null) {
+    cancelDebounce()
+    pendingPlayRef.current = null
+    setDraft(asOfToDate(next))
+    onChange(next)
+  }
+
+  // Playback is always explicit (the hook starts paused) and each tick is a
+  // discrete date jump, so `prefers-reduced-motion` must not remove it. The
+  // hook's gate stays available for callers that need one, while reduced
+  // motion only disables this control's CSS transitions below.
+  const { isPlaying, canPlay, pause, toggle } = useTimePlayback({
+    asOf,
+    onChange: handlePlaybackChange,
+    stepDays,
+  })
 
   // Mirror the externally controlled value while rendering, so the slider
   // never paints a stale draft for one frame.
@@ -95,6 +126,17 @@ export function TimeTravelControl({
     setPreviousAsOf(asOf)
     setDraft(asOfToDate(asOf))
   }
+
+  useEffect(() => {
+    if (pendingPlayRef.current === null || asOf !== pendingPlayRef.current) {
+      return
+    }
+
+    pendingPlayRef.current = null
+    if (canPlay && !isPlaying) {
+      toggle()
+    }
+  }, [asOf, canPlay, isPlaying, toggle])
 
   useEffect(() => {
     draftRef.current = draft
@@ -108,40 +150,9 @@ export function TimeTravelControl({
     }
   }, [])
 
-  const isPlaying = playing && !reducedMotion
-
-  useEffect(() => {
-    if (!isPlaying) {
-      return
-    }
-
-    const interval = setInterval(() => {
-      const current = dateToAsOf(draftRef.current)
-      const next = addMonthsAsOf(current, 1)
-
-      if (next === current) {
-        setPlaying(false)
-        return
-      }
-
-      setDraft(asOfToDate(next))
-      onChange(next)
-    }, PLAY_INTERVAL_MS)
-
-    return () => {
-      clearInterval(interval)
-    }
-  }, [isPlaying, onChange])
-
-  function cancelDebounce() {
-    if (debounceRef.current !== null) {
-      clearTimeout(debounceRef.current)
-      debounceRef.current = null
-    }
-  }
-
   function commit(next: string, debounce: boolean) {
-    setPlaying(false)
+    pause()
+    pendingPlayRef.current = null
     setDraft(asOfToDate(next))
     cancelDebounce()
 
@@ -161,6 +172,11 @@ export function TimeTravelControl({
   }
 
   function handleDateChange(value: string) {
+    if (!value.trim()) {
+      handleLive()
+      return
+    }
+
     const next = normalizeAsOf(value)
     if (next === null) {
       return
@@ -181,13 +197,57 @@ export function TimeTravelControl({
 
   function handleLive() {
     cancelDebounce()
-    setPlaying(false)
+    pause()
+    pendingPlayRef.current = null
     setDraft(today())
     onChange(null)
   }
 
+  function handlePlayToggle() {
+    if (isPlaying) {
+      cancelDebounce()
+      pendingPlayRef.current = null
+      toggle()
+      return
+    }
+
+    if (debounceRef.current !== null) {
+      const target = draftAsOf
+      cancelDebounce()
+
+      if (target === asOf) {
+        if (target < todayAsOf) {
+          toggle()
+        }
+        return
+      }
+
+      if (target >= todayAsOf) {
+        pendingPlayRef.current = null
+        onChange(target)
+        return
+      }
+
+      pendingPlayRef.current = target
+      onChange(target)
+      return
+    }
+
+    toggle()
+  }
+
+  function handleStepChange(value: string) {
+    const next = Number(value)
+    if (next === 1 || next === 7 || next === 30) {
+      setStepDays(next)
+    }
+  }
+
   const canGoBack = offset > 0
   const canGoForward = offset < maxOffset
+  const pendingDebounce = debounceRef.current !== null
+  const canPlayNow =
+    canPlay || (pendingDebounce && draftAsOf < todayAsOf)
   const reducedMotionHintId = reducedMotion
     ? `${dateInputId}-reduced-motion`
     : undefined
@@ -198,7 +258,7 @@ export function TimeTravelControl({
       role="group"
       aria-label="Podróż w czasie"
       className={cn(
-        'pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur supports-backdrop-filter:bg-background/80 sm:flex-nowrap sm:rounded-full',
+        'pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur motion-reduce:transition-none supports-backdrop-filter:bg-background/80 motion-reduce:[&_button]:transition-none sm:flex-nowrap sm:rounded-full',
         className,
       )}
     >
@@ -225,7 +285,7 @@ export function TimeTravelControl({
           aria-label="Wybierz datę"
           value={draftAsOf}
           min={MIN_AS_OF}
-          max={dateToAsOf(today())}
+          max={todayAsOf}
           onChange={(event) => handleDateChange(event.target.value)}
           className="h-8 w-[8.5rem] max-w-[42vw] min-w-0 rounded-md border border-input bg-background px-2 text-xs tabular-nums outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
         />
@@ -244,18 +304,34 @@ export function TimeTravelControl({
         </Button>
       </div>
 
+      <label htmlFor={stepSelectId} className="sr-only">
+        Krok odtwarzania
+      </label>
+      <select
+        id={stepSelectId}
+        aria-label="Krok odtwarzania"
+        title="Krok odtwarzania"
+        value={stepDays}
+        onChange={(event) => handleStepChange(event.target.value)}
+        className="h-8 w-[4.75rem] shrink-0 rounded-md border border-input bg-background px-1.5 text-xs tabular-nums outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+      >
+        {TIME_STEPS.map((step) => (
+          <option key={step} value={step}>
+            {step === 1 ? '1 dzień' : `${step} dni`}
+          </option>
+        ))}
+      </select>
+
       <input
         type="range"
         aria-label="Data historyczna"
-        aria-valuetext={
-          live ? 'Teraz' : formatAsOfLabel(dateToAsOf(draft))
-        }
+        aria-valuetext={live ? 'Teraz' : formatAsOfLabel(draftAsOf)}
         min={0}
         max={maxOffset}
         step={1}
         value={offset}
         data-min-as-of={MIN_AS_OF}
-        data-max-as-of={dateToAsOf(today())}
+        data-max-as-of={todayAsOf}
         onChange={(event) => handleSliderChange(event.target.value)}
         className="h-9 w-24 min-w-0 cursor-pointer appearance-none rounded-full bg-muted accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:w-32 [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary pointer-coarse:[&::-moz-range-thumb]:size-11 pointer-coarse:[&::-webkit-slider-thumb]:size-11"
       />
@@ -265,7 +341,7 @@ export function TimeTravelControl({
         aria-live="polite"
         className="min-w-16 text-center font-mono text-xs tabular-nums text-muted-foreground"
       >
-        {live ? 'Teraz' : formatAsOfLabel(dateToAsOf(draft))}
+        {live ? 'Teraz' : formatAsOfLabel(draftAsOf)}
       </span>
 
       <Button
@@ -289,17 +365,14 @@ export function TimeTravelControl({
         aria-pressed={isPlaying}
         aria-describedby={reducedMotionHintId}
         title={
-          reducedMotion
-            ? 'Odtwarzanie jest wyłączone przy ograniczonym ruchu'
+          !canPlayNow
+            ? 'Wybierz datę z przeszłości, aby odtworzyć'
             : isPlaying
               ? 'Zatrzymaj'
               : 'Odtwórz'
         }
-        disabled={reducedMotion}
-        onClick={() => {
-          cancelDebounce()
-          setPlaying((current) => (reducedMotion ? false : !current))
-        }}
+        disabled={!canPlayNow}
+        onClick={handlePlayToggle}
       >
         {isPlaying ? (
           <Pause aria-hidden="true" />
@@ -310,8 +383,8 @@ export function TimeTravelControl({
 
       {reducedMotion ? (
         <span id={reducedMotionHintId} className="sr-only">
-          Odtwarzanie jest wyłączone, ponieważ systemowy tryb ograniczonego
-          ruchu jest włączony.
+          Tryb ograniczonego ruchu: odtwarzanie zmienia daty skokowo, bez
+          animacji.
         </span>
       ) : null}
     </div>

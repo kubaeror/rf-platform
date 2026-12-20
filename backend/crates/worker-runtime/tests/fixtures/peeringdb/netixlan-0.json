@@ -1,0 +1,54 @@
+{
+  "data": [
+    {
+      "net_id": 100,
+      "ix_id": 20,
+      "ixlan_id": 500,
+      "speed": 100000,
+      "operational": true,
+      "is_rs_peer": true,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "net_side_id": 111,
+      "ix_side_id": 222,
+      "bfd_support": true,
+      "notes": "private",
+      "raw": "raw-secret"
+    },
+    {
+      "net_id": 100,
+      "ix_id": 20,
+      "ixlan_id": 501,
+      "speed": 40000,
+      "operational": false,
+      "is_rs_peer": false,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10",
+      "net_side_id": 112
+    },
+    {
+      "net_id": 100,
+      "ix_id": 20,
+      "ixlan_id": 502,
+      "speed": 999999,
+      "operational": true,
+      "is_rs_peer": true,
+      "status": "pending",
+      "ipaddr4": "192.0.2.10"
+    },
+    {
+      "net_id": 101,
+      "ix_id": 21,
+      "ixlan_id": 503,
+      "speed": 10000,
+      "operational": true,
+      "is_rs_peer": false,
+      "status": "ok",
+      "ipaddr4": "192.0.2.10"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

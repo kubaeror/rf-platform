@@ -1,7 +1,21 @@
 import type { GeoPoint } from '@/types/api'
 
+import type { CoverageMetric } from './mapConfig'
+
 export type PanelTab = 'stations' | 'live' | 'scanner' | 'los'
-export type MapTool = 'none' | 'scan' | 'los'
+export type MapTool = 'none' | 'scan' | 'los' | 'measure'
+
+/** Maximum number of stations that can be compared side by side. */
+export const MAX_COMPARE_STATIONS = 3
+
+export type MeasureMode = 'distance' | 'radius'
+
+/** Ephemeral measurement overlay state while the map measure tool is active. */
+export interface MeasureState {
+  mode: MeasureMode
+  points: GeoPoint[]
+  radiusKm: number | null
+}
 
 /** The live feature shown in the detail popover and highlighted on the map. */
 export type LiveSelection =
@@ -93,8 +107,30 @@ export interface MapFilters {
   showCellSites: boolean
   /** Unified BTS layer; default off and current-state only. */
   showBtsSites: boolean
+  /** Low-zoom BTS clusters; default off, current-state only, z5–9. */
+  showBtsClusters: boolean
+  /** BTS density heatmap on the unified BTS source; default off, current only. */
+  showBtsHeatmap: boolean
+  /** Wave 6 Europe network data layers; all default off and current-only. */
+  showNetworkCities: boolean
+  showNetworkCityBoundaries: boolean
+  showNetworkFacilities: boolean
+  showNetworkIxps: boolean
+  /** Wave 7 Europe fiber routes, submarine cables and landing points; default off, current-only. */
+  showFiberRoutes: boolean
+  showSubmarineCables: boolean
+  showSubmarineLandings: boolean
+  /** Wave 7 enriched network layers; default off, current-only. */
+  showNetworkPerformance: boolean
+  showNetworkCoverage: boolean
+  showNetworkAsnPresence: boolean
+  showNetworkOutageEvents: boolean
+  /** Client-side analytical path highlight; default off, current-only. */
+  showPathHighlight: boolean
   /** CelesTrak SGP4 positions; default off, current-state only, z >= 4. */
   showSatellitePositions: boolean
+  /** Data-independent Maidenhead locator overlay; default off, allowed in as_of. */
+  showMaidenheadGrid: boolean
   showLabels: boolean
 }
 
@@ -131,6 +167,13 @@ export interface MapUiState {
   selectedBtsSiteKey: string | null
   filters: MapFilters
   mapView: MapView
+  /** URL-owned coverage metric for the network-coverage fill; null = gigabit. */
+  coverageMetric: CoverageMetric | null
+  /** URL-owned path-highlight parameters (0-based pathIndex, max hops 1–6). */
+  pathFrom: number | null
+  pathTo: number | null
+  pathMaxHops: number | null
+  pathIndex: number | null
   /** The latest imperative camera request, distinguished by `seq`. */
   mapViewRequest: MapViewRequest | null
   scanPoint: GeoPoint | null
@@ -139,11 +182,16 @@ export interface MapUiState {
   losStationId: string | null
   losChannelKey: string | null
   losLine: LosLine | null
+  measure: MeasureState | null
   mapTool: MapTool
   /** Bumped by the map search trigger so the station list can focus. */
   searchFocusNonce: number
   /** Whether the map's layer toggles are expanded. */
   layersOpen: boolean
+  /** Ephemeral station comparison selection, capped at MAX_COMPARE_STATIONS. */
+  compareStationIds: string[]
+  /** Display labels kept with the comparison selection without extra fetches. */
+  compareStationLabels: Record<string, string>
 }
 
 /**
@@ -187,7 +235,22 @@ export function createDefaultMapFilters(): MapFilters {
     showAtlasProbes: false,
     showCellSites: false,
     showBtsSites: false,
+    showBtsClusters: false,
+    showBtsHeatmap: false,
+    showNetworkCities: false,
+    showNetworkCityBoundaries: false,
+    showNetworkFacilities: false,
+    showNetworkIxps: false,
+    showFiberRoutes: false,
+    showSubmarineCables: false,
+    showSubmarineLandings: false,
+    showNetworkPerformance: false,
+    showNetworkCoverage: false,
+    showNetworkAsnPresence: false,
+    showNetworkOutageEvents: false,
+    showPathHighlight: false,
     showSatellitePositions: false,
+    showMaidenheadGrid: false,
     showLabels: true,
   }
 }
@@ -201,6 +264,11 @@ export function createDefaultMapUiState(): MapUiState {
     liveSelection: null,
     selectedBtsSiteKey: null,
     filters: createDefaultMapFilters(),
+    coverageMetric: null,
+    pathFrom: null,
+    pathTo: null,
+    pathMaxHops: null,
+    pathIndex: null,
     mapView: { ...DEFAULT_MAP_VIEW },
     mapViewRequest: null,
     scanPoint: null,
@@ -209,8 +277,11 @@ export function createDefaultMapUiState(): MapUiState {
     losStationId: null,
     losChannelKey: null,
     losLine: null,
+    measure: null,
     mapTool: 'none',
     searchFocusNonce: 0,
     layersOpen: false,
+    compareStationIds: [],
+    compareStationLabels: {},
   }
 }

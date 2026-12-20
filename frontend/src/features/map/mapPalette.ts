@@ -26,6 +26,7 @@ export interface MapPalette {
     losBlocked: string
     losTargetFill: string
     losTargetStroke: string
+    measure: string
   }
   stationStatus: {
     active: string
@@ -49,6 +50,17 @@ export interface MapPalette {
     opencellidOnly: string
     ambiguous: string
     unknown: string
+  }
+  btsClusters: {
+    fill: string
+    text: string
+  }
+  btsHeatmap: {
+    transparent: string
+    low: string
+    medium: string
+    high: string
+    max: string
   }
   lorawan: {
     online: string
@@ -109,6 +121,39 @@ export interface MapPalette {
     meshcore: string
   }
   satellite: string
+  networkCity: string
+  networkBoundary: string
+  networkFacility: string
+  networkIxp: string
+  fiberRoute: string
+  submarineCable: string
+  landingPoint: string
+  externalLanding: string
+  networkPerformanceDeclared: string
+  networkPerformanceMeasured: string
+  networkCoverage: {
+    ramp: [string, string, string]
+    missing: string
+    tech: {
+      gigabit: string
+      ftth: string
+      '5g': string
+      fwa: string
+    }
+  }
+  networkAsnPresence: string
+  networkOutage: {
+    critical: string
+    high: string
+    medium: string
+    low: string
+    unknown: string
+  }
+  pathHighlight: {
+    line: string
+    approximate: string
+    endpoint: string
+  }
   drap: {
     transparent: string
     yellow: string
@@ -165,6 +210,11 @@ export interface MapPalette {
     NR: string
     CDMA: string
     other: string
+  }
+  maidenheadGrid: {
+    line: string
+    label: string
+    halo: string
   }
   maritime: {
     zones: {
@@ -412,6 +462,7 @@ function lightPalette(): MapPalette {
       losBlocked: '#ef4444',
       losTargetFill: '#0f172a',
       losTargetStroke: '#ffffff',
+      measure: '#7c3aed',
     },
     stationStatus: {
       active: '#22c55e',
@@ -436,6 +487,17 @@ function lightPalette(): MapPalette {
       ambiguous: '#f59e0b',
       unknown: '#94a3b8',
     },
+    btsClusters: {
+      fill: '#1d4ed8',
+      text: '#ffffff',
+    },
+    btsHeatmap: {
+      transparent: 'rgba(0,0,0,0)',
+      low: '#f59e0b',
+      medium: '#f97316',
+      high: '#dc2626',
+      max: '#7f1d1d',
+    },
     lorawan: {
       online: '#22c55e',
       offline: '#94a3b8',
@@ -453,6 +515,39 @@ function lightPalette(): MapPalette {
     liveSonde: '#fbbf24',
     webSdr: '#34d399',
     satellite: '#f59e0b',
+    networkCity: '#0f766e',
+    networkBoundary: '#6d28d9',
+    networkFacility: '#b45309',
+    networkIxp: '#be123c',
+    fiberRoute: '#047857',
+    submarineCable: '#4338ca',
+    landingPoint: '#9f1239',
+    externalLanding: '#c2410c',
+    networkPerformanceDeclared: '#6d28d9',
+    networkPerformanceMeasured: '#0369a1',
+    networkCoverage: {
+      ramp: ['#16a34a', '#15803d', '#166534'],
+      missing: '#64748b',
+      tech: {
+        gigabit: '#15803d',
+        ftth: '#0369a1',
+        '5g': '#7e22ce',
+        fwa: '#b45309',
+      },
+    },
+    networkAsnPresence: '#0f766e',
+    networkOutage: {
+      critical: '#b91c1c',
+      high: '#c2410c',
+      medium: '#a16207',
+      low: '#475569',
+      unknown: '#64748b',
+    },
+    pathHighlight: {
+      line: '#0e7490',
+      approximate: '#be185d',
+      endpoint: '#0f172a',
+    },
     airport: categorical.airport,
     airportTypes: categorical.airportTypes,
     navaid: categorical.navaid,
@@ -469,6 +564,11 @@ function lightPalette(): MapPalette {
     amateurStatus: categorical.amateurStatus,
     atlasStatus: categorical.atlasStatus,
     cellRadio: categorical.cellRadio,
+    maidenheadGrid: {
+      line: '#0f172a',
+      label: '#0f172a',
+      halo: '#ffffff',
+    },
     maritime: categorical.maritime,
   }
 }
@@ -491,6 +591,7 @@ function darkPalette(): MapPalette {
       losBlocked: '#f87171',
       losTargetFill: '#f8fafc',
       losTargetStroke: '#0f172a',
+      measure: '#c4b5fd',
     },
     stationStatus: {
       active: '#4ade80',
@@ -515,6 +616,17 @@ function darkPalette(): MapPalette {
       ambiguous: '#fcd34d',
       unknown: '#cbd5e1',
     },
+    btsClusters: {
+      fill: '#60a5fa',
+      text: '#0f172a',
+    },
+    btsHeatmap: {
+      transparent: 'rgba(0,0,0,0)',
+      low: '#fde047',
+      medium: '#fb923c',
+      high: '#ef4444',
+      max: '#f472b6',
+    },
     lorawan: {
       online: '#4ade80',
       offline: '#94a3b8',
@@ -532,6 +644,39 @@ function darkPalette(): MapPalette {
     liveSonde: '#fcd34d',
     webSdr: '#6ee7b7',
     satellite: '#fbbf24',
+    networkCity: '#2dd4bf',
+    networkBoundary: '#c4b5fd',
+    networkFacility: '#fbbf24',
+    networkIxp: '#fb7185',
+    fiberRoute: '#34d399',
+    submarineCable: '#a5b4fc',
+    landingPoint: '#fda4af',
+    externalLanding: '#fdba74',
+    networkPerformanceDeclared: '#c4b5fd',
+    networkPerformanceMeasured: '#7dd3fc',
+    networkCoverage: {
+      ramp: ['#4ade80', '#22c55e', '#16a34a'],
+      missing: '#94a3b8',
+      tech: {
+        gigabit: '#4ade80',
+        ftth: '#7dd3fc',
+        '5g': '#c084fc',
+        fwa: '#fbbf24',
+      },
+    },
+    networkAsnPresence: '#5eead4',
+    networkOutage: {
+      critical: '#f87171',
+      high: '#fb923c',
+      medium: '#fbbf24',
+      low: '#94a3b8',
+      unknown: '#cbd5e1',
+    },
+    pathHighlight: {
+      line: '#22d3ee',
+      approximate: '#f472b6',
+      endpoint: '#f8fafc',
+    },
     airport: categorical.airport,
     airportTypes: categorical.airportTypes,
     navaid: categorical.navaid,
@@ -548,6 +693,11 @@ function darkPalette(): MapPalette {
     amateurStatus: categorical.amateurStatus,
     atlasStatus: categorical.atlasStatus,
     cellRadio: categorical.cellRadio,
+    maidenheadGrid: {
+      line: '#f8fafc',
+      label: '#f8fafc',
+      halo: '#020617',
+    },
     maritime: categorical.maritime,
   }
 }

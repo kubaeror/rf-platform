@@ -4,12 +4,23 @@ import { http, HttpResponse } from 'msw'
 import type { ForwardedRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { formatAsOfLabel } from '@/features/time/date'
 import { server } from '@/test/msw'
 import { renderApp } from '@/test/render'
 
 interface MockMapProps {
   asOf?: string | null
   filters?: Record<string, boolean | string[]>
+  coverageMetric?: string
+  pathHighlight?: {
+    status?: string
+    selectedPath?: unknown
+    pathIndex?: number
+    pathsCount?: number
+    maxHops?: number
+    fromCityId?: number | null
+    toCityId?: number | null
+  } | null
   initialView?: { lat: number; lon: number; zoom: number }
   viewRequest?: { lat: number; lon: number; zoom: number; seq: number } | null
   tool?: string
@@ -516,6 +527,87 @@ describe('MapPage URL as source of truth', () => {
     })
   })
 
+  it('plays as_of with replace, preserves other params and pauses on external navigation', async () => {
+    const start = '2026-01-01'
+    const next = '2026-01-08'
+    const external = '2026-02-01'
+    const { router } = renderApp({
+      route: `/map?as_of=${start}&layers=stations,aprs`,
+    })
+
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapProps.current?.asOf).toBe(start)
+    })
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Odtwórz' }))
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(799)
+      })
+      expect(mapProps.current?.asOf).toBe(start)
+      expect(mapParams(router).get('as_of')).toBe(start)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(mapProps.current?.asOf).toBe(next)
+      expect(mapParams(router).get('as_of')).toBe(next)
+      expect(router.state.historyAction).toBe('REPLACE')
+      expect(Array.from(mapParams(router).keys()).sort()).toEqual([
+        'as_of',
+        'layers',
+      ])
+      expect(mapParams(router).get('layers')).toBe('stations,aprs')
+      expect(screen.getByTestId('map-date-chip')).toHaveTextContent(
+        formatAsOfLabel(next),
+      )
+
+      // A deep link (push) or back/forward entry changes as_of externally:
+      // playback must pause instead of overwriting the navigation.
+      await act(async () => {
+        await router.navigate(`/map?as_of=${external}&layers=stations,aprs`)
+      })
+      expect(mapProps.current?.asOf).toBe(external)
+      expect(mapParams(router).get('as_of')).toBe(external)
+      expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      )
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600)
+      })
+      expect(mapParams(router).get('as_of')).toBe(external)
+      expect(mapProps.current?.asOf).toBe(external)
+
+      await act(async () => {
+        await router.navigate(-1)
+      })
+      expect(mapProps.current?.asOf).toBe(next)
+      expect(mapParams(router).get('as_of')).toBe(next)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600)
+      })
+      expect(mapParams(router).get('as_of')).toBe(next)
+      expect(mapProps.current?.asOf).toBe(next)
+
+      await act(async () => {
+        await router.navigate(1)
+      })
+      expect(mapProps.current?.asOf).toBe(external)
+      expect(mapParams(router).get('as_of')).toBe(external)
+      expect(screen.getByRole('button', { name: 'Odtwórz' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('renders full-area map with floating controls and no persistent side panel', async () => {
     const { router } = renderApp({ route: '/map' })
     const user = userEvent.setup()
@@ -789,5 +881,205 @@ describe('MapPage URL as source of truth', () => {
         'true',
       )
     })
+  })
+})
+
+
+describe('MapPage Wave 7 network URL params', () => {
+  function graphResponse() {
+    return {
+      generated_at: '2026-12-14T12:00:00Z',
+      gated: false,
+      from_city_id: 1,
+      to_city_id: 2,
+      max_hops: 4,
+      logical_notice:
+        'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+      paths: [
+        {
+          hops: 1,
+          total_length_km: 123.4,
+          bottleneck_capacity_gbps: 1.2,
+          has_approximate_segment: false,
+          complete_capacity: true,
+          source_keys: ['GEONAMES', 'OSM'],
+          segments: [
+            {
+              segment_id: 501,
+              route_id: 31,
+              route_name: 'TEST-CABLE-1',
+              route_type: 'SUBMARINE_CABLE',
+              from_city_id: 1,
+              from_landing_id: null,
+              from_name: 'Testowo',
+              to_city_id: 2,
+              to_landing_id: null,
+              to_name: 'Testburg',
+              from_country_code: 'PL',
+              to_country_code: 'DE',
+              length_km: 123.4,
+              capacity_gbps: 1.2,
+              fiber_pairs: 48,
+              is_approximate: false,
+              geometry_kind: 'SOURCE_GEOMETRY',
+              geometry: {
+                type: 'LineString',
+                coordinates: [
+                  [21.0122, 52.2297],
+                  [13.405, 52.52],
+                ],
+              },
+            },
+          ],
+        },
+        {
+          hops: 2,
+          total_length_km: null,
+          bottleneck_capacity_gbps: null,
+          has_approximate_segment: true,
+          complete_capacity: false,
+          source_keys: ['EMODNET_HA', 'OSM'],
+          segments: [
+            {
+              segment_id: 503,
+              route_id: 32,
+              route_name: 'TEST-EMODNET-1',
+              route_type: 'SUBMARINE_CABLE',
+              from_city_id: 1,
+              from_landing_id: null,
+              from_name: 'Testowo',
+              to_city_id: 2,
+              to_landing_id: null,
+              to_name: 'Testburg',
+              from_country_code: 'PL',
+              to_country_code: 'DE',
+              length_km: null,
+              capacity_gbps: null,
+              fiber_pairs: null,
+              is_approximate: true,
+              geometry_kind: 'STRAIGHT_APPROX',
+              geometry: {
+                type: 'LineString',
+                coordinates: [
+                  [21.0122, 52.2297],
+                  [13.405, 52.52],
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }
+  }
+
+  it('consumes the Task 21 pathMinHops link, canonicalizes to pathMaxHops and fetches paths with max_hops', async () => {
+    const requests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/graph/paths', ({ request }) => {
+        requests.push(new URL(request.url))
+        return HttpResponse.json(graphResponse())
+      }),
+    )
+    const { router } = renderApp({
+      route:
+        '/map?layers=path-highlight&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=1',
+    })
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(mapProps.current?.filters).toMatchObject({
+        showPathHighlight: true,
+      })
+    })
+    await waitForSearch(
+      router,
+      '?layers=path-highlight&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=1',
+    )
+    await waitFor(() => {
+      expect(requests.length).toBeGreaterThan(0)
+    })
+    const request = requests[0]!
+    expect(request.searchParams.get('from_city_id')).toBe('1')
+    expect(request.searchParams.get('to_city_id')).toBe('2')
+    expect(request.searchParams.get('max_hops')).toBe('4')
+    expect(request.searchParams.get('limit')).toBe('10')
+    expect(request.searchParams.get('offset')).toBe('0')
+
+    await waitFor(() => {
+      expect(mapProps.current?.pathHighlight).toMatchObject({
+        status: 'ready',
+        pathIndex: 1,
+        pathsCount: 2,
+        maxHops: 4,
+        fromCityId: 1,
+        toCityId: 2,
+        selectedPath: { hops: 2, complete_capacity: false },
+      })
+    })
+  })
+
+  it('passes coverageMetric to MapView and validates/drops invalid values canonically', async () => {
+    const { router } = renderApp({
+      route: '/map?layers=network-coverage&coverageMetric=ftth',
+    })
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapProps.current?.coverageMetric).toBe('ftth')
+    })
+    expect(router.state.location.search).toBe(
+      '?layers=network-coverage&coverageMetric=ftth',
+    )
+
+    const invalid = renderApp({
+      route: '/map?layers=network-coverage&coverageMetric=GIGABIT',
+    })
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitForSearch(invalid.router, '?layers=network-coverage')
+    expect(mapProps.current?.coverageMetric).toBe('gigabit')
+  })
+
+  it('renders an error path-highlight state and toast without blocking the map', async () => {
+    server.use(
+      http.get('/api/infra/v1/network/graph/paths', () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+    renderApp({
+      route:
+        '/map?layers=path-highlight&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0',
+    })
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapProps.current?.pathHighlight).toMatchObject({
+        status: 'error',
+        selectedPath: null,
+      })
+    })
+    expect(screen.getByTestId('map-view')).toBeInTheDocument()
+  })
+
+  it('marks invalid path params as invalid and does not request paths', async () => {
+    const requests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/graph/paths', ({ request }) => {
+        requests.push(new URL(request.url))
+        return HttpResponse.json(graphResponse())
+      }),
+    )
+    renderApp({
+      route:
+        '/map?layers=path-highlight&pathFrom=1&pathTo=1&pathMaxHops=4&pathIndex=0',
+    })
+    expect(await screen.findByTestId('map-page')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(mapProps.current?.pathHighlight).toMatchObject({
+        status: 'invalid',
+        selectedPath: null,
+      })
+    })
+    expect(requests).toHaveLength(0)
   })
 })

@@ -10,9 +10,14 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { RouteErrorPage } from '@/app/RouteErrorPage'
 import { AuthProvider } from '@/features/auth/AuthProvider'
+import { AlertStreamBridge } from '@/features/events/AlertStreamBridge'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { RequireAdmin } from '@/features/auth/RequireAdmin'
 import { RequireAuth } from '@/features/auth/RequireAuth'
+import { ConfigProvider } from '@/features/config/ConfigProvider'
+import { useAppConfig } from '@/features/config/useAppConfig'
+import { useAuth } from '@/features/auth/useAuth'
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import {
   OPEN_DATA_DEFAULT_SECTION_ID,
   OPEN_DATA_SECTIONS,
@@ -41,14 +46,69 @@ const MapShell = lazy(() =>
 const MapPage = lazy(() =>
   import('@/routes/MapPage').then((module) => ({ default: module.MapPage })),
 )
+const DashboardPage = lazy(() =>
+  import('@/features/dashboard/DashboardPage').then((module) => ({
+    default: module.DashboardPage,
+  })),
+)
 const WatchdogsPage = lazy(() =>
   import('@/features/watchdogs/WatchdogsPage').then((module) => ({
     default: module.WatchdogsPage,
   })),
 )
+const ToolsPage = lazy(() =>
+  import('@/features/tools/ToolsPage').then((module) => ({
+    default: module.ToolsPage,
+  })),
+)
+const AboutPage = lazy(() =>
+  import('@/features/about/AboutPage').then((module) => ({
+    default: module.AboutPage,
+  })),
+)
+const SettingsPage = lazy(() =>
+  import('@/features/settings/SettingsPage').then((module) => ({
+    default: module.SettingsPage,
+  })),
+)
+const ChangelogPage = lazy(() =>
+  import('@/features/changelog/ChangelogPage').then((module) => ({
+    default: module.ChangelogPage,
+  })),
+)
 const AnalyticsPage = lazy(() =>
   import('@/features/analytics/AnalyticsPage').then((module) => ({
     default: module.AnalyticsPage,
+  })),
+)
+const ChangesPage = lazy(() =>
+  import('@/features/changes/ChangesPage').then((module) => ({
+    default: module.ChangesPage,
+  })),
+)
+const FavoritesPage = lazy(() =>
+  import('@/features/favorites/FavoritesPage').then((module) => ({
+    default: module.FavoritesPage,
+  })),
+)
+const NotificationsPage = lazy(() =>
+  import('@/features/notifications/NotificationsPage').then((module) => ({
+    default: module.NotificationsPage,
+  })),
+)
+const DataDumpPage = lazy(() =>
+  import('@/features/export/DataDumpPage').then((module) => ({
+    default: module.DataDumpPage,
+  })),
+)
+const ExportPolicyPage = lazy(() =>
+  import('@/features/export/ExportPolicyPage').then((module) => ({
+    default: module.ExportPolicyPage,
+  })),
+)
+const NetworkPage = lazy(() =>
+  import('@/features/network/NetworkPage').then((module) => ({
+    default: module.NetworkPage,
   })),
 )
 const OpenDataLayout = lazy(() =>
@@ -59,6 +119,16 @@ const OpenDataLayout = lazy(() =>
 const BtsPage = lazy(() =>
   import('@/features/bts/BtsPage').then((module) => ({
     default: module.BtsPage,
+  })),
+)
+const StationReportPage = lazy(() =>
+  import('@/features/reports/StationReportPage').then((module) => ({
+    default: module.StationReportPage,
+  })),
+)
+const BtsReportPage = lazy(() =>
+  import('@/features/reports/BtsReportPage').then((module) => ({
+    default: module.BtsReportPage,
   })),
 )
 const PropagationPage = lazy(() =>
@@ -104,6 +174,36 @@ const AdminWebSdrsPage = lazy(() =>
 const AdminAlertEventsPage = lazy(() =>
   import('@/features/admin/alerts/AlertEventsPage').then((module) => ({
     default: module.AlertEventsPage,
+  })),
+)
+const AdminAuditLogPage = lazy(() =>
+  import('@/features/admin/audit/AuditLogPage').then((module) => ({
+    default: module.AuditLogPage,
+  })),
+)
+const AdminRequestLogPage = lazy(() =>
+  import('@/features/admin/requests/RequestLogPage').then((module) => ({
+    default: module.RequestLogPage,
+  })),
+)
+const AdminSloPage = lazy(() =>
+  import('@/features/admin/slo/SloPage').then((module) => ({
+    default: module.SloPage,
+  })),
+)
+const AdminFlagsPage = lazy(() =>
+  import('@/features/admin/flags/FlagsPage').then((module) => ({
+    default: module.FlagsPage,
+  })),
+)
+const AdminNetworkPage = lazy(() =>
+  import('@/features/admin/network/NetworkAdminPage').then((module) => ({
+    default: module.NetworkAdminPage,
+  })),
+)
+const MaintenanceScreen = lazy(() =>
+  import('@/features/config/MaintenanceScreen').then((module) => ({
+    default: module.MaintenanceScreen,
   })),
 )
 const AdminBtsPage = lazy(() =>
@@ -183,12 +283,46 @@ function DocumentTitle() {
   return null
 }
 
+function AppModeGate() {
+  const { config } = useAppConfig()
+  const { user } = useAuth()
+
+  if (config.maintenance_mode && user?.role !== 'admin') {
+    return (
+      <Suspense
+        fallback={
+          <main
+            role="status"
+            aria-label="Ładowanie widoku"
+            className="flex min-h-dvh items-center justify-center bg-background p-6 text-sm text-muted-foreground"
+          >
+            Ładowanie…
+          </main>
+        }
+      >
+        <MaintenanceScreen />
+      </Suspense>
+    )
+  }
+
+  return (
+    <>
+      <AlertStreamBridge />
+      <Outlet />
+    </>
+  )
+}
+
 function RootLayout() {
   return (
-    <AuthProvider>
-      <DocumentTitle />
-      <Outlet />
-    </AuthProvider>
+    <ConfigProvider>
+      <AuthProvider>
+        <PreferencesProvider>
+          <DocumentTitle />
+          <AppModeGate />
+        </PreferencesProvider>
+      </AuthProvider>
+    </ConfigProvider>
   )
 }
 
@@ -224,6 +358,26 @@ const adminRoutes: RouteObject[] = [
   pageRoute('/admin/alerts', <AdminAlertEventsPage />, {
     title: 'Alerty',
     breadcrumb: 'Alerty',
+  }),
+  pageRoute('/admin/audit', <AdminAuditLogPage />, {
+    title: 'Dziennik audytu',
+    breadcrumb: 'Dziennik audytu',
+  }),
+  pageRoute('/admin/request-log', <AdminRequestLogPage />, {
+    title: 'Log zapytań',
+    breadcrumb: 'Log zapytań',
+  }),
+  pageRoute('/admin/slo', <AdminSloPage />, {
+    title: 'SLO i zdrowie',
+    breadcrumb: 'SLO i zdrowie',
+  }),
+  pageRoute('/admin/flags', <AdminFlagsPage />, {
+    title: 'Flagi systemu',
+    breadcrumb: 'Flagi systemu',
+  }),
+  pageRoute('/admin/network', <AdminNetworkPage />, {
+    title: 'Dane sieci',
+    breadcrumb: 'Dane sieci',
   }),
   pageRoute('/admin/bts', <AdminBtsPage />, {
     title: 'Przegląd BTS',
@@ -263,10 +417,12 @@ export const appRoutes: RouteObject[] = [
         element: <RequireAuth />,
         errorElement: <RouteErrorPage />,
         children: [
-          {
-            index: true,
-            element: <Navigate to="/map" replace />,
-          },
+          pageRoute('/stations/:id/print', <StationReportPage />, {
+            title: 'Raport stacji',
+          }),
+          pageRoute('/bts/:siteKey/print', <BtsReportPage />, {
+            title: 'Raport BTS',
+          }),
           {
             element: lazyRoute(<MapShell />),
             errorElement: <RouteErrorPage />,
@@ -281,13 +437,53 @@ export const appRoutes: RouteObject[] = [
             element: lazyRoute(<AppShell />),
             errorElement: <RouteErrorPage />,
             children: [
+              pageRoute('', <DashboardPage />, {
+                title: 'Pulpit',
+                breadcrumb: 'Pulpit',
+              }),
               pageRoute('/analytics', <AnalyticsPage />, {
                 title: 'Pokrycie',
                 breadcrumb: 'Pokrycie',
               }),
+              pageRoute('/changes', <ChangesPage />, {
+                title: 'Zmiany',
+                breadcrumb: 'Zmiany',
+              }),
+              pageRoute('/favorites', <FavoritesPage />, {
+                title: 'Ulubione',
+                breadcrumb: 'Ulubione',
+              }),
+              pageRoute('/notifications', <NotificationsPage />, {
+                title: 'Powiadomienia',
+                breadcrumb: 'Powiadomienia',
+              }),
+              pageRoute('/export', <DataDumpPage />, {
+                title: 'Zrzut danych',
+                breadcrumb: 'Zrzut danych',
+              }),
+              pageRoute('/export/policy', <ExportPolicyPage />, {
+                title: 'Polityka eksportu danych',
+                breadcrumb: 'Polityka eksportu',
+              }),
               pageRoute('/watchdogs', <WatchdogsPage />, {
                 title: 'Watchdogi',
                 breadcrumb: 'Watchdogi',
+              }),
+              pageRoute('/tools', <ToolsPage />, {
+                title: 'Narzędzia',
+                breadcrumb: 'Narzędzia',
+              }),
+              pageRoute('/about', <AboutPage />, {
+                title: 'O platformie',
+                breadcrumb: 'O platformie',
+              }),
+              pageRoute('/changelog', <ChangelogPage />, {
+                title: 'Co nowego',
+                breadcrumb: 'Co nowego',
+              }),
+              pageRoute('/settings', <SettingsPage />, {
+                title: 'Ustawienia',
+                breadcrumb: 'Ustawienia',
               }),
               {
                 path: '/open-data',
@@ -327,6 +523,10 @@ export const appRoutes: RouteObject[] = [
                   },
                 ],
               },
+              pageRoute('/network', <NetworkPage />, {
+                title: 'Sieć i miasta',
+                breadcrumb: 'Sieć i miasta',
+              }),
               pageRoute('/bts', <BtsPage />, {
                 title: 'BTS — stacje bazowe',
                 breadcrumb: 'BTS',

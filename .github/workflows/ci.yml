@@ -42,6 +42,21 @@ jobs:
       - name: Test Coolify worker fleet script
         run: ./scripts/tests/test-coolify-worker-fleet.sh
 
+      - name: Shellcheck docs and infrastructure scripts
+        run: |
+          shellcheck \
+            scripts/check-source-catalog.sh \
+            scripts/tests/test-source-catalog.sh \
+            scripts/tests/test-source-catalog-gate.sh \
+            scripts/tests/check-worker-cache-policy.sh \
+            scripts/bench-search.sh \
+            scripts/bootstrap-db-roles.sh \
+            scripts/check-db-roles.sh \
+            scripts/check-docs.sh \
+            scripts/role-behavior-smoke.sh \
+            scripts/role-smoke.sh \
+            deploy/backup/lib-status.sh
+
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -66,6 +81,11 @@ jobs:
       - name: Run tests
         run: (cd backend && cargo test --workspace)
 
+      - name: Check worker cache policy
+        run: |
+          ./scripts/tests/check-worker-cache-policy.sh --self-test
+          ./scripts/tests/check-worker-cache-policy.sh
+
       - name: Build workspace
         run: (cd backend && cargo build --workspace)
 
@@ -82,7 +102,11 @@ jobs:
     name: frontend
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The deterministic fixture Playwright suite runs sequentially (shared
+    # fixture state) and has grown past 600 tests with the Wave 7 network
+    # surfaces; leave headroom over the ~33 minute local runtime without
+    # dropping tests or relaxing budgets/assertions.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: frontend
@@ -114,6 +138,9 @@ jobs:
 
       - name: Check bundle budgets
         run: npm run size
+
+      - name: Test bundle budget checker
+        run: npm run test:size-budget
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
@@ -169,7 +196,7 @@ jobs:
     name: migrations
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
@@ -257,6 +284,21 @@ jobs:
 
       - name: Check database role privileges
         run: ./scripts/check-db-roles.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Check source catalog gates
+        run: ./scripts/check-source-catalog.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Test source catalog gate regression rules
+        run: ./scripts/tests/test-source-catalog.sh
+        env:
+          OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
+
+      - name: Test source catalog gate end to end
+        run: ./scripts/tests/test-source-catalog-gate.sh
         env:
           OWNER_DATABASE_URL: postgres://rf:rf_dev_password@localhost:5432/rf_platform
 
@@ -387,6 +429,7 @@ jobs:
           bash -n deploy/backup/backup-postgis.sh
           bash -n deploy/backup/restore-postgis.sh
           bash -n deploy/backup/backup-seaweedfs.sh
+          bash -n deploy/backup/lib-status.sh
           bash -n scripts/backup-restore-smoke.sh
           bash -n scripts/backup-seaweedfs-smoke.sh
           bash -n scripts/backup-s3-verify-smoke.sh
@@ -400,6 +443,7 @@ jobs:
               deploy/backup/backup-postgis.sh \
               deploy/backup/restore-postgis.sh \
               deploy/backup/backup-seaweedfs.sh \
+              deploy/backup/lib-status.sh \
               scripts/backup-restore-smoke.sh \
               scripts/backup-seaweedfs-smoke.sh \
               scripts/backup-s3-verify-smoke.sh \

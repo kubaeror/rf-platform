@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { Link } from 'react-router-dom'
 
 import {
   DataTable,
@@ -50,7 +51,7 @@ import {
   ATLAS_APPROXIMATE_NOTE,
   ATLAS_ATTRIBUTION,
   ATLAS_NON_COMMERCIAL_NOTE,
-  ATLAS_PEERINGDB_PENDING,
+  ATLAS_PEERINGDB_SECTION_NOTE,
   ATLAS_TERMS_URL,
   atlasStatusLabel,
   atlasStatusTone,
@@ -236,7 +237,15 @@ function AtlasSourceSummary() {
       ) : null}
 
       <OpenDataNote testId="atlas-pending-sources">
-        {ATLAS_PEERINGDB_PENDING}
+        <p>{ATLAS_PEERINGDB_SECTION_NOTE}</p>
+        <p>
+          <Link
+            to="/network"
+            className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            Sieć i miasta
+          </Link>
+        </p>
       </OpenDataNote>
     </div>
   )
@@ -245,8 +254,8 @@ function AtlasSourceSummary() {
 /**
  * Phase C13a “Infrastruktura sieci” tab. RIPE Atlas probes are current-only,
  * read-only and Poland-scoped; a probe without geometry stays in the list but
- * is never given a fabricated location. PeeringDB is a pending notice only:
- * there is no table, worker data, or map layer behind it.
+ * is never given a fabricated location. PeeringDB data lives in the dedicated
+ * Sieć i miasta section under its AUP terms.
  */
 export function AtlasPage() {
   const { value, writeSearch } = useSectionSearch({

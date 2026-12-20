@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from './api'
 import {
   DEFAULT_API_ERROR_MESSAGE,
+  SATELLITE_NO_TLE_MESSAGE,
   apiErrorMessage,
 } from './apiErrors'
 
@@ -70,7 +71,38 @@ describe('apiErrorMessage', () => {
       new ApiError(429, 'rate_limited', 'too many login attempts'),
       'Zbyt wiele żądań. Spróbuj ponownie za chwilę.',
     ],
+    [new ApiError(503, 'maintenance_mode', 'service is under maintenance'), 'Trwają prace konserwacyjne. Spróbuj ponownie za chwilę.'],
+    [new ApiError(503, 'read_only_mode', 'service is in read-only mode'), 'Tryb tylko do odczytu — zmiany są chwilowo wyłączone.'],
+    [new ApiError(404, 'feature_flag_not_found', 'unknown feature flag'), 'Nie znaleziono wybranej flagi systemu.'],
     [new ApiError(400, 'bad_request', 'invalid APRS callsign'), 'Nieprawidłowe dane żądania.'],
+    [
+      new ApiError(400, 'station_not_found', 'station_id does not exist'),
+      'Nie znaleziono wybranej stacji.',
+    ],
+    [
+      new ApiError(400, 'bts_site_not_found', 'bts_site_key does not exist'),
+      'Nie znaleziono wybranej stacji bazowej BTS.',
+    ],
+    [
+      new ApiError(422, 'invalid_bts_site_key', 'invalid site key'),
+      'Nieprawidłowy identyfikator stacji bazowej BTS.',
+    ],
+    [
+      new ApiError(400, 'satellite_not_found', 'satellite does not exist'),
+      'Nie znaleziono wybranej satelity.',
+    ],
+    [
+      new ApiError(
+        422,
+        'satellite_target_conflict',
+        'satellite target cannot be combined',
+      ),
+      'Cel satelity nie może być łączony z innymi celami watchdoga.',
+    ],
+    [
+      new ApiError(422, 'satellite_has_no_tle', 'satellite has no active TLE'),
+      SATELLITE_NO_TLE_MESSAGE,
+    ],
   ])('maps known API codes to Polish before status', (error, expected) => {
     const message = apiErrorMessage(error, 'Fallback PL')
 

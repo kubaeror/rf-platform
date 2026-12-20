@@ -1,8 +1,10 @@
 import type { GeoPoint } from '@/types/api'
 
 import type { MapFeatureSummary } from './mapFeatureDetails'
+import type { MapSnapshotOptions } from './mapSnapshot'
 
 export type { MapFeatureSummary } from './mapFeatureDetails'
+export type { MapSnapshotOptions } from './mapSnapshot'
 
 /**
  * Imperative map surface shared by the routed map page and the floating
@@ -17,6 +19,7 @@ export interface MapHandle {
   resetNorth(): void
   queryVisibleFeatures(): MapFeatureSummary[]
   subscribeViewport(listener: () => void): () => void
+  captureSnapshot(options: MapSnapshotOptions): Promise<Blob>
 }
 
 let activeHandle: Partial<MapHandle> | null = null
@@ -80,6 +83,16 @@ export function resetNorth(): void {
 
 export function queryVisibleFeatures(): MapFeatureSummary[] {
   return activeHandle?.queryVisibleFeatures?.() ?? []
+}
+
+export function captureSnapshot(
+  options: MapSnapshotOptions,
+): Promise<Blob> {
+  if (!activeHandle?.captureSnapshot) {
+    return Promise.reject(new Error('Mapa nie jest gotowa do zapisu.'))
+  }
+
+  return activeHandle.captureSnapshot(options)
 }
 
 /** Notify the listener when the viewport or rendered sources settle. */

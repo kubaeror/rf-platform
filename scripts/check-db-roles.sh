@@ -55,6 +55,7 @@ DECLARE
     sequence_names text[];
     role_name text;
     relation_name text;
+    column_name text;
     privilege_name text;
     function_name text;
     expected text[];
@@ -97,15 +98,33 @@ DECLARE
         'external_seabed_habitats',
         'infra_atlas_probe',
         'cell_sites',
-        'bts_sites', 'bts_site_members', 'bts_site_aliases'
+        'bts_sites', 'bts_site_members', 'bts_site_aliases',
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries',
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs',
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points',
+        'network_watchlist', 'network_curation_rules'
     ];
     watchdog_dml_tables text[] := ARRAY[
         'watchdogs', 'alert_events', 'alert_scan_state'
     ];
+    -- 0050 WebPush subscriptions: the watchdog reads and updates delivery
+    -- stats or deletes stale rows, but never inserts registrations.
+    watchdog_update_delete_tables text[] := ARRAY['push_subscriptions'];
     watchdog_read_tables text[] := ARRAY[
         'worker_heartbeats', 'station_history', 'station_channel_state_history',
         'live_repeater_history', 'live_repeaters', 'ingest_runs', 'stations',
-        'bts_site_events'
+        'bts_site_events', 'satellites'
     ];
     maint_dml_tables text[] := ARRAY[
         'station_history', 'station_state_history',
@@ -137,8 +156,28 @@ DECLARE
     -- Append-only history: INSERT and DELETE (retention) but never UPDATE.
     bts_matcher_append_tables text[] := ARRAY['bts_site_events'];
     api_read_only_tables text[] := ARRAY[
-        'bts_site_aliases', 'bts_site_events'
+        'bts_site_aliases', 'bts_site_events', 'backup_runs',
+        'geo_countries', 'network_cities', 'network_city_external_refs',
+        'network_city_boundaries',
+        'network_operators', 'network_facilities', 'network_ixps',
+        'network_facility_operators', 'network_ixp_members',
+        'network_ixp_facilities', 'network_import_runs',
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points'
     ];
+    -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
+    -- UPDATE/DELETE/TRUNCATE.
+    api_append_only_tables text[] := ARRAY['admin_audit_log'];
+    -- 0053 request log: rf_api SELECT/INSERT/DELETE (retention pruning), never
+    -- UPDATE/TRUNCATE.
+    api_request_log_tables text[] := ARRAY['api_request_log'];
     -- Reference data the ingestor may read; `spatial_ref_sys` is the PostGIS
     -- SRID catalog behind the permit-coordinate transform in RADIOLINK.
     ingestor_read_tables text[] := ARRAY[
@@ -264,24 +303,47 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- The history triggers must stay SECURITY INVOKER exactly as the migrations
-    -- define them, and PUBLIC must not be able to call them from a temporary
-    -- table trigger.
+    -- Trigger functions and the search wrapper must stay SECURITY INVOKER.
+    -- The only permitted SECURITY DEFINER function is the narrow 0059
+    -- watchdog test-alert queue helper, which pins its search_path and is
+    -- asserted by check-schema.sql; PUBLIC must not execute trigger functions
+    -- from a temporary-table trigger.
     IF EXISTS (
         SELECT 1
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'public'
           AND p.prosecdef
+          AND p.oid <> COALESCE(
+              to_regprocedure(
+                  'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+              ),
+              0::oid
+          )
     ) THEN
-        failures := failures || 'public functions must not be SECURITY DEFINER'::text;
+        failures := failures || 'only queue_watchdog_test_alert(...) may be SECURITY DEFINER'::text;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE p.oid = to_regprocedure(
+                  'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+              )
+          AND n.nspname = 'public'
+          AND p.prosecdef
+    ) THEN
+        failures := failures
+            || 'missing SECURITY DEFINER function public.queue_watchdog_test_alert(...)'::text;
     END IF;
 
     FOREACH function_name IN ARRAY ARRAY[
         'record_station_state',
         'record_station_channel_state',
         'record_network_site_state',
-        'record_station_source_state'
+        'record_station_source_state',
+        'notify_alert_event'
     ] LOOP
         IF NOT EXISTS (
             SELECT 1
@@ -312,14 +374,96 @@ BEGIN
         END IF;
     END LOOP;
 
+    -- 0051 alert notify trigger: only the trusted alert writers (API and
+    -- watchdog) may execute it; every other service role stays denied.
+    FOREACH role_name IN ARRAY ARRAY['rf_api', 'rf_watchdog'] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF NOT has_function_privilege(
+            role_name, 'public.notify_alert_event()', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must have EXECUTE on notify_alert_event()', role_name
+            );
+        END IF;
+    END LOOP;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_backup', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name, 'public.notify_alert_event()', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on notify_alert_event()', role_name
+            );
+        END IF;
+    END LOOP;
+
+    -- 0059 watchdog test-alert queue helper: SECURITY DEFINER and PUBLIC
+    -- revoked; only rf_api may execute it, while rf_watchdog keeps its table
+    -- DML and every other service role plus PUBLIC stay denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_function_privilege(
+            'rf_api',
+            'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)',
+            'EXECUTE'
+        ) THEN
+            failures := failures
+                || 'rf_api must have EXECUTE on queue_watchdog_test_alert(...)'::text;
+        END IF;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint',
+        'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name,
+            'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)',
+            'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on queue_watchdog_test_alert(...)',
+                role_name
+            );
+        END IF;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE p.oid = to_regprocedure(
+                  'public.queue_watchdog_test_alert(uuid, uuid, text, text, text, text)'
+              )
+          AND n.nspname = 'public'
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        failures := failures
+            || 'PUBLIC must not EXECUTE queue_watchdog_test_alert(...)'::text;
+    END IF;
+
     -- rf_api: DML on every application relation, including the API-owned
     -- `bts_operator_mnc_aliases` admin map and the API-owned
     -- `bts_match_overrides` review decisions; SELECT-only bookkeeping and the
-    -- matcher-owned stable cluster aliases and site-event log.
+    -- matcher-owned stable cluster aliases and site-event log; SELECT/INSERT
+    -- only on the append-only `admin_audit_log`.
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (bookkeeping_tables)
                OR relation_name = ANY (api_read_only_tables) THEN
+                expected := ARRAY['SELECT'];
+            ELSIF relation_name = ANY (api_append_only_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT'];
+            ELSIF relation_name = ANY (api_request_log_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+            ELSIF relation_name = 'alert_events' THEN
+                -- 0054: table-level SELECT only; column-level UPDATE on
+                -- read_at/dismissed_at is asserted explicitly below.
                 expected := ARRAY['SELECT'];
             ELSE
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
@@ -446,6 +590,8 @@ BEGIN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (watchdog_dml_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = ANY (watchdog_update_delete_tables) THEN
+                expected := ARRAY['SELECT', 'UPDATE', 'DELETE'];
             ELSIF relation_name = ANY (watchdog_read_tables) THEN
                 expected := ARRAY['SELECT'];
             ELSE
@@ -477,10 +623,14 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- rf_backup: SELECT-only on every public relation.
+    -- rf_backup: SELECT-only on every public relation, plus append-only
+    -- INSERT on backup_runs (migration 0057); never UPDATE/DELETE/TRUNCATE.
     IF NOT ('rf_backup' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             expected := ARRAY['SELECT'];
+            IF relation_name = 'backup_runs' THEN
+                expected := ARRAY['SELECT', 'INSERT'];
+            END IF;
             FOREACH privilege_name IN ARRAY all_table_privileges LOOP
                 IF privilege_name = ANY (expected) THEN
                     IF NOT has_table_privilege(
@@ -614,6 +764,162 @@ BEGIN
     FOREACH role_name IN ARRAY service_roles LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         FOREACH relation_name IN ARRAY sequence_names LOOP
+            -- 0057 backup_runs_id_seq and the 0061/0062/0063 network bigserial
+            -- sequences are rf_backup-only: USAGE/SELECT for pg_dump sequence
+            -- state (and backup_runs INSERT), never UPDATE or any grant to
+            -- the API or other service roles.
+            IF relation_name IN (
+                   'backup_runs_id_seq',
+                   'network_cities_id_seq',
+                   'network_city_boundaries_id_seq',
+                   'network_operators_id_seq',
+                   'network_facilities_id_seq',
+                   'network_ixps_id_seq',
+                   'network_import_runs_id_seq',
+                   'network_landing_points_id_seq',
+                   'network_routes_id_seq',
+                   'network_route_segments_id_seq',
+                   'network_country_bandwidth_id_seq',
+                   'network_performance_samples_id_seq',
+                   'network_asns_id_seq',
+                   'network_prefixes_id_seq',
+                   'network_peering_edges_id_seq',
+                   'network_routing_observations_id_seq',
+                   'network_outage_events_id_seq',
+                   'network_network_metrics_id_seq',
+                   'network_ixp_traffic_samples_id_seq',
+                   'network_coverage_units_id_seq',
+                   'network_coverage_stats_id_seq',
+                   'network_facility_energy_id_seq',
+                   'network_facility_context_id_seq',
+                   'network_entity_snapshots_id_seq',
+                   'network_change_events_id_seq',
+                   'network_trend_points_id_seq'
+               ) THEN
+                IF role_name = 'rf_backup' THEN
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
+                            IF NOT has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        ELSE
+                            IF has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must not have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        END IF;
+                    END LOOP;
+                ELSE
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF has_sequence_privilege(
+                            role_name, format('public.%I', relation_name),
+                            privilege_name
+                        ) THEN
+                            failures := failures || format(
+                                '%s must not have %s on sequence %s',
+                                role_name, privilege_name, relation_name
+                            );
+                        END IF;
+                    END LOOP;
+                END IF;
+                CONTINUE;
+            END IF;
+            -- 0063 API-owned user/admin sequences: rf_api has USAGE only
+            -- (never SELECT or UPDATE), rf_backup keeps USAGE/SELECT for
+            -- dumps, and every other runtime role is denied.
+            IF relation_name IN (
+                   'network_watchlist_id_seq', 'network_curation_rules_id_seq'
+               ) THEN
+                IF role_name = 'rf_api' THEN
+                    IF NOT has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'USAGE'
+                    ) THEN
+                        failures := failures || format(
+                            '%s must have USAGE on sequence %s',
+                            role_name, relation_name
+                        );
+                    END IF;
+                    IF has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'SELECT'
+                    ) OR has_sequence_privilege(
+                        role_name, format('public.%I', relation_name), 'UPDATE'
+                    ) THEN
+                        failures := failures || format(
+                            '%s must not have SELECT or UPDATE on sequence %s',
+                            role_name, relation_name
+                        );
+                    END IF;
+                ELSIF role_name = 'rf_backup' THEN
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
+                            IF NOT has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        ELSE
+                            IF has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must not have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        END IF;
+                    END LOOP;
+                ELSE
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF has_sequence_privilege(
+                            role_name, format('public.%I', relation_name),
+                            privilege_name
+                        ) THEN
+                            failures := failures || format(
+                                '%s must not have %s on sequence %s',
+                                role_name, privilege_name, relation_name
+                            );
+                        END IF;
+                    END LOOP;
+                END IF;
+                CONTINUE;
+            END IF;
+            IF relation_name IN (
+                   'admin_audit_log_id_seq', 'api_request_log_id_seq'
+               )
+               AND role_name IN (
+                   'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint'
+               ) THEN
+                -- 0052 admin audit log and 0053 request log sequences are
+                -- API-only (apart from the generic rf_backup dump grant).
+                FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                    IF has_sequence_privilege(
+                        role_name, format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            '%s must not have %s on sequence %s',
+                            role_name, privilege_name, relation_name
+                        );
+                    END IF;
+                END LOOP;
+                CONTINUE;
+            END IF;
             IF role_name = 'rf_bts_matcher' THEN
                 IF relation_name IN (
                     'bts_site_members_id_seq', 'bts_site_events_id_seq',
@@ -676,6 +982,1059 @@ BEGIN
                 END IF;
             END LOOP;
         END LOOP;
+    END LOOP;
+
+    -- 0047 adds only columns/indexes to the existing watchdogs table; the
+    -- generic watchdog_dml_tables/rf_api/rf_backup loops above already pin
+    -- DML to rf_api/rf_watchdog and SELECT to rf_backup, with all other roles
+    -- denied. 0048 adds only columns/defaults/constraints on the same table.
+    -- 0049 adds the API-owned watchdog_feed_tokens relation and 0050 adds the
+    -- push_subscriptions relation with watchdog UPDATE/DELETE but no INSERT;
+    -- both are pinned explicitly below.
+    -- 0046: personal saved map views and user favorites are API-owned. The
+    -- generic relation loops above already assert the matrix; pin the two
+    -- tables explicitly so a future list edit cannot silently drop them.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY ARRAY[
+            'saved_map_views', 'user_favorites'
+        ] LOOP
+            FOREACH privilege_name IN ARRAY ARRAY[
+                'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+            ] LOOP
+                IF NOT has_table_privilege(
+                    'rf_api', format('public.%I', relation_name), privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_api must have %s on %s', privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+            IF has_table_privilege(
+                'rf_api', format('public.%I', relation_name), 'TRUNCATE'
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have TRUNCATE on %s', relation_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY ARRAY[
+            'saved_map_views', 'user_favorites'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_backup', format('public.%I', relation_name), 'SELECT'
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have SELECT on %s', relation_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH relation_name IN ARRAY ARRAY[
+            'saved_map_views', 'user_favorites'
+        ] LOOP
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF has_table_privilege(
+                    role_name, format('public.%I', relation_name), privilege_name
+                ) THEN
+                    failures := failures || format(
+                        '%s must not have %s on %s',
+                        role_name, privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+
+    -- 0050: WebPush subscriptions are API-owned with watchdog-written
+    -- delivery stats. Pin the matrix explicitly: rf_api DML, rf_watchdog
+    -- SELECT/UPDATE/DELETE without INSERT, rf_backup SELECT, and every other
+    -- service role denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on push_subscriptions', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_watchdog' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_watchdog', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_watchdog', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.push_subscriptions', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on push_subscriptions';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on push_subscriptions',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.push_subscriptions', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on push_subscriptions',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    -- 0049: Atom feed tokens are API-owned. Pin the matrix explicitly so a
+    -- future relation-list edit cannot silently widen access to raw-token
+    -- hashes: rf_api DML, rf_backup SELECT, all other roles and PUBLIC denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on watchdog_feed_tokens', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on watchdog_feed_tokens',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.watchdog_feed_tokens', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on watchdog_feed_tokens';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on watchdog_feed_tokens',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.watchdog_feed_tokens', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on watchdog_feed_tokens',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    -- 0052: admin_audit_log is append-only. Pin the matrix explicitly so a
+    -- future relation-list edit cannot silently widen access to audit history
+    -- or its sequence: rf_api SELECT/INSERT only (never UPDATE/DELETE/TRUNCATE)
+    -- plus USAGE/SELECT on admin_audit_log_id_seq (never UPDATE), rf_backup
+    -- SELECT on the table (and keeps the generic USAGE/SELECT dump grant on
+    -- the sequence), every other service role and PUBLIC denied on table and
+    -- sequence.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY['SELECT', 'INSERT'] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on admin_audit_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on admin_audit_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF privilege_name = ANY (ARRAY['USAGE', 'SELECT']) THEN
+                IF NOT has_sequence_privilege(
+                    'rf_api', 'public.admin_audit_log_id_seq', privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_api must have %s on sequence admin_audit_log_id_seq',
+                        privilege_name
+                    );
+                END IF;
+            ELSE
+                IF has_sequence_privilege(
+                    'rf_api', 'public.admin_audit_log_id_seq', privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_api must not have %s on sequence admin_audit_log_id_seq',
+                        privilege_name
+                    );
+                END IF;
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.admin_audit_log', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on admin_audit_log';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on admin_audit_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY['USAGE', 'SELECT'] LOOP
+            IF NOT has_sequence_privilege(
+                'rf_backup', 'public.admin_audit_log_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have %s on sequence admin_audit_log_id_seq',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        IF has_sequence_privilege(
+            'rf_backup', 'public.admin_audit_log_id_seq', 'UPDATE'
+        ) THEN
+            failures := failures || 'rf_backup must not have UPDATE on sequence admin_audit_log_id_seq';
+        END IF;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.admin_audit_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on admin_audit_log',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF has_sequence_privilege(
+                role_name, 'public.admin_audit_log_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on sequence admin_audit_log_id_seq',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.admin_audit_log')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures || 'PUBLIC must not have privileges on admin_audit_log'::text;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.admin_audit_log_id_seq')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures
+            || 'PUBLIC must not have privileges on admin_audit_log_id_seq'::text;
+    END IF;
+
+    -- 0053: api_request_log is retention-prunable operational history. Pin the
+    -- matrix explicitly: rf_api SELECT/INSERT/DELETE (never UPDATE/TRUNCATE),
+    -- rf_backup SELECT, every other service role denied on table and sequence,
+    -- and PUBLIC denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY['SELECT', 'INSERT', 'DELETE'] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.api_request_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on api_request_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'UPDATE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.api_request_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on api_request_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.api_request_log', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on api_request_log';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.api_request_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on api_request_log', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.api_request_log', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on api_request_log',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF has_sequence_privilege(
+                role_name, 'public.api_request_log_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on sequence api_request_log_id_seq',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.api_request_log')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures || 'PUBLIC must not have privileges on api_request_log'::text;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.api_request_log_id_seq')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures
+            || 'PUBLIC must not have privileges on api_request_log_id_seq'::text;
+    END IF;
+
+    -- 0054: notification center grants. alert_events is watchdog-owned:
+    -- rf_api SELECT + column-level UPDATE(read_at, dismissed_at) only (no
+    -- table-level UPDATE/INSERT/DELETE or UPDATE on any other column),
+    -- rf_watchdog keeps its DML including INSERT, rf_backup SELECT, and every
+    -- other service role/PUBLIC is denied. user_preferences is API-owned DML,
+    -- rf_backup SELECT, all other service roles/PUBLIC denied.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_api', 'public.alert_events', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_api must have SELECT on alert_events';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.alert_events', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on alert_events', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH column_name IN ARRAY ARRAY['read_at', 'dismissed_at'] LOOP
+            IF NOT has_column_privilege(
+                'rf_api', 'public.alert_events', column_name, 'UPDATE'
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have UPDATE on alert_events.%s', column_name
+                );
+            END IF;
+        END LOOP;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_attribute
+            WHERE attrelid = to_regclass('public.alert_events')
+              AND attnum > 0
+              AND NOT attisdropped
+              AND attname NOT IN ('read_at', 'dismissed_at')
+              AND has_column_privilege(
+                  'rf_api', 'public.alert_events', attname, 'UPDATE'
+              )
+        ) THEN
+            failures := failures || 'rf_api must not have column-level UPDATE on other alert_events columns'::text;
+        END IF;
+
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on user_preferences', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on user_preferences', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_watchdog' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_watchdog', 'public.alert_events', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must have %s on alert_events', privilege_name
+                );
+            END IF;
+            IF has_table_privilege(
+                'rf_watchdog', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on user_preferences',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_watchdog', 'public.alert_events', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on alert_events', privilege_name
+                );
+            END IF;
+            IF has_table_privilege(
+                'rf_watchdog', 'public.user_preferences', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on user_preferences',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    -- 0055: satellite pass reminders. rf_watchdog reads satellites SELECT-only
+    -- for TLE pass predictions and never writes or returns the TLE rows. The
+    -- relation loop above also enforces this via watchdog_read_tables.
+    IF NOT ('rf_watchdog' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_watchdog', 'public.satellites', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_watchdog must have SELECT on satellites';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_watchdog', 'public.satellites', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_watchdog must not have %s on satellites', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    -- 0056 global search: rf_unaccent(text) must stay SECURITY INVOKER,
+    -- IMMUTABLE PARALLEL SAFE STRICT (expression-index usable), and only the
+    -- API plus the two expression-index writer roles may execute it.
+    -- similarity() ranks unified search results and unaccent(regdictionary,
+    -- text) backs the wrapper; bootstrap converges their PUBLIC-executable
+    -- extension defaults so only the roles that run those expressions keep
+    -- EXECUTE and unrelated runtime roles stay denied.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        WHERE p.oid = to_regprocedure('public.rf_unaccent(text)')
+          AND p.provolatile = 'i'
+          AND p.proparallel = 's'
+          AND p.proisstrict
+          AND NOT p.prosecdef
+          AND pg_get_functiondef(p.oid) ILIKE '%public.unaccent%'
+          AND pg_get_functiondef(p.oid) ILIKE '%public.unaccent''::regdictionary%'
+    ) THEN
+        failures := failures || 'rf_unaccent(text) must be an IMMUTABLE PARALLEL SAFE STRICT SECURITY INVOKER SQL wrapper around public.unaccent'::text;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE n.nspname = 'public'
+          AND p.proname = 'rf_unaccent'
+          AND pg_get_function_identity_arguments(p.oid) = 'text'
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        failures := failures || 'PUBLIC must not EXECUTE rf_unaccent(text)'::text;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE n.nspname = 'public'
+          AND p.oid = to_regprocedure('public.unaccent(regdictionary, text)')
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        failures := failures || 'PUBLIC must not EXECUTE unaccent(regdictionary, text)'::text;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace,
+             aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) acl
+        WHERE n.nspname = 'public'
+          AND p.oid = to_regprocedure('public.similarity(text, text)')
+          AND acl.grantee = 0
+          AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+        failures := failures || 'PUBLIC must not EXECUTE similarity(text, text)'::text;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY['rf_api', 'rf_ingestor', 'rf_bts_matcher'] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF NOT has_function_privilege(
+            role_name, 'public.rf_unaccent(text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must have EXECUTE on rf_unaccent(text)', role_name
+            );
+        END IF;
+        IF NOT has_function_privilege(
+            role_name, 'public.unaccent(regdictionary, text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must have EXECUTE on unaccent(regdictionary, text)', role_name
+            );
+        END IF;
+    END LOOP;
+
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_function_privilege(
+            'rf_api', 'public.similarity(text, text)', 'EXECUTE'
+        ) THEN
+            failures := failures || 'rf_api must have EXECUTE on similarity(text, text)'::text;
+        END IF;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint',
+        'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name, 'public.similarity(text, text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on similarity(text, text)', role_name
+            );
+        END IF;
+    END LOOP;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name, 'public.unaccent(regdictionary, text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on unaccent(regdictionary, text)', role_name
+            );
+        END IF;
+    END LOOP;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        IF has_function_privilege(
+            role_name, 'public.rf_unaccent(text)', 'EXECUTE'
+        ) THEN
+            failures := failures || format(
+                '%s must not have EXECUTE on rf_unaccent(text)', role_name
+            );
+        END IF;
+    END LOOP;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY ARRAY[
+            'alert_events', 'user_preferences'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_backup', format('public.%I', relation_name), 'SELECT'
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have SELECT on %s', relation_name
+                );
+            END IF;
+            FOREACH privilege_name IN ARRAY ARRAY[
+                'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+            ] LOOP
+                IF has_table_privilege(
+                    'rf_backup', format('public.%I', relation_name),
+                    privilege_name
+                ) THEN
+                    failures := failures || format(
+                        'rf_backup must not have %s on %s',
+                        privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH relation_name IN ARRAY ARRAY[
+            'alert_events', 'user_preferences'
+        ] LOOP
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF has_table_privilege(
+                    role_name, format('public.%I', relation_name), privilege_name
+                ) THEN
+                    failures := failures || format(
+                        '%s must not have %s on %s',
+                        role_name, privilege_name, relation_name
+                    );
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+
+    FOREACH relation_name IN ARRAY ARRAY[
+        'alert_events', 'user_preferences'
+    ] LOOP
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c,
+                 aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+            WHERE c.oid = to_regclass(format('public.%I', relation_name))
+              AND acl.grantee = 0
+        ) THEN
+            failures := failures || format(
+                'PUBLIC must not have privileges on %s', relation_name
+            );
+        END IF;
+    END LOOP;
+
+    -- 0057: backup_runs is append-only backup status history. Pin the matrix
+    -- explicitly so a future list edit cannot silently widen access: rf_api
+    -- SELECT only (and no sequence privilege); rf_backup SELECT/INSERT only
+    -- (never UPDATE/DELETE/TRUNCATE, no REFERENCES/TRIGGER) plus USAGE/SELECT
+    -- on backup_runs_id_seq (never UPDATE); every other service role and
+    -- PUBLIC denied on table and sequence.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege('rf_api', 'public.backup_runs', 'SELECT') THEN
+            failures := failures || 'rf_api must have SELECT on backup_runs';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.backup_runs', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on backup_runs', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF has_sequence_privilege(
+                'rf_api', 'public.backup_runs_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on sequence backup_runs_id_seq',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY['SELECT', 'INSERT'] LOOP
+            IF NOT has_table_privilege(
+                'rf_backup', 'public.backup_runs', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have %s on backup_runs', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.backup_runs', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on backup_runs', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY['USAGE', 'SELECT'] LOOP
+            IF NOT has_sequence_privilege(
+                'rf_backup', 'public.backup_runs_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must have %s on sequence backup_runs_id_seq',
+                    privilege_name
+                );
+            END IF;
+        END LOOP;
+        IF has_sequence_privilege(
+            'rf_backup', 'public.backup_runs_id_seq', 'UPDATE'
+        ) THEN
+            failures := failures
+                || 'rf_backup must not have UPDATE on sequence backup_runs_id_seq';
+        END IF;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.backup_runs', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on backup_runs',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+            IF has_sequence_privilege(
+                role_name, 'public.backup_runs_id_seq', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on sequence backup_runs_id_seq',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.backup_runs')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures || 'PUBLIC must not have privileges on backup_runs'::text;
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.backup_runs_id_seq')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures
+            || 'PUBLIC must not have privileges on backup_runs_id_seq'::text;
+    END IF;
+
+    -- 0058: feature_flags is API-owned operational state. rf_api has
+    -- SELECT/INSERT/UPDATE/DELETE (never TRUNCATE/REFERENCES/TRIGGER),
+    -- rf_backup SELECT only, and every other service role and PUBLIC is
+    -- explicitly denied on the table.
+    IF NOT ('rf_api' = ANY (missing_roles)) THEN
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT', 'INSERT', 'UPDATE', 'DELETE'
+        ] LOOP
+            IF NOT has_table_privilege(
+                'rf_api', 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have %s on feature_flags', privilege_name
+                );
+            END IF;
+        END LOOP;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_api', 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have %s on feature_flags', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    IF NOT ('rf_backup' = ANY (missing_roles)) THEN
+        IF NOT has_table_privilege(
+            'rf_backup', 'public.feature_flags', 'SELECT'
+        ) THEN
+            failures := failures || 'rf_backup must have SELECT on feature_flags';
+        END IF;
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'
+        ] LOOP
+            IF has_table_privilege(
+                'rf_backup', 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    'rf_backup must not have %s on feature_flags', privilege_name
+                );
+            END IF;
+        END LOOP;
+    END IF;
+
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_maint', 'rf_bts_matcher'
+    ] LOOP
+        CONTINUE WHEN role_name = ANY (missing_roles);
+        FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+            IF has_table_privilege(
+                role_name, 'public.feature_flags', privilege_name
+            ) THEN
+                failures := failures || format(
+                    '%s must not have %s on feature_flags',
+                    role_name, privilege_name
+                );
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_class c,
+             aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+        WHERE c.oid = to_regclass('public.feature_flags')
+          AND acl.grantee = 0
+    ) THEN
+        failures := failures || 'PUBLIC must not have privileges on feature_flags'::text;
+    END IF;
+
+    -- 0063 Wave 7 network tables: PUBLIC must have no privileges on any of
+    -- the 22 new tables (all are owner/CLI-written; rf_api/rf_backup keep
+    -- SELECT only, except API-owned network_watchlist/network_curation_rules).
+    FOREACH relation_name IN ARRAY ARRAY[
+        'network_landing_points', 'network_routes', 'network_route_segments',
+        'network_route_landings', 'network_country_bandwidth',
+        'network_performance_samples', 'network_asns', 'network_prefixes',
+        'network_peering_edges', 'network_routing_observations',
+        'network_outage_events', 'network_network_metrics',
+        'network_ixp_traffic_samples', 'network_coverage_units',
+        'network_coverage_stats', 'network_facility_energy',
+        'network_facility_context', 'network_entity_snapshots',
+        'network_change_events', 'network_trend_points',
+        'network_watchlist', 'network_curation_rules'
+    ] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NULL THEN
+            failures := failures || format(
+                'missing Wave 7 network table %s', relation_name
+            );
+            CONTINUE;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c,
+                 aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) acl
+            WHERE c.oid = to_regclass(format('public.%I', relation_name))
+              AND acl.grantee = 0
+        ) THEN
+            failures := failures || format(
+                'PUBLIC must not have privileges on %s', relation_name
+            );
+        END IF;
+    END LOOP;
+
+    -- 0061/0062/0063 network reference/audit bigserial sequences. Pin
+    -- existence, PUBLIC denial, and the exact matrix: rf_backup has only
+    -- USAGE/SELECT (generic sequence loop above asserts never UPDATE); rf_api
+    -- has USAGE only on the two API-owned 0063 sequences and no sequence
+    -- privilege on the remaining sequences; every other runtime role has no
+    -- sequence privilege.
+    FOREACH relation_name IN ARRAY ARRAY[
+        'network_cities_id_seq',
+        'network_city_boundaries_id_seq',
+        'network_operators_id_seq',
+        'network_facilities_id_seq',
+        'network_ixps_id_seq',
+        'network_import_runs_id_seq',
+        'network_landing_points_id_seq',
+        'network_routes_id_seq',
+        'network_route_segments_id_seq',
+        'network_country_bandwidth_id_seq',
+        'network_performance_samples_id_seq',
+        'network_asns_id_seq',
+        'network_prefixes_id_seq',
+        'network_peering_edges_id_seq',
+        'network_routing_observations_id_seq',
+        'network_outage_events_id_seq',
+        'network_network_metrics_id_seq',
+        'network_ixp_traffic_samples_id_seq',
+        'network_coverage_units_id_seq',
+        'network_coverage_stats_id_seq',
+        'network_facility_energy_id_seq',
+        'network_facility_context_id_seq',
+        'network_entity_snapshots_id_seq',
+        'network_change_events_id_seq',
+        'network_trend_points_id_seq',
+        'network_watchlist_id_seq',
+        'network_curation_rules_id_seq'
+    ] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NULL THEN
+            failures := failures || format(
+                'missing network bigserial sequence %s', relation_name
+            );
+            CONTINUE;
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM pg_class c,
+                 aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) acl
+            WHERE c.oid = to_regclass(format('public.%I', relation_name))
+              AND acl.grantee = 0
+        ) THEN
+            failures := failures || format(
+                'PUBLIC must not have privileges on sequence %s', relation_name
+            );
+        END IF;
     END LOOP;
 
     IF array_length(failures, 1) IS NOT NULL THEN

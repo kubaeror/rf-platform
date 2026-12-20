@@ -40,8 +40,15 @@ pub enum WorkerSource {
     EmodnetBathymetry,
     EmodnetHabitats,
     EmodnetHa,
+    EmodnetCables,
+    OsmNetworkRoutes,
     Atlas,
     OpenCellId,
+    GeonamesCities,
+    PeeringDb,
+    CloudflareRadar,
+    WorldBankBandwidth,
+    NetworkHistorySnapshot,
 }
 
 impl WorkerSource {
@@ -73,8 +80,15 @@ impl WorkerSource {
             Self::EmodnetBathymetry => "emodnet-bathymetry",
             Self::EmodnetHabitats => "emodnet-seabed-habitats",
             Self::EmodnetHa => "emodnet-human-activities",
+            Self::EmodnetCables => "emodnet-ha-cables",
+            Self::OsmNetworkRoutes => "osm-network-routes",
             Self::Atlas => "c13-atlas",
             Self::OpenCellId => "opencellid",
+            Self::GeonamesCities => "geonames-cities-europe",
+            Self::PeeringDb => "c13-peeringdb",
+            Self::CloudflareRadar => "cloudflare-radar",
+            Self::WorldBankBandwidth => "worldbank-bandwidth",
+            Self::NetworkHistorySnapshot => "network-history-snapshot",
         }
     }
 
@@ -106,8 +120,17 @@ impl WorkerSource {
             Self::EmodnetBathymetry => "EMODNET_BATHY",
             Self::EmodnetHabitats => "EMODNET_HABITATS",
             Self::EmodnetHa => "EMODNET_HA",
+            Self::EmodnetCables => "EMODNET_HA",
+            Self::OsmNetworkRoutes => "OSM",
             Self::Atlas => "RIPE_ATLAS",
             Self::OpenCellId => "OPENCELLID",
+            Self::GeonamesCities => "GEONAMES",
+            Self::PeeringDb => "PEERINGDB",
+            Self::CloudflareRadar => "CLOUDFLARE_RADAR",
+            Self::WorldBankBandwidth => "WORLD_BANK_BANDWIDTH",
+            // DB-only worker: `worker_catalog.source_key` is NULL and each
+            // history row carries the originating entity source key.
+            Self::NetworkHistorySnapshot => "",
         }
     }
 
@@ -138,8 +161,15 @@ impl WorkerSource {
             Self::Sipam => Duration::from_secs(2_592_000),
             Self::EmodnetBathymetry | Self::EmodnetHabitats => Duration::from_secs(7_776_000),
             Self::EmodnetHa => Duration::from_secs(604_800),
+            Self::EmodnetCables => Duration::from_secs(604_800),
+            Self::OsmNetworkRoutes => Duration::from_secs(604_800),
             Self::Atlas => Duration::from_secs(86_400),
             Self::OpenCellId => Duration::from_secs(86_400),
+            Self::GeonamesCities => Duration::from_secs(604_800),
+            Self::PeeringDb => Duration::from_secs(86_400),
+            Self::CloudflareRadar => Duration::from_secs(86_400),
+            Self::WorldBankBandwidth => Duration::from_secs(604_800),
+            Self::NetworkHistorySnapshot => Duration::from_secs(86_400),
         }
     }
 
@@ -163,8 +193,15 @@ impl WorkerSource {
             | Self::EmodnetBathymetry
             | Self::EmodnetHabitats
             | Self::EmodnetHa
+            | Self::EmodnetCables
+            | Self::OsmNetworkRoutes
             | Self::Atlas
-            | Self::OpenCellId => Duration::from_secs(3_600),
+            | Self::OpenCellId
+            | Self::GeonamesCities
+            | Self::PeeringDb
+            | Self::CloudflareRadar
+            | Self::WorldBankBandwidth
+            | Self::NetworkHistorySnapshot => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
         }
@@ -263,7 +300,8 @@ pub async fn run_once_at(
     )
     .await?;
 
-    if let Err(error) = &result
+    if source != WorkerSource::NetworkHistorySnapshot
+        && let Err(error) = &result
         && let Err(freshness_error) = mark_source_failure(pool, source.source_key(), error).await
     {
         tracing::error!(%freshness_error, "source freshness failure write failed");
@@ -278,16 +316,35 @@ async fn run_inner(
     source: WorkerSource,
     now: DateTime<Utc>,
 ) -> Result<Option<RunStats>> {
-    let policy = load_policy(pool, source.source_key()).await?;
-    if !policy.enabled {
-        bail!("source {} is disabled", source.source_key());
+    if source == WorkerSource::NetworkHistorySnapshot {
+        let retention_days = crate::network_history::history_retention_days()?;
+        let outcome = with_source_lock(pool, source.worker_name(), async {
+            crate::network_history::run_history_snapshot(pool, now, retention_days)
+                .await
+                .map(Some)
+        })
+        .await?;
+        return Ok(outcome.flatten());
     }
-    if policy.license_status != "approved" {
-        bail!(
-            "source {} is not approved (license {})",
-            source.source_key(),
-            policy.license_status
-        );
+    let policy = load_policy(pool, source.source_key()).await?;
+    let gated_inside_worker = matches!(
+        source,
+        WorkerSource::OsmNetworkRoutes
+            | WorkerSource::EmodnetCables
+            | WorkerSource::CloudflareRadar
+            | WorkerSource::WorldBankBandwidth
+    );
+    if !gated_inside_worker {
+        if !policy.enabled {
+            bail!("source {} is disabled", source.source_key());
+        }
+        if policy.license_status != "approved" {
+            bail!(
+                "source {} is not approved (license {})",
+                source.source_key(),
+                policy.license_status
+            );
+        }
     }
 
     let outcome = with_source_lock(pool, source.source_key(), async {
@@ -348,8 +405,21 @@ async fn run_inner(
                 crate::sources::emodnet_habitats::run(pool, &policy).await
             }
             WorkerSource::EmodnetHa => crate::sources::emodnet_ha::run(pool, &policy).await,
+            WorkerSource::EmodnetCables => crate::sources::emodnet_cables::run(pool, &policy).await,
+            WorkerSource::OsmNetworkRoutes => {
+                crate::sources::osm_network_routes::run(pool, &policy).await
+            }
             WorkerSource::Atlas => crate::sources::atlas::run(pool, &policy).await,
             WorkerSource::OpenCellId => crate::sources::opencellid::run(pool, &policy).await,
+            WorkerSource::GeonamesCities => crate::sources::geonames::run(pool, &policy).await,
+            WorkerSource::PeeringDb => crate::sources::peeringdb::run(pool, &policy).await,
+            WorkerSource::CloudflareRadar => crate::cloudflare_radar::run(pool, &policy).await,
+            WorkerSource::WorldBankBandwidth => {
+                crate::sources::worldbank_bandwidth::run(pool, &policy).await
+            }
+            WorkerSource::NetworkHistorySnapshot => {
+                unreachable!("network-history-snapshot is handled before policy load")
+            }
         }
     })
     .await?;
@@ -713,6 +783,52 @@ mod tests {
         assert_eq!(
             WorkerSource::EmodnetHabitats.wait_after(&success()),
             Duration::from_secs(7_776_000)
+        );
+    }
+
+    #[test]
+    fn osm_network_routes_and_emodnet_cables_map_to_seeded_workers() {
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.worker_name(),
+            "osm-network-routes"
+        );
+        assert_eq!(WorkerSource::OsmNetworkRoutes.source_key(), "OSM");
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.interval(),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.wait_after(&success()),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.worker_name(),
+            "emodnet-ha-cables"
+        );
+        assert_eq!(WorkerSource::EmodnetCables.source_key(), "EMODNET_HA");
+        assert_eq!(
+            WorkerSource::EmodnetCables.interval(),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.wait_after(&success()),
+            Duration::from_secs(604_800)
         );
     }
 

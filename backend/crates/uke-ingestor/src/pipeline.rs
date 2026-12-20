@@ -17,27 +17,28 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use bytes::Bytes;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, Utc};
 use core_models::dedup::deduplicate_network_sites;
 use core_models::geocode::{
     CityCentroidMeta, CityGeocoder, GEONAMES_DATASET, GEONAMES_FILE, GEONAMES_LICENSE,
 };
 use core_models::keys::registry_entry_business_key;
 use core_models::models::{RegistryEntryDraft, SourceDraft, StationDraft};
+use fetch_runtime::ErrorStatus;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::archive::{RawArchive, sha256_hex};
 use crate::cli::RunArgs;
 use crate::config::Config;
-use crate::dane::Snapshot;
+use crate::dane::{DiscoveryOutcome, Snapshot};
 use crate::db::DbWriter;
 use crate::drafts::{
     IssueSeverity, ParseIssue, ParseResult, ParsedData, ParsedStation, RunCounts,
     StationAccumulator,
 };
 use crate::error::{IngestError, Result};
-use crate::http::HttpClient;
+use crate::http::{CacheMeta, CachedBytes, HttpClient, download_request_key};
 use crate::progress::{DEFAULT_BATCH_SIZE, Phase, ProgressReporter};
 use crate::s3::RawStore;
 use crate::sources::{Source, pkp};
@@ -126,7 +127,10 @@ impl IngestContext {
         writer: Option<DbWriter>,
         store: Option<RawStore>,
     ) -> Result<Self> {
-        let http = HttpClient::new(&config)?;
+        let mut http = HttpClient::new(&config)?;
+        if let Some(writer) = &writer {
+            http = http.with_pool(writer.pool().clone());
+        }
         Ok(Self {
             config,
             options,
@@ -141,8 +145,6 @@ impl IngestContext {
     /// Dry runs never connect to the database, and fixture mode never connects
     /// to the raw archive.
     pub async fn connect(config: Config, options: RunOptions) -> Result<Self> {
-        let http = HttpClient::new(&config)?;
-
         let writer = if options.dry_run {
             None
         } else {
@@ -154,6 +156,11 @@ impl IngestContext {
             let pool = sqlx::PgPool::connect(database_url).await?;
             Some(DbWriter::new(pool))
         };
+
+        let mut http = HttpClient::new(&config)?;
+        if let Some(writer) = &writer {
+            http = http.with_pool(writer.pool().clone());
+        }
 
         let store = if options.dry_run || options.fixture_dir.is_some() {
             None
@@ -449,7 +456,7 @@ async fn run_source_report(
                 return Err(SourceFailure::new(SourceReport::new(source), error));
             }
         },
-        None => match source.discover(ctx).await {
+        None => match discover_source(ctx, source).await {
             Ok(snapshots) => snapshots,
             Err(error) => {
                 return Err(SourceFailure::new(SourceReport::new(source), error));
@@ -592,6 +599,33 @@ pub async fn run_snapshots(
     Ok(reports)
 }
 
+async fn discover_source(ctx: &IngestContext, source: Source) -> Result<Vec<Snapshot>> {
+    match source.discover(ctx).await? {
+        DiscoveryOutcome::Snapshots(snapshots) => Ok(snapshots),
+        DiscoveryOutcome::NotModified => {
+            let reconstructed = match &ctx.writer {
+                Some(writer) => {
+                    writer
+                        .latest_snapshot_candidates(source.as_str(), ctx.options.snapshot)
+                        .await?
+                }
+                None => Vec::new(),
+            };
+            let represented = reconstructed.iter().any(|snapshot| {
+                snapshot.snapshot_date >= ctx.config.cutoff
+                    && ctx
+                        .options
+                        .snapshot
+                        .is_none_or(|date| snapshot.snapshot_date == date)
+            });
+            if !reconstructed.is_empty() && represented {
+                return Ok(reconstructed);
+            }
+            source.discover_fresh(ctx).await
+        }
+    }
+}
+
 /// Processes one source's snapshots in date order.
 ///
 /// On failure the returned [`SourceFailure`] carries the report built so far,
@@ -628,9 +662,17 @@ async fn run_snapshot_group(
         }
 
         let latest_snapshot = is_latest_snapshot(latest, snapshot);
-        let (counts, issues) = match run_snapshot(ctx, source, snapshot, latest_snapshot).await {
+        let outcome = match run_snapshot(ctx, source, snapshot, latest_snapshot).await {
             Ok(outcome) => outcome,
             Err(error) => return Err(SourceFailure::new(report, error)),
+        };
+        let Some((counts, issues)) = outcome else {
+            tracing::info!(
+                source = source.as_str(),
+                snapshot = %snapshot.snapshot_date,
+                "snapshot download returned 304; skipping unchanged snapshot"
+            );
+            continue;
         };
 
         report.rows_read += counts.rows_read;
@@ -645,12 +687,59 @@ async fn run_snapshot_group(
     Ok(report)
 }
 
+struct FetchedSnapshot {
+    bytes: Bytes,
+    cache: Option<CacheMeta>,
+}
+
+enum FetchSnapshot {
+    Downloaded(FetchedSnapshot),
+    NotModified,
+}
+
 async fn run_snapshot(
     ctx: &IngestContext,
     source: Source,
     snapshot: &Snapshot,
     expire_candidate: bool,
-) -> Result<(RunCounts, Vec<ParseIssue>)> {
+) -> Result<Option<(RunCounts, Vec<ParseIssue>)>> {
+    let fetched = match fetch_snapshot(ctx, snapshot).await {
+        Ok(FetchSnapshot::NotModified) => return Ok(None),
+        Ok(FetchSnapshot::Downloaded(fetched)) => fetched,
+        Err(error) => {
+            if !ctx.options.dry_run
+                && let Ok(writer) = ctx.writer()
+            {
+                // Budget exhaustion normally makes zero writes, but once a
+                // source has an older successful snapshot we must record the
+                // failed attempt so a later 304 discovery does not mask the
+                // pending snapshot behind that older success.
+                let should_record = if matches!(error, IngestError::Budget(_)) {
+                    writer
+                        .has_successful_snapshot(source.as_str())
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    true
+                };
+                if should_record {
+                    match writer.start_run(snapshot).await {
+                        Ok(run_id) => {
+                            fail_run(ctx, Some(writer), Some(run_id), &error).await;
+                        }
+                        Err(db_error) => {
+                            tracing::error!(
+                                error = %db_error,
+                                "failed to record the failed fetch run"
+                            );
+                        }
+                    }
+                }
+            }
+            return Err(error);
+        }
+    };
+
     let run_id = if ctx.options.dry_run {
         None
     } else {
@@ -658,19 +747,16 @@ async fn run_snapshot(
     };
 
     let (run_writer, progress) = run_scope(ctx, run_id, source.as_str())?;
-
-    let result = run_snapshot_body(
-        ctx,
-        source,
-        snapshot,
+    let body_scope = SnapshotBodyScope {
         run_id,
         expire_candidate,
-        run_writer.as_ref(),
-        progress.as_ref(),
-    )
-    .await;
+        writer: run_writer.as_ref(),
+        progress: progress.as_ref(),
+    };
+
+    let result = run_snapshot_body(ctx, source, snapshot, fetched, &body_scope).await;
     match result {
-        Ok(outcome) => Ok(outcome),
+        Ok(outcome) => Ok(Some(outcome)),
         Err(error) => {
             fail_run(ctx, run_writer.as_ref(), run_id, &error).await;
             Err(error)
@@ -678,44 +764,73 @@ async fn run_snapshot(
     }
 }
 
+struct SnapshotBodyScope<'a> {
+    run_id: Option<i64>,
+    expire_candidate: bool,
+    writer: Option<&'a DbWriter>,
+    progress: Option<&'a ProgressReporter>,
+}
+
 async fn run_snapshot_body(
     ctx: &IngestContext,
     source: Source,
     snapshot: &Snapshot,
-    run_id: Option<i64>,
-    expire_candidate: bool,
-    writer: Option<&DbWriter>,
-    progress: Option<&ProgressReporter>,
+    fetched: FetchedSnapshot,
+    scope: &SnapshotBodyScope<'_>,
 ) -> Result<(RunCounts, Vec<ParseIssue>)> {
-    let bytes = fetch_snapshot(ctx, snapshot).await?;
-    if let Some(progress) = progress {
-        progress.set_phase(Phase::Parse).await;
-    }
-    let sha256 = sha256_hex(&bytes);
+    let bytes = fetched.bytes;
+    let cache = fetched.cache;
+    let result = async {
+        if let Some(progress) = scope.progress {
+            progress.set_phase(Phase::Parse).await;
+        }
+        let sha256 = sha256_hex(&bytes);
 
-    if let Some(run_id) = run_id {
-        ctx.writer()?.set_file_sha256(run_id, &sha256).await?;
-    }
+        if let Some(run_id) = scope.run_id {
+            ctx.writer()?.set_file_sha256(run_id, &sha256).await?;
+        }
 
-    if !ctx.options.dry_run && ctx.options.fixture_dir.is_none() && source.archives_raw() {
-        archive_snapshot(ctx, snapshot, &bytes, &sha256).await?;
-    }
+        if !ctx.options.dry_run && ctx.options.fixture_dir.is_none() && source.archives_raw() {
+            archive_snapshot(ctx, snapshot, &bytes, &sha256, ctx.options.force).await?;
+        }
 
-    let archive = RawArchive::from_bytes(snapshot, bytes, ctx.config.max_uncompressed_bytes)?;
-    let parsed = source.parse(&archive, ctx)?;
-    run_parsed_in_run(
-        ctx,
-        snapshot,
-        run_id,
-        parsed,
-        expire_candidate,
-        writer,
-        progress,
-    )
-    .await
+        let archive = RawArchive::from_bytes(snapshot, bytes, ctx.config.max_uncompressed_bytes)?;
+        let parsed = source.parse(&archive, ctx)?;
+        run_parsed_in_run(
+            ctx,
+            snapshot,
+            scope.run_id,
+            parsed,
+            scope.expire_candidate,
+            scope.writer,
+            scope.progress,
+        )
+        .await
+    }
+    .await;
+
+    match result {
+        Ok(outcome) => {
+            if let Some(meta) = &cache {
+                ctx.http.commit_cached_success(meta).await?;
+            }
+            Ok(outcome)
+        }
+        Err(error) => {
+            if let Some(meta) = &cache
+                && let Err(cache_error) = ctx
+                    .http
+                    .record_processing_error(meta, "snapshot processing failed")
+                    .await
+            {
+                tracing::error!(%cache_error, "failed to record snapshot processing error");
+            }
+            Err(error)
+        }
+    }
 }
 
-async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Bytes> {
+async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<FetchSnapshot> {
     if let Some(directory) = &ctx.options.fixture_dir {
         let path = fixture_path(directory, snapshot)?;
         let bytes = tokio::fs::read(&path).await.map_err(|error| {
@@ -724,10 +839,64 @@ async fn fetch_snapshot(ctx: &IngestContext, snapshot: &Snapshot) -> Result<Byte
                 format!("failed to read fixture {}: {error}", path.display()),
             ))
         })?;
-        return Ok(Bytes::from(bytes));
+        return Ok(FetchSnapshot::Downloaded(FetchedSnapshot {
+            bytes: Bytes::from(bytes),
+            cache: None,
+        }));
     }
 
-    ctx.http.get_bytes(&snapshot.resource_url).await
+    let source_key = snapshot.source.as_str();
+    let request_key =
+        download_request_key(source_key, &snapshot.dataset_id, &snapshot.resource_url);
+    let first = if ctx.options.force {
+        ctx.http
+            .get_cached_bytes_force(source_key, &request_key, &snapshot.resource_url, true)
+            .await?
+    } else {
+        ctx.http
+            .get_cached_bytes(source_key, &request_key, &snapshot.resource_url, true)
+            .await?
+    };
+    match first {
+        CachedBytes::Modified { bytes, meta } => Ok(FetchSnapshot::Downloaded(FetchedSnapshot {
+            bytes,
+            cache: meta,
+        })),
+        CachedBytes::NotModified { .. } => {
+            if !ctx.options.force {
+                return Ok(FetchSnapshot::NotModified);
+            }
+            // --force still sends the conditional request first; when it gets
+            // a 304 it re-fetches unconditionally (ignoring the content hash)
+            // to obtain the body and repeat the explicit PUT/ingest.
+            match ctx
+                .http
+                .get_cached_bytes_force(source_key, &request_key, &snapshot.resource_url, false)
+                .await?
+            {
+                CachedBytes::Modified { bytes, meta } => {
+                    Ok(FetchSnapshot::Downloaded(FetchedSnapshot {
+                        bytes,
+                        cache: meta,
+                    }))
+                }
+                CachedBytes::NotModified { .. } => {
+                    ctx.http
+                        .record_cache_error(
+                            source_key,
+                            &request_key,
+                            ErrorStatus::Error,
+                            "unexpected 304 to unconditional download",
+                            Some(Utc::now() + chrono::Duration::seconds(300)),
+                        )
+                        .await?;
+                    Err(IngestError::Http(
+                        "download returned 304 to an unconditional request".to_string(),
+                    ))
+                }
+            }
+        }
+    }
 }
 
 fn fixture_path(directory: &Path, snapshot: &Snapshot) -> Result<PathBuf> {
@@ -773,6 +942,7 @@ async fn archive_snapshot(
     snapshot: &Snapshot,
     bytes: &Bytes,
     sha256: &str,
+    force: bool,
 ) -> Result<()> {
     let store = ctx.store.as_ref().ok_or_else(|| {
         IngestError::Config(
@@ -781,14 +951,15 @@ async fn archive_snapshot(
         )
     })?;
 
-    let key = store.put_raw(snapshot, bytes.clone()).await?;
+    let outcome = store.put_raw_dedup(snapshot, bytes.clone(), force).await?;
     store
-        .put_manifest(
+        .put_manifest_dedup(
             snapshot,
-            &key,
+            &outcome.key,
             sha256,
             bytes.len() as u64,
             content_type(&snapshot.format),
+            force,
         )
         .await?;
     Ok(())

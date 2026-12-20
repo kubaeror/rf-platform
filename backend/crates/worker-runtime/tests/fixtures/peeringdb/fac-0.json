@@ -1,0 +1,132 @@
+{
+  "data": [
+    {
+      "id": 10,
+      "org_id": 1,
+      "org_name": "Test Org PL",
+      "name": "Test Data Center A",
+      "city": "Warszawa",
+      "country": "PL",
+      "latitude": 52.2297,
+      "longitude": 21.0122,
+      "net_count": 2,
+      "ix_count": 1,
+      "carrier_count": 0,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 11,
+      "org_id": 2,
+      "org_name": "Test Org DE",
+      "name": "Test Berlin Colocation",
+      "city": "Berlin",
+      "country": "DE",
+      "latitude": 52.52,
+      "longitude": 13.405,
+      "net_count": 1,
+      "ix_count": 0,
+      "carrier_count": 0,
+      "status": "pending",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 12,
+      "org_id": 3,
+      "org_name": "US Org",
+      "name": "US Data Center",
+      "city": "New York",
+      "country": "US",
+      "latitude": 40.7128,
+      "longitude": -74.006,
+      "net_count": 1,
+      "ix_count": 0,
+      "carrier_count": 1,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 13,
+      "org_id": 4,
+      "org_name": "Test Carrier Org",
+      "name": "Test Carrier PoP",
+      "city": "Kraków",
+      "country": "PL",
+      "latitude": 50.0647,
+      "longitude": 19.945,
+      "net_count": 0,
+      "ix_count": 0,
+      "carrier_count": 1,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "raw": "raw-secret-blob"
+    },
+    {
+      "id": 14,
+      "org_id": 1,
+      "org_name": "Test Org PL",
+      "name": "Test Unknown Coords",
+      "city": "Gdańsk",
+      "country": "PL",
+      "latitude": null,
+      "longitude": null,
+      "net_count": 0,
+      "ix_count": 0,
+      "carrier_count": 0,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test",
+      "tech_phone": "+48000",
+      "address1": "21715 Filigree Ct",
+      "ipaddr4": "192.0.2.10",
+      "ipaddr6": "2001:db8::10",
+      "notes": "private notes",
+      "poc": {
+        "email": "secret@example.test"
+      },
+      "raw": "raw-secret-blob"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

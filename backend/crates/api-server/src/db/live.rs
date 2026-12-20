@@ -104,14 +104,9 @@ const SONDE_POSITIONS_SQL: &str = "\
 
 /// Worker catalog rows joined with their latest heartbeat.
 ///
-/// `age_seconds` and `healthy` keep the same freshness rule as the 6b health
-/// loop. A worker without a successful run is unknown, except when its first run
-/// already ended `FAILED` or `DEGRADED`, which is unhealthy and must alert. A
-/// recent success is fresh regardless of the row's status, matching the 6b
-/// health loop, so a `DEGRADED` worker that just succeeded stays healthy. A
-/// NULL or non-positive `expected_interval_secs` otherwise means unknown health.
-/// `expected_interval_secs` is still coalesced to zero for display so the UI can
-/// render a missing cadence.
+/// `age_seconds` and `healthy` are derived in Rust by [`worker_health`] using
+/// the caller's clock, so `/admin/workers` and `/admin/slo` share one rule and
+/// tests can inject a deterministic `now`.
 ///
 /// The join is a FULL OUTER JOIN: a catalog row without a heartbeat still
 /// appears (`has_run = false`), and an unseeded heartbeat does not disappear
@@ -123,7 +118,7 @@ const WORKER_SUMMARY_SELECT: &str = "\
            x.needs_secrets, x.secret_env_prefix, x.retention_days, x.status, \
            x.expected_interval_secs, x.last_started_at, x.last_finished_at, \
            x.last_success_at, x.last_error, x.items_seen, x.items_changed, \
-           x.age_seconds, x.healthy, x.has_run, x.has_catalog \
+           x.has_run, x.has_catalog \
     FROM ( \
         SELECT COALESCE(w.worker, h.worker) AS worker, \
                w.source_key, s.name AS source_name, \
@@ -145,25 +140,42 @@ const WORKER_SUMMARY_SELECT: &str = "\
                h.last_error, \
                COALESCE(h.items_seen, 0) AS items_seen, \
                COALESCE(h.items_changed, 0) AS items_changed, \
-               CASE WHEN h.last_success_at IS NULL THEN NULL \
-                    ELSE floor(extract(epoch FROM now() - h.last_success_at))::bigint \
-               END AS age_seconds, \
-               CASE \
-                   WHEN h.last_success_at IS NULL \
-                        AND h.status IN ('FAILED', 'DEGRADED') THEN FALSE \
-                   WHEN h.last_success_at IS NULL THEN NULL \
-                   WHEN h.expected_interval_secs IS NULL \
-                        OR h.expected_interval_secs <= 0 THEN NULL \
-                   WHEN floor(extract(epoch FROM now() - h.last_success_at)) \
-                        <= h.expected_interval_secs * 2 + 60 THEN TRUE \
-                   ELSE FALSE \
-               END AS healthy, \
                (h.worker IS NOT NULL) AS has_run, \
                (w.worker IS NOT NULL) AS has_catalog \
         FROM worker_catalog w \
         FULL OUTER JOIN worker_heartbeats h ON h.worker = w.worker \
         LEFT JOIN source_catalog s ON s.key = w.source_key \
     ) x";
+
+/// Shared worker health evaluation for `/admin/workers` and `/admin/slo`.
+///
+/// Keeps the 6b health-loop rule: a worker without a successful run is
+/// unknown, except when its first run already ended `FAILED` or `DEGRADED`,
+/// which is unhealthy and must alert. A recent success is fresh regardless of
+/// the row's status, so a `DEGRADED` worker that just succeeded stays healthy.
+/// A NULL or non-positive `expected_interval_secs` otherwise means unknown
+/// health. A success is fresh while its age is at most
+/// `expected_interval_secs * 2 + 60`.
+pub fn worker_health(
+    last_success_at: Option<DateTime<Utc>>,
+    expected_interval_secs: i32,
+    status: &str,
+    now: DateTime<Utc>,
+) -> (Option<i64>, Option<bool>) {
+    let age_seconds =
+        last_success_at.map(|success| (now - success).num_milliseconds().div_euclid(1000));
+
+    let healthy = match last_success_at {
+        None if matches!(status, "FAILED" | "DEGRADED") => Some(false),
+        None => None,
+        Some(_) if expected_interval_secs <= 0 => None,
+        Some(_) => {
+            Some(age_seconds.is_some_and(|age| age <= i64::from(expected_interval_secs) * 2 + 60))
+        }
+    };
+
+    (age_seconds, healthy)
+}
 
 /// The newest `worker_runs` rows for one worker.
 const WORKER_RUNS_SQL: &str = "\
@@ -178,7 +190,7 @@ const WORKER_RUNS_SQL: &str = "\
 ///
 /// `UNCATEGORIZED` is an API fallback for heartbeat-only rows, not a database
 /// catalog value.
-pub const WORKER_CATEGORIES: [&str; 15] = [
+pub const WORKER_CATEGORIES: [&str; 16] = [
     "UKE_PL",
     "UKE_OPEN_DATA",
     "EXTERNAL_STATIC",
@@ -193,11 +205,12 @@ pub const WORKER_CATEGORIES: [&str; 15] = [
     "MARITIME",
     "SPECTRUM",
     "CELLULAR",
+    "NETWORK_INFRA",
     "UNCATEGORIZED",
 ];
 
 /// Data-category labels accepted by `GET /api/v1/admin/workers?data_category=`.
-pub const WORKER_DATA_CATEGORIES: [&str; 23] = [
+pub const WORKER_DATA_CATEGORIES: [&str; 27] = [
     "STATIONS",
     "NETWORK_SITES",
     "REGISTRY",
@@ -220,6 +233,10 @@ pub const WORKER_DATA_CATEGORIES: [&str; 23] = [
     "MARITIME",
     "SPECTRUM",
     "CELL_SITES",
+    "NETWORK_CITIES",
+    "NETWORK_FACILITIES",
+    "NETWORK_ROUTES",
+    "SUBMARINE_CABLES",
     "UNCATEGORIZED",
 ];
 
@@ -732,44 +749,49 @@ struct WorkerSummaryRow {
     last_error: Option<String>,
     items_seen: i64,
     items_changed: i64,
-    age_seconds: Option<i64>,
-    healthy: Option<bool>,
     has_run: bool,
     has_catalog: bool,
 }
 
-impl From<WorkerSummaryRow> for WorkerStatus {
-    fn from(row: WorkerSummaryRow) -> Self {
-        Self {
-            worker: row.worker,
-            source_key: row.source_key,
-            source_name: row.source_name,
-            category: row.category,
-            data_category: row.data_category,
-            worker_kind: row.worker_kind,
-            fetch_mode: row.fetch_mode,
-            deployment_kind: row.deployment_kind,
-            health_mode: row.health_mode,
-            endpoint: redact_endpoint(row.endpoint.as_deref()),
-            schedule: row.schedule,
-            priority: row.priority,
-            enabled: row.enabled,
-            needs_network: row.needs_network,
-            needs_secrets: row.needs_secrets,
-            secret_env_prefix: row.secret_env_prefix,
-            retention_days: row.retention_days,
-            status: row.status,
-            expected_interval_secs: row.expected_interval_secs,
-            last_started_at: row.last_started_at,
-            last_finished_at: row.last_finished_at,
-            last_success_at: row.last_success_at,
-            last_error: row.last_error,
-            items_seen: row.items_seen,
-            items_changed: row.items_changed,
-            age_seconds: row.age_seconds,
-            healthy: row.healthy,
-            has_run: row.has_run,
-            has_catalog: row.has_catalog,
+impl WorkerSummaryRow {
+    fn into_status(self, now: DateTime<Utc>) -> WorkerStatus {
+        let (age_seconds, healthy) = worker_health(
+            self.last_success_at,
+            self.expected_interval_secs,
+            &self.status,
+            now,
+        );
+
+        WorkerStatus {
+            worker: self.worker,
+            source_key: self.source_key,
+            source_name: self.source_name,
+            category: self.category,
+            data_category: self.data_category,
+            worker_kind: self.worker_kind,
+            fetch_mode: self.fetch_mode,
+            deployment_kind: self.deployment_kind,
+            health_mode: self.health_mode,
+            endpoint: redact_endpoint(self.endpoint.as_deref()),
+            schedule: self.schedule,
+            priority: self.priority,
+            enabled: self.enabled,
+            needs_network: self.needs_network,
+            needs_secrets: self.needs_secrets,
+            secret_env_prefix: self.secret_env_prefix,
+            retention_days: self.retention_days,
+            status: self.status,
+            expected_interval_secs: self.expected_interval_secs,
+            last_started_at: self.last_started_at,
+            last_finished_at: self.last_finished_at,
+            last_success_at: self.last_success_at,
+            last_error: self.last_error,
+            items_seen: self.items_seen,
+            items_changed: self.items_changed,
+            age_seconds,
+            healthy,
+            has_run: self.has_run,
+            has_catalog: self.has_catalog,
         }
     }
 }
@@ -1167,6 +1189,15 @@ pub async fn list_workers(
     pool: &PgPool,
     filters: &WorkerFilters,
 ) -> Result<WorkersResponse, ApiError> {
+    list_workers_at(pool, filters, Utc::now()).await
+}
+
+/// Same as [`list_workers`] with an injected clock for deterministic health.
+pub(crate) async fn list_workers_at(
+    pool: &PgPool,
+    filters: &WorkerFilters,
+    now: DateTime<Utc>,
+) -> Result<WorkersResponse, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(WORKER_SUMMARY_SELECT);
     query.push(" WHERE TRUE");
     push_worker_filters(&mut query, filters);
@@ -1179,7 +1210,7 @@ pub async fn list_workers(
         .map_err(|error| query_error("worker list", error))?;
 
     Ok(WorkersResponse {
-        workers: rows.into_iter().map(WorkerStatus::from).collect(),
+        workers: rows.into_iter().map(|row| row.into_status(now)).collect(),
     })
 }
 
@@ -1288,7 +1319,8 @@ async fn fetch_worker_summary(
         .await
         .map_err(|error| query_error("worker detail", error))?;
 
-    Ok(row.map(WorkerStatus::from))
+    let now = Utc::now();
+    Ok(row.map(|row| row.into_status(now)))
 }
 
 async fn repeater_count(pool: &PgPool, filters: &RepeaterFilters) -> Result<i64, ApiError> {
@@ -1631,6 +1663,43 @@ mod tests {
         );
         assert_eq!(redact_endpoint(Some("not a url")), None);
         assert_eq!(redact_endpoint(None), None);
+    }
+
+    #[test]
+    fn worker_health_keeps_the_shared_interval_plus_grace_rule() {
+        use chrono::{Duration, TimeZone};
+
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 14, 12, 0, 0)
+            .single()
+            .expect("valid timestamp");
+
+        assert_eq!(
+            worker_health(Some(now - Duration::seconds(300)), 120, "OK", now),
+            (Some(300), Some(true)),
+            "exactly 2*interval+60 is still healthy"
+        );
+        assert_eq!(
+            worker_health(Some(now - Duration::seconds(301)), 120, "OK", now),
+            (Some(301), Some(false))
+        );
+        assert_eq!(
+            worker_health(Some(now - Duration::seconds(30)), 60, "DEGRADED", now),
+            (Some(30), Some(true)),
+            "a recent success stays healthy regardless of status"
+        );
+        assert_eq!(
+            worker_health(None, 60, "FAILED", now),
+            (None, Some(false)),
+            "a failed first run is unhealthy"
+        );
+        assert_eq!(worker_health(None, 60, "RUNNING", now), (None, None));
+        assert_eq!(
+            worker_health(Some(now - Duration::seconds(30)), 0, "OK", now),
+            (Some(30), None),
+            "a non-positive cadence is unknown"
+        );
+        assert_eq!(worker_health(None, 0, "UNKNOWN", now), (None, None));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! Two source-gated surfaces are built from `infra_atlas_probe`:
 //!
 //! - `/api/infra/v1/sources` lists RIPE Atlas (enabled/approved) and the
-//!   disabled/pending PeeringDB seed with freshness and current row counts;
+//!   approved/enabled PeeringDB catalog entry (no rows yet) with freshness
+//!   and current row counts;
 //! - `/api/infra/v1/probes` lists active probes, defaulting to connected
 //!   probes in Poland, with status/country/bbox/search/pagination filters.
 //!
@@ -97,8 +98,9 @@ impl Default for ProbeFilters {
 }
 
 /// Lists the two C13a infrastructure sources in display order. Rows come from
-/// `source_catalog` even while disabled, so the UI can show the pending
-/// PeeringDB seed without exposing any data.
+/// `source_catalog`, so the UI can show the PeeringDB catalog entry (approved
+/// on its AUP basis but without any data rows) without exposing internal
+/// consent metadata.
 pub async fn list_sources(pool: &PgPool) -> Result<InfraSourcesResponse, ApiError> {
     let rows = sqlx::query_as::<_, InfraSourceRow>(SOURCE_SELECT)
         .fetch_all(pool)
@@ -173,7 +175,7 @@ async fn probe_count(pool: &PgPool, filters: &ProbeFilters) -> Result<i64, ApiEr
 
 const SOURCE_SELECT: &str = "\
     SELECT s.key, s.name, s.license, s.attribution, s.terms_url, s.enabled,
-           s.license_status, s.data_freshness,
+           s.license_status, s.consent_required, s.data_freshness,
            f.last_success_at, f.last_attempt_at,
            COALESCE(f.stale, false)
              OR f.last_success_at IS NULL
@@ -220,6 +222,7 @@ struct InfraSourceRow {
     terms_url: Option<String>,
     enabled: bool,
     license_status: String,
+    consent_required: bool,
     data_freshness: String,
     last_success_at: Option<DateTime<Utc>>,
     last_attempt_at: Option<DateTime<Utc>>,
@@ -240,6 +243,7 @@ impl From<InfraSourceRow> for InfraSource {
             terms_url: row.terms_url,
             enabled: row.enabled,
             license_status: row.license_status,
+            consent_required: row.consent_required,
             data_freshness: row.data_freshness,
             last_success_at: row.last_success_at,
             last_attempt_at: row.last_attempt_at,

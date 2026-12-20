@@ -14,27 +14,77 @@
 # verification warning. Set BACKUP_HEALTHCHECK_URL to a separate
 # healthcheck URL for this job (one per backup job; never reuse the PostGIS
 # URL) so an external monitor alerts when either backup stops running. A failed
-# ping only warns because the backup itself already succeeded.
-# shellcheck disable=SC2086
+# ping only warns because the backup itself already succeeded. After the local
+# write or S3 upload+verify succeeds, the script appends one SUCCESS row with
+# the archive size to `backup_runs` through lib-status.sh (using
+# BACKUP_DATABASE_URL as rf_backup); failures append FAILED with a bounded,
+# URL/password-redacted error and still exit non-zero. Status recording is
+# warning-only/fail-open.
+# shellcheck disable=SC1091,SC2086,SC2154
 set -euo pipefail
 umask 077
 
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+lib_db=""
+for candidate in \
+  "$script_dir/lib-db.sh" \
+  /usr/local/lib/rf/lib-db.sh \
+  "$script_dir/../../scripts/lib-db.sh"; do
+  if [[ -f "$candidate" ]]; then
+    lib_db="$candidate"
+    break
+  fi
+done
+if [[ -z "$lib_db" ]]; then
+  echo "backup-seaweedfs: could not find lib-db.sh" >&2
+  exit 1
+fi
+# shellcheck source=lib-db.sh
+source "$lib_db"
+
+lib_status=""
+for candidate in "$script_dir/lib-status.sh" /usr/local/lib/rf/lib-status.sh; do
+  if [[ -f "$candidate" ]]; then
+    lib_status="$candidate"
+    break
+  fi
+done
+if [[ -z "$lib_status" ]]; then
+  echo "backup-seaweedfs: could not find lib-status.sh" >&2
+  exit 1
+fi
+# shellcheck source=lib-status.sh
+source "$lib_status"
+
+backup_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+backup_finished_at=""
+backup_recorded=0
+backup_error=""
+tmp_dir=""
+local_partial=""
+
 fail() {
+  backup_error="$*"
   echo "seaweedfs backup failed: $*" >&2
   exit 1
 }
 
-: "${SEAWEEDFS_DATA_DIR:=/data}"
-
-tmp_root="${TMPDIR:-/tmp}"
-mkdir -p "$tmp_root"
-tmp_dir="$(mktemp -d "$tmp_root/rf-seaweedfs-backup.XXXXXX")"
-local_partial=""
-
 cleanup() {
   local status=$?
+  set +e
   trap - EXIT INT TERM
-  rm -rf "$tmp_dir"
+  if (( status != 0 && backup_recorded == 0 )); then
+    backup_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local error_message="$backup_error"
+    if [[ -z "$error_message" ]]; then
+      error_message="seaweedfs backup failed with exit status $status"
+    fi
+    record_backup_run SEAWEEDFS FAILED "$backup_started_at" \
+      "$backup_finished_at" "" "$error_message" || true
+  fi
+  if [[ -n "$tmp_dir" ]]; then
+    rm -rf "$tmp_dir"
+  fi
   if [[ -n "$local_partial" ]]; then
     rm -f "$local_partial"
   fi
@@ -43,6 +93,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+: "${SEAWEEDFS_DATA_DIR:=/data}"
+
+tmp_root="${TMPDIR:-/tmp}"
+mkdir -p "$tmp_root"
+tmp_dir="$(mktemp -d "$tmp_root/rf-seaweedfs-backup.XXXXXX")"
 
 [[ -d "$SEAWEEDFS_DATA_DIR" ]] || fail "SEAWEEDFS_DATA_DIR is not a directory: $SEAWEEDFS_DATA_DIR"
 
@@ -62,6 +118,10 @@ archive="$tmp_dir/$object_name"
 # unpacked with `tar -C /data -xzf ...` without a leading directory component.
 tar -C "$SEAWEEDFS_DATA_DIR" -czf "$archive" .
 [[ -s "$archive" ]] || fail "tar produced an empty archive"
+# Measure the archive now while it is readable; a mocked/offline S3 verifier may
+# deliberately make the source unreadable after upload to prove verification
+# uses ContentLength rather than re-reading the whole file.
+archive_size_bytes="$(wc -c <"$archive" | tr -d '[:space:]')"
 
 # Upload with a full-object CRC32 so the endpoint stores a checksum the
 # verifier can compare. SeaweedFS and older gateways may reject checksum
@@ -203,5 +263,10 @@ if [[ -n "${BACKUP_HEALTHCHECK_URL:-}" ]]; then
   curl -fsS --max-time 10 "$BACKUP_HEALTHCHECK_URL" >/dev/null ||
     echo "backup healthcheck ping failed (seaweedfs backup succeeded)" >&2
 fi
+
+backup_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+record_backup_run SEAWEEDFS SUCCESS "$backup_started_at" "$backup_finished_at" \
+  "$archive_size_bytes" ""
+backup_recorded=1
 
 echo "seaweedfs backup completed"

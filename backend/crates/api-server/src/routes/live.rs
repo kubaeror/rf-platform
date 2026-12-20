@@ -115,7 +115,7 @@ pub async fn get_summary(
 }
 
 /// Live endpoints do not support time travel.
-fn reject_as_of(as_of: Option<&str>) -> Result<(), ApiError> {
+pub(crate) fn reject_as_of(as_of: Option<&str>) -> Result<(), ApiError> {
     if as_of.is_some() {
         return Err(ApiError::bad_request(
             "as_of is not supported for live data",

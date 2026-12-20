@@ -15,6 +15,14 @@ pub enum IngestError {
     #[error("storage error: {0}")]
     Storage(String),
 
+    /// The per-source fetch budget or minimum interval denied a request.
+    #[error("fetch budget error: {0}")]
+    Budget(String),
+
+    /// The shared HTTP fetch cache failed.
+    #[error("fetch cache error: {0}")]
+    Cache(String),
+
     /// A database operation failed.
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),

@@ -1,0 +1,3 @@
+collector,peer_asn,prefix,origin_asn,as_path,observed_at
+route-views2,64500,203.0.113.0/24,64501,64500 64501,2026-12-18T12:00:00Z
+rrc00,64502,2001:db8::/32,64502,64502,2026-12-18T12:05:00Z

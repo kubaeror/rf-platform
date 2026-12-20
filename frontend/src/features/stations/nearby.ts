@@ -1,5 +1,8 @@
 /** Display helpers for the station “W pobliżu” panel. */
 
+import { formatDistanceKm, KM_PER_MILE } from '@/lib/format'
+import type { DistanceUnit } from '@/types/api'
+
 const KILOMETRE_FORMAT = new Intl.NumberFormat('pl-PL', {
   maximumFractionDigits: 1,
 })
@@ -29,11 +32,23 @@ export function nearbyKindLabel(kind: string): string {
 }
 
 /**
- * Round a distance for display: whole metres under 1 km, one decimal in km.
+ * Round a distance for display: whole metres under 1 km, one decimal in km,
+ * or miles when the user prefers mi.
  */
-export function formatNearbyDistance(distanceM: number): string {
+export function formatNearbyDistance(
+  distanceM: number,
+  unit: DistanceUnit = 'km',
+): string {
   if (!Number.isFinite(distanceM) || distanceM < 0) {
     return '—'
+  }
+
+  if (unit === 'mi') {
+    const miles = distanceM / (KM_PER_MILE * 1000)
+    if (miles > 0 && miles < 0.1) {
+      return '<0,1 mi'
+    }
+    return formatDistanceKm(distanceM / 1000, 'mi')
   }
 
   if (distanceM < 1000) {
@@ -44,6 +59,9 @@ export function formatNearbyDistance(distanceM: number): string {
 }
 
 /** Format the search radius in the empty-state sentence. */
-export function formatNearbyRadius(radiusM: number): string {
-  return formatNearbyDistance(radiusM)
+export function formatNearbyRadius(
+  radiusM: number,
+  unit: DistanceUnit = 'km',
+): string {
+  return formatNearbyDistance(radiusM, unit)
 }

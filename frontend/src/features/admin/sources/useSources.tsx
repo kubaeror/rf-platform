@@ -355,6 +355,11 @@ export function useUpdateSourceEnabled() {
     onSuccess: (_updated, { key }) => {
       void queryClient.invalidateQueries({ queryKey: ['admin-sources'] })
       void queryClient.invalidateQueries({ queryKey: ['admin-source', key] })
+      // Source gates (BTS_MATCH, OPENCELLID, ...) shape analytics snapshots
+      // and derived BTS reads.
+      void queryClient.invalidateQueries({ queryKey: ['analytics'] })
+      void queryClient.invalidateQueries({ queryKey: ['bts'] })
+      void queryClient.invalidateQueries({ queryKey: ['bts-detail'] })
     },
   })
 }

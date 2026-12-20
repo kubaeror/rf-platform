@@ -762,7 +762,7 @@ async fn satnogs_429_keeps_the_previous_snapshot(pool: PgPool) {
     assert_eq!(after, before, "a failed run writes nothing");
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache
-         WHERE source_key = 'SATNOGS' AND request_key LIKE '%/satellites/%'",
+         WHERE source_key = 'SATNOGS' AND request_key = 'satnogs:satellites'",
     )
     .fetch_one(&pool)
     .await

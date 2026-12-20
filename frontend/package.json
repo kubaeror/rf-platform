@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "size": "node scripts/check-frontend-size.mjs",
+    "test:size-budget": "node --test scripts/check-frontend-size.test.mjs",
     "lighthouse": "node scripts/run-lighthouse.mjs",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

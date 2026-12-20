@@ -14,7 +14,7 @@ use chrono::Utc;
 use crate::archive::{RawArchive, RawFile};
 use crate::bip::PlkClient;
 use crate::common::{Cell, decode_text, read_xlsx_sheets};
-use crate::dane::Snapshot;
+use crate::dane::{DiscoveryOutcome, Snapshot};
 use crate::db::DbWriter;
 use crate::drafts::{
     ParseContext, ParseIssue, ParseResult, ParsedData, PkpGsmRRow, PkpLineRow, ReferenceChannelRow,
@@ -46,12 +46,34 @@ const LINE_HEADER_MARKERS: [&str; 2] = ["nr linii", "nazwa"];
 const GSM_R_HEADER_MARKERS: [&str; 2] = ["nr linii", "wersja wzorca gsm-r"];
 
 /// Discovers the PLK line and GSM-R snapshots.
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    let snapshots = PlkClient::new().discover(&ctx.http).await?;
-    Ok(snapshots
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    let client = plk_client(ctx);
+    match client.discover_cached(&ctx.http).await? {
+        DiscoveryOutcome::Snapshots(snapshots) => Ok(DiscoveryOutcome::Snapshots(
+            snapshots
+                .into_iter()
+                .filter(|snapshot| matches!(snapshot.dataset_id.as_str(), PKP_LINES | PKP_GSM_R))
+                .collect(),
+        )),
+        DiscoveryOutcome::NotModified => Ok(DiscoveryOutcome::NotModified),
+    }
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    Ok(plk_client(ctx)
+        .discover_fresh(&ctx.http)
+        .await?
         .into_iter()
         .filter(|snapshot| matches!(snapshot.dataset_id.as_str(), PKP_LINES | PKP_GSM_R))
         .collect())
+}
+
+fn plk_client(ctx: &IngestContext) -> PlkClient {
+    match &ctx.config.plk_page_url {
+        Some(url) => PlkClient::with_page_url(url.clone()),
+        None => PlkClient::new(),
+    }
 }
 
 /// Parses a PKP snapshot by its dataset identifier.

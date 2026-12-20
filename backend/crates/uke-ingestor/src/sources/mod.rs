@@ -15,7 +15,7 @@ use chrono::Utc;
 use clap::ValueEnum;
 
 use crate::archive::RawArchive;
-use crate::dane::Snapshot;
+use crate::dane::{DiscoveryOutcome, Snapshot};
 use crate::drafts::{ParseContext, ParseResult};
 use crate::error::Result;
 use crate::pipeline::IngestContext;
@@ -131,8 +131,8 @@ impl Source {
         }
     }
 
-    /// Discovers the snapshots published for this source.
-    pub async fn discover(self, ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    /// Discovers the snapshots published for this source using `fetch_cache`.
+    pub async fn discover(self, ctx: &IngestContext) -> Result<DiscoveryOutcome> {
         match self {
             Self::Rrl => rrl::discover(ctx).await,
             Self::Radiolink => radiolink::discover(ctx).await,
@@ -144,6 +144,23 @@ impl Source {
             Self::Gsm => gsm::discover(ctx).await,
             Self::Pkp => pkp::discover(ctx).await,
             Self::Registry => registry::discover(ctx).await,
+        }
+    }
+
+    /// Unconditional discovery fallback when a 304 cannot be mapped back to a
+    /// previously successful snapshot.
+    pub async fn discover_fresh(self, ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+        match self {
+            Self::Rrl => rrl::discover_fresh(ctx).await,
+            Self::Radiolink => radiolink::discover_fresh(ctx).await,
+            Self::Pwp => pwp::discover_fresh(ctx).await,
+            Self::BroadcastRadio => broadcast::discover_fresh(ctx).await,
+            Self::BroadcastTv => tv::discover_fresh(ctx).await,
+            Self::Amateur => amateur::discover_fresh(ctx).await,
+            Self::Airport => airport::discover_fresh(ctx).await,
+            Self::Gsm => gsm::discover_fresh(ctx).await,
+            Self::Pkp => pkp::discover_fresh(ctx).await,
+            Self::Registry => registry::discover_fresh(ctx).await,
         }
     }
 

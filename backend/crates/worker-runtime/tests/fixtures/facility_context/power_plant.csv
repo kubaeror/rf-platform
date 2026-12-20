@@ -1,0 +1,3 @@
+facility_ref,distance_km,period_year,nearest_plant_id
+fac:alpha,8.4,2021,plant-syn-001
+fac:beta,12.5,,plant-syn-002

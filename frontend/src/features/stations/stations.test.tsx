@@ -40,6 +40,7 @@ import type {
 
 import { exportChirp } from '../chirp/exportChirp'
 import { AnalysisPanel } from '../map/AnalysisPanel'
+import { PreferencesProvider } from '@/features/preferences/PreferencesProvider'
 import { StationPanel } from './StationPanel'
 
 const virtualizer = vi.hoisted(() => ({
@@ -715,6 +716,107 @@ describe('StationList', () => {
       await screen.findByRole('heading', { name: 'Alpha FM' }),
     ).toBeInTheDocument()
   })
+
+  it('exports the current list filters, map bbox and as_of', async () => {
+    const exportRequests: URL[] = []
+    server.use(
+      stationListHandler(() => page([makeStation()])),
+      http.get('/api/v1/export/stations', ({ request }) => {
+        exportRequests.push(new URL(request.url))
+        return new HttpResponse('{"type":"FeatureCollection","features":[]}', {
+          headers: {
+            'content-type': 'application/geo+json',
+            'content-disposition':
+              'attachment; filename="rf-stations-20260930.geojson"',
+          },
+        })
+      }),
+    )
+    seedRenderedMapUi({
+      asOf: '2026-09-30',
+      mapView: {
+        lat: 52,
+        lon: 19,
+        zoom: 6,
+        bbox: '14,49,24.2,54.9',
+      },
+    })
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Alpha FM')
+    await chooseOption(user, 'Rodzaj stacji', 'Stacja bazowa')
+    await chooseOption(user, 'Status', 'Aktywna')
+    await chooseOption(user, 'Źródło', 'Rejestr RRL (UKE)')
+
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'GeoJSON' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(1)
+    })
+    const params = exportRequests[0]!.searchParams
+    expect(params.get('format')).toBe('geojson')
+    expect(params.get('kind')).toBe('FB')
+    expect(params.get('status')).toBe('ACTIVE')
+    expect(params.get('source_type')).toBe('RRL')
+    expect(params.get('bbox')).toBe('14,49,24.2,54.9')
+    expect(params.get('as_of')).toBe('2026-09-30')
+    expect(toast.success).toHaveBeenCalledWith('Wyeksportowano plik GeoJSON')
+  })
+
+  it('falls back to Poland bounds and drops bbox while searching', async () => {
+    const listRequests: URL[] = []
+    const exportRequests: URL[] = []
+    server.use(
+      stationListHandler(() => page([makeStation()]), listRequests),
+      http.get('/api/v1/export/stations', ({ request }) => {
+        exportRequests.push(new URL(request.url))
+        return new HttpResponse('id,station_name\n', {
+          headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition':
+              'attachment; filename="rf-stations-20261214.csv"',
+          },
+        })
+      }),
+    )
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByText('Alpha FM')
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'CSV' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(1)
+    })
+    expect(exportRequests[0]!.searchParams.get('bbox')).toBe(
+      '14.1,49,24.2,54.9',
+    )
+
+    await user.type(screen.getByLabelText('Szukaj stacji'), 'Alpha')
+    await waitFor(
+      () => {
+        expect(
+          listRequests.some(
+            (url) => url.searchParams.get('q') === 'Alpha',
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1500 },
+    )
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'CSV' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(2)
+    })
+    const params = exportRequests[1]!.searchParams
+    expect(params.get('q')).toBe('Alpha')
+    expect(params.has('bbox')).toBe(false)
+    expect(params.get('format')).toBe('csv')
+  })
 })
 
 describe('StationDetailPanel', () => {
@@ -782,6 +884,95 @@ describe('StationDetailPanel', () => {
     expect(screen.getByText('Odbiorcza')).toBeInTheDocument()
     expect(screen.getByText('Wygasła')).toBeInTheDocument()
     expect(screen.getAllByText('RRL').length).toBeGreaterThan(0)
+  })
+
+  it('applies frequency and distance preferences to channel frequency and coverage radius', async () => {
+    server.use(
+      http.get('/api/v1/me/preferences', () =>
+        HttpResponse.json({
+          toast_enabled: true,
+          sound_enabled: false,
+          default_map_query: null,
+          frequency_unit: 'ghz',
+          distance_unit: 'mi',
+          updated_at: '2026-12-14T12:00:00Z',
+        }),
+      ),
+      stationDetailHandler(() =>
+        makeDetail({
+          coverage_radius_km: 5,
+          channels: [
+            makeChannel({
+              freq_tx_hz: 2_400_000_000,
+              freq_rx_hz: 2_400_000_000,
+            }),
+          ],
+        }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderWithProviders(
+      <PreferencesProvider>
+        <StationPanel onFlyTo={vi.fn()} />
+      </PreferencesProvider>,
+    )
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getAllByText('2,4 GHz').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('3,1 mi').length).toBeGreaterThan(0)
+    })
+  })
+
+  it('shows external context links for a station with coordinates and hides them without a location', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    const { unmount } = renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    const section = screen.getByTestId('context-links')
+    expect(
+      within(section).getByRole('heading', {
+        level: 3,
+        name: 'Linki zewnętrzne',
+      }),
+    ).toBeInTheDocument()
+    const gpsjam = within(section).getByRole('link', {
+      name: 'GPSJam — zakłócenia GNSS (otwiera nową kartę)',
+    })
+    expect(gpsjam).toHaveAttribute(
+      'href',
+      'https://gpsjam.org/?lat=52.22970&lon=21.01220&z=10',
+    )
+    expect(gpsjam).toHaveAttribute('target', '_blank')
+    expect(gpsjam).toHaveAttribute('rel', 'noopener noreferrer')
+    for (const link of within(section).getAllByRole('link')) {
+      expect(link.getAttribute('href')).toMatch(/^https:\/\//)
+    }
+    unmount()
+
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location: null, location_name: null }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+    renderStationPanel()
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('context-links')).not.toBeInTheDocument()
   })
 
   it('uses DataTable cards for channels on narrow panels and keeps LOS accessible', async () => {
@@ -1135,6 +1326,50 @@ describe('StationDetailPanel', () => {
     expect(toast.success).toHaveBeenCalled()
   })
 
+  it('links to the printable report with as_of and exports the single station', async () => {
+    const exportRequests: URL[] = []
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+      http.get('/api/v1/export/stations', ({ request }) => {
+        exportRequests.push(new URL(request.url))
+        return new HttpResponse('<kml/>', {
+          headers: {
+            'content-type': 'application/vnd.google-earth.kml+xml',
+            'content-disposition':
+              'attachment; filename="rf-stations-20260930.kml"',
+          },
+        })
+      }),
+    )
+    seedRenderedMapUi({
+      selectedStationId: 'station-1',
+      asOf: '2026-09-30',
+    })
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    expect(
+      screen.getByRole('link', { name: 'Raport do druku' }),
+    ).toHaveAttribute(
+      'href',
+      '/stations/station-1/print?as_of=2026-09-30',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Eksportuj' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'KML' }))
+
+    await waitFor(() => {
+      expect(exportRequests).toHaveLength(1)
+    })
+    const params = exportRequests[0]!.searchParams
+    expect(params.get('format')).toBe('kml')
+    expect(params.get('q')).toBe('Alpha FM')
+    expect(params.get('as_of')).toBe('2026-09-30')
+    expect(toast.success).toHaveBeenCalledWith('Wyeksportowano plik KML')
+  })
+
   it('shows a not-found state when the detail returns 404', async () => {
     server.use(
       stationDetailHandler(() => notFound()),
@@ -1198,6 +1433,296 @@ describe('StationDetailPanel', () => {
     expect(
       screen.getByRole('heading', { name: 'New Snapshot' }),
     ).toBeInTheDocument()
+  })
+
+  it('renders the channel spectrum section alongside the textual channel table', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Widmo kanałów' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('img', {
+        name: 'Widmo kanałów: liczba kanałów 1, zakres 448,6875 MHz – 448,6875 MHz',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('chan-a')).toBeInTheDocument()
+  })
+
+  it('copies the formatted coordinates and as_of permalink with toast feedback', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({
+      selectedStationId: 'station-1',
+      asOf: '2026-09-30',
+    })
+
+    try {
+      renderStationPanel()
+
+      await screen.findByRole('heading', { name: 'Alpha FM' })
+      await user.click(
+        screen.getByRole('button', { name: 'Kopiuj współrzędne' }),
+      )
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          '52.2297, 21.0122 · KO02mf',
+        )
+        expect(toast.success).toHaveBeenCalledWith(
+          'Skopiowano współrzędne.',
+        )
+      })
+
+      await user.click(screen.getByRole('button', { name: 'Kopiuj link' }))
+      await waitFor(() => {
+        expect(writeText).toHaveBeenLastCalledWith(
+          `${window.location.origin}/map?as_of=2026-09-30&station=station-1&layers=stations`,
+        )
+        expect(toast.success).toHaveBeenCalledWith('Skopiowano link.')
+      })
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('reports clipboard failures with a Polish error toast', async () => {
+    const user = userEvent.setup()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockRejectedValue(new Error('denied')),
+      },
+    })
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    try {
+      renderStationPanel()
+
+      await screen.findByRole('heading', { name: 'Alpha FM' })
+      await user.click(screen.getByRole('button', { name: 'Kopiuj link' }))
+      await waitFor(() => {
+        expect(toast.error).toHaveBeenCalledWith(
+          'Nie udało się skopiować linku.',
+        )
+      })
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('disables coordinate copying when the station has no location', async () => {
+    server.use(
+      stationDetailHandler(() =>
+        makeDetail({ location: null, location_name: null }),
+      ),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    expect(
+      screen.getByRole('button', { name: 'Kopiuj współrzędne' }),
+    ).toBeDisabled()
+  })
+
+  it('adds and removes the station from the comparison with aria-pressed and a counter', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+    const user = userEvent.setup()
+
+    renderStationPanel()
+
+    await screen.findByRole('heading', { name: 'Alpha FM' })
+    const addButton = screen.getByRole('button', {
+      name: 'Dodaj do porównania',
+    })
+    expect(addButton).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByTestId('compare-count')).toHaveTextContent(
+      'W porównaniu: 0/3',
+    )
+
+    await user.click(addButton)
+    expect(getRenderedMapUi().compareStationIds).toEqual(['station-1'])
+    expect(getRenderedMapUi().compareStationLabels).toEqual({
+      'station-1': 'Alpha FM',
+    })
+    const removeButton = screen.getByRole('button', {
+      name: 'Usuń z porównania',
+    })
+    expect(removeButton).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('compare-count')).toHaveTextContent(
+      'W porównaniu: 1/3',
+    )
+
+    await user.click(removeButton)
+    expect(getRenderedMapUi().compareStationIds).toEqual([])
+    expect(
+      screen.getByRole('button', { name: 'Dodaj do porównania' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('links each history snapshot date to the map at that date', async () => {
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() =>
+        page(
+          [
+            makeHistory({ id: 2, snapshot_date: '2026-10-05' }),
+            makeHistory({ id: 1, snapshot_date: '2026-09-30' }),
+          ],
+          { total: 3 },
+        ),
+      ),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    renderStationPanel()
+
+    const history = await screen.findByTestId('station-history')
+    const links = await within(history).findAllByRole('link', {
+      name: 'Mapa z tego dnia',
+    })
+    expect(links).toHaveLength(2)
+    expect(links[0]).toHaveAttribute(
+      'href',
+      '/map?as_of=2026-10-05&station=station-1&layers=stations',
+    )
+    expect(links[1]).toHaveAttribute(
+      'href',
+      '/map?as_of=2026-09-30&station=station-1&layers=stations',
+    )
+    expect(
+      within(history).getByRole('button', {
+        name: 'Wczytaj starsze zmiany',
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it('opens the watchdog dialog from station detail and creates a station watchdog', async () => {
+    let posted: Record<string, unknown> | null = null
+    const webhook =
+      'https://discord.com/api/webhooks/123456789012345678/token'
+
+    server.use(
+      stationDetailHandler(() => makeDetail()),
+      stationHistoryHandler(() => page([])),
+      http.post('/api/v1/watchdogs', async ({ request }) => {
+        posted = (await request.json()) as Record<string, unknown>
+        return HttpResponse.json(
+          { id: 'watchdog-new', name: 'Obserwuj Alpha FM' },
+          { status: 201 },
+        )
+      }),
+    )
+    seedRenderedMapUi({ selectedStationId: 'station-1' })
+
+    const user = userEvent.setup()
+    renderStationPanel()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Alpha FM' }),
+    ).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Obserwuj stację' }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Nowy watchdog',
+    })
+    expect(within(dialog).getByTestId('watchdog-station-target')).toHaveTextContent(
+      'Alpha FM',
+    )
+
+    for (const label of [
+      'Nowa stacja',
+      'Zmiana stacji',
+      'Wygaśnięcie stacji',
+      'Nowy kanał',
+      'Zmiana kanału',
+      'Wygaśnięcie kanału',
+    ]) {
+      expect(
+        within(dialog).getByRole('checkbox', { name: label }),
+      ).toBeChecked()
+    }
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Nowy BTS' }),
+    ).not.toBeChecked()
+    expect(
+      within(dialog).getByRole('checkbox', { name: 'Nowy przemiennik' }),
+    ).not.toBeChecked()
+
+    await user.click(
+      within(dialog).getByRole('checkbox', { name: 'Wygaśnięcie kanału' }),
+    )
+    await user.type(within(dialog).getByLabelText('Nazwa'), 'Obserwuj Alpha FM')
+    await user.type(within(dialog).getByLabelText('Adres docelowy'), webhook)
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Utwórz watchdoga' }),
+    )
+
+    await waitFor(() => {
+      expect(posted).toEqual({
+        name: 'Obserwuj Alpha FM',
+        channel_type: 'DISCORD_WEBHOOK',
+        target_endpoint: webhook,
+        center: null,
+        radius_meters: null,
+        teryt_code: null,
+        station_id: 'station-1',
+        bts_site_key: null,
+        freq_min_hz: null,
+        freq_max_hz: null,
+        event_types: [
+          'STATION_NEW',
+          'STATION_CHANGED',
+          'STATION_EXPIRED',
+          'CHANNEL_NEW',
+          'CHANNEL_CHANGED',
+        ],
+        is_active: true,
+        quiet_hours_start_min: null,
+        quiet_hours_end_min: null,
+        quiet_hours_timezone: 'Europe/Warsaw',
+        digest_enabled: false,
+        digest_hour: 8,
+      })
+    })
+    expect(toast.success).toHaveBeenCalledWith(
+      'Utworzono watchdog',
+      expect.objectContaining({
+        action: expect.objectContaining({
+          label: 'Przejdź do watchdogów',
+        }),
+      }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'Nowy watchdog' }),
+      ).not.toBeInTheDocument()
+    })
   })
 })
 

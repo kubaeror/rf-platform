@@ -132,10 +132,19 @@ SELECT id,
        ST_X(center_point::geometry) AS center_lon,
        radius_meters,
        teryt_code,
+       station_id,
+       bts_site_key,
+       satellite_norad_id,
        freq_min_hz,
        freq_max_hz,
        event_types,
-       is_active
+       is_active,
+       quiet_hours_start_min,
+       quiet_hours_end_min,
+       quiet_hours_timezone,
+       digest_enabled,
+       digest_hour,
+       last_digest_at
 FROM watchdogs
 WHERE is_active
   AND user_id IS NOT NULL
@@ -250,10 +259,19 @@ struct WatchdogDbRow {
     center_lon: Option<f64>,
     radius_meters: Option<i32>,
     teryt_code: Option<String>,
+    station_id: Option<Uuid>,
+    bts_site_key: Option<String>,
+    satellite_norad_id: Option<i64>,
     freq_min_hz: Option<i64>,
     freq_max_hz: Option<i64>,
     event_types: Vec<String>,
     is_active: bool,
+    quiet_hours_start_min: Option<i16>,
+    quiet_hours_end_min: Option<i16>,
+    quiet_hours_timezone: String,
+    digest_enabled: bool,
+    digest_hour: i16,
+    last_digest_at: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for WatchdogDbRow {
@@ -269,6 +287,9 @@ impl std::fmt::Debug for WatchdogDbRow {
             .field("center_lon", &self.center_lon)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
@@ -291,10 +312,19 @@ impl WatchdogDbRow {
             },
             radius_meters: self.radius_meters,
             teryt_code: self.teryt_code,
+            station_id: self.station_id,
+            bts_site_key: self.bts_site_key,
+            satellite_norad_id: self.satellite_norad_id,
             freq_min_hz: self.freq_min_hz,
             freq_max_hz: self.freq_max_hz,
             event_types: self.event_types,
             is_active: self.is_active,
+            quiet_hours_start_min: self.quiet_hours_start_min,
+            quiet_hours_end_min: self.quiet_hours_end_min,
+            quiet_hours_timezone: self.quiet_hours_timezone,
+            digest_enabled: self.digest_enabled,
+            digest_hour: self.digest_hour,
+            last_digest_at: self.last_digest_at,
         }
     }
 }
@@ -562,6 +592,7 @@ fn station_candidate(row: &StationHistoryRow, config: &Config) -> Option<AlertCa
         }),
         location,
         teryt_code,
+        station_id: Some(row.station_id),
         frequencies,
         change_id: row.id,
     })
@@ -651,6 +682,7 @@ fn channel_candidate(row: &ChannelHistoryRow, config: &Config) -> Option<AlertCa
         }),
         location,
         teryt_code: row.station_teryt_code.clone(),
+        station_id: Some(row.station_id),
         frequencies,
         change_id: row.id,
     })
@@ -726,6 +758,7 @@ fn repeater_candidate(row: &RepeaterHistoryRow, config: &Config) -> Option<Alert
         }),
         location,
         teryt_code: None,
+        station_id: None,
         frequencies,
         change_id: row.id,
     })
@@ -795,6 +828,7 @@ fn bts_candidate(row: &BtsEventRow, config: &Config) -> Option<AlertCandidate> {
         }),
         location,
         teryt_code: None,
+        station_id: None,
         frequencies: vec![],
         change_id: row.id,
     })
@@ -981,10 +1015,19 @@ mod tests {
             center: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         };
         let candidate = AlertCandidate {
             event_kind: EventKind::StationNew,
@@ -995,6 +1038,7 @@ mod tests {
             payload: json!({}),
             location: None,
             teryt_code: None,
+            station_id: None,
             frequencies: Vec::new(),
             change_id: 42,
         };
@@ -1057,10 +1101,19 @@ mod tests {
             center_lon: None,
             radius_meters: None,
             teryt_code: None,
+            station_id: None,
+            bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz: None,
             freq_max_hz: None,
             event_types: vec!["STATION_NEW".to_string()],
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         };
 
         let debug = format!("{row:?}");
@@ -1301,18 +1354,46 @@ mod tests {
         freq_min_hz: Option<i64>,
         freq_max_hz: Option<i64>,
     ) -> Uuid {
+        create_watchdog_for_target(
+            pool,
+            user_id,
+            event_types,
+            center,
+            radius_meters,
+            teryt_code,
+            freq_min_hz,
+            freq_max_hz,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_watchdog_for_target(
+        pool: &PgPool,
+        user_id: Uuid,
+        event_types: &[&str],
+        center: Option<GeoPoint>,
+        radius_meters: Option<i32>,
+        teryt_code: Option<&str>,
+        freq_min_hz: Option<i64>,
+        freq_max_hz: Option<i64>,
+        station_id: Option<Uuid>,
+        bts_site_key: Option<&str>,
+    ) -> Uuid {
         let event_types: Vec<String> = event_types.iter().map(|value| value.to_string()).collect();
         sqlx::query_scalar(
             "INSERT INTO watchdogs \
              (user_id, name, channel_type, target_endpoint, center_point, radius_meters, \
-              teryt_code, freq_min_hz, freq_max_hz, event_types) \
+              teryt_code, freq_min_hz, freq_max_hz, event_types, station_id, bts_site_key) \
              VALUES ($1, 'Test', 'DISCORD_WEBHOOK', \
                      'https://discord.com/api/webhooks/1/token', \
                      CASE WHEN $2::double precision IS NULL OR $3::double precision IS NULL \
                           THEN NULL \
                           ELSE ST_SetSRID(ST_MakePoint($3::double precision, $2::double precision), 4326)::geography \
                      END, \
-                     $4, $5, $6, $7, $8) \
+                     $4, $5, $6, $7, $8, $9, $10) \
              RETURNING id",
         )
         .bind(user_id)
@@ -1323,6 +1404,8 @@ mod tests {
         .bind(freq_min_hz)
         .bind(freq_max_hz)
         .bind(event_types)
+        .bind(station_id)
+        .bind(bts_site_key)
         .fetch_one(pool)
         .await
         .expect("watchdog is created")
@@ -2240,5 +2323,201 @@ mod tests {
             .await
             .expect("alert entity type is loaded");
         assert_eq!(entity_type, "BTS_SITE");
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn station_target_matches_only_that_station_and_its_channels(pool: PgPool) {
+        let user = create_user(&pool, "station-target").await;
+        let target_station = create_station(&pool, "Target", warsaw(), Some("146501")).await;
+        let other_station = create_station(&pool, "Other", warsaw(), Some("146501")).await;
+        let watchdog = create_watchdog_for_target(
+            &pool,
+            user,
+            &["STATION_NEW", "CHANNEL_NEW", "BTS_NEW"],
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(target_station),
+            None,
+        )
+        .await;
+
+        insert_station_history(
+            &pool,
+            target_station,
+            "CREATED",
+            date("2026-05-01"),
+            &station_snapshot("Target", warsaw(), Some("146501"), &[145_500_000]),
+        )
+        .await;
+        insert_station_history(
+            &pool,
+            other_station,
+            "CREATED",
+            date("2026-05-01"),
+            &station_snapshot("Other", warsaw(), Some("146501"), &[145_500_000]),
+        )
+        .await;
+
+        let target_channel_key = "a".repeat(64);
+        insert_channel_history(
+            &pool,
+            target_station,
+            date("2026-05-01"),
+            &target_channel_key,
+            145_500_000,
+            None,
+            "ACTIVE",
+        )
+        .await;
+        insert_channel_history(
+            &pool,
+            other_station,
+            date("2026-05-01"),
+            &"b".repeat(64),
+            145_500_000,
+            None,
+            "ACTIVE",
+        )
+        .await;
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "uke:0123456789abcdef",
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &test_config()).await.expect("matcher");
+        assert_eq!(
+            inserted, 2,
+            "only the target station and its channel must alert"
+        );
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT event_type, entity_id FROM alert_events ORDER BY event_type")
+                .fetch_all(&pool)
+                .await
+                .expect("station target alerts are listed");
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "CHANNEL_NEW".to_string(),
+                    format!("{target_station}:{target_channel_key}")
+                ),
+                ("STATION_NEW".to_string(), target_station.to_string()),
+            ]
+        );
+        let fired = last_fired_at(&pool, watchdog)
+            .await
+            .expect("station watchdog last_fired_at is set");
+        let dedupe_keys: Vec<String> =
+            sqlx::query_scalar("SELECT dedupe_key FROM alert_events ORDER BY dedupe_key")
+                .fetch_all(&pool)
+                .await
+                .expect("dedupe keys are read");
+
+        set_scan_state(&pool, STATION_STREAM, 0).await;
+        set_scan_state(&pool, CHANNEL_STREAM, 0).await;
+        set_scan_state(&pool, BTS_STREAM, 0).await;
+        let inserted = run_matcher(&pool, &test_config()).await.expect("matcher");
+        assert_eq!(inserted, 0, "replaying targeted streams must dedupe");
+        assert_eq!(alert_count(&pool).await, 2);
+        assert_eq!(last_fired_at(&pool, watchdog).await, Some(fired));
+        let replayed_keys: Vec<String> =
+            sqlx::query_scalar("SELECT dedupe_key FROM alert_events ORDER BY dedupe_key")
+                .fetch_all(&pool)
+                .await
+                .expect("dedupe keys are read");
+        assert_eq!(replayed_keys, dedupe_keys);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore]
+    async fn bts_target_matches_only_that_bts_site(pool: PgPool) {
+        let user = create_user(&pool, "bts-target").await;
+        let station = create_station(&pool, "Unrelated", warsaw(), Some("146501")).await;
+        let site_key = "uke:0123456789abcdef";
+        let watchdog = create_watchdog_for_target(
+            &pool,
+            user,
+            &["BTS_NEW", "STATION_NEW"],
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(site_key),
+        )
+        .await;
+
+        insert_station_history(
+            &pool,
+            station,
+            "CREATED",
+            date("2026-05-02"),
+            &station_snapshot("Unrelated", warsaw(), Some("146501"), &[145_500_000]),
+        )
+        .await;
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            site_key,
+            "MATCHED",
+            90,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+        insert_bts_event(
+            &pool,
+            "BTS_NEW",
+            "cell:42",
+            "MATCHED",
+            85,
+            Some("operator_tech_distance"),
+            Some(warsaw()),
+            &json!({}),
+        )
+        .await;
+
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(inserted, 1, "only the exact targeted BTS site must alert");
+        let (event_type, entity_type, entity_id): (String, String, String) =
+            sqlx::query_as("SELECT event_type, entity_type, entity_id FROM alert_events")
+                .fetch_one(&pool)
+                .await
+                .expect("BTS target alert is loaded");
+        assert_eq!(event_type, "BTS_NEW");
+        assert_eq!(entity_type, "BTS_SITE");
+        assert_eq!(entity_id, site_key);
+        let fired = last_fired_at(&pool, watchdog)
+            .await
+            .expect("BTS watchdog last_fired_at is set");
+        let dedupe_key: String = sqlx::query_scalar("SELECT dedupe_key FROM alert_events")
+            .fetch_one(&pool)
+            .await
+            .expect("dedupe key is read");
+
+        set_scan_state(&pool, STATION_STREAM, 0).await;
+        set_scan_state(&pool, BTS_STREAM, 0).await;
+        let inserted = run_matcher(&pool, &bts_config()).await.expect("matcher");
+        assert_eq!(inserted, 0, "replaying BTS history must dedupe");
+        assert_eq!(alert_count(&pool).await, 1);
+        assert_eq!(last_fired_at(&pool, watchdog).await, Some(fired));
+        let replayed_key: String = sqlx::query_scalar("SELECT dedupe_key FROM alert_events")
+            .fetch_one(&pool)
+            .await
+            .expect("dedupe key is read");
+        assert_eq!(replayed_key, dedupe_key);
     }
 }

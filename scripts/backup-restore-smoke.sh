@@ -4,8 +4,10 @@
 # the schema and constraint checks, assert the seeded row survived, then drop
 # all scratch databases. A third empty database proves that a dump without the
 # required tables fails before upload, and a second restore into the non-empty
-# target proves the RESTORE_ALLOW_NONEMPTY guard. No S3 endpoint is required;
-# the local target stands in for the object store.
+# target proves the RESTORE_ALLOW_NONEMPTY guard. Backup status recording is
+# also asserted for PostGIS and SeaweedFS (SUCCESS with size, FAILED on error,
+# error truncation/redaction, and fail-open when the status insert is denied).
+# No S3 endpoint is required; the local target stands in for the object store.
 #
 # Required environment:
 #   OWNER_DATABASE_URL  owner/migration connection string (CREATE DATABASE, DDL)
@@ -23,6 +25,8 @@ umask 077
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
 source "$repo_root/scripts/lib-db.sh"
+# shellcheck source=../deploy/backup/lib-status.sh
+source "$repo_root/deploy/backup/lib-status.sh"
 require_python3 || exit 1
 
 if ! command -v sqlx >/dev/null 2>&1; then
@@ -171,6 +175,8 @@ GRANT CONNECT ON DATABASE "$source_db" TO rf_backup;
 GRANT USAGE ON SCHEMA public TO rf_backup;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO rf_backup;
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO rf_backup;
+GRANT INSERT ON TABLE backup_runs TO rf_backup;
+GRANT USAGE, SELECT ON SEQUENCE backup_runs_id_seq TO rf_backup;
 SQL
 
 echo "running backup-postgis.sh with a local target"
@@ -187,6 +193,159 @@ if find "$local_dir" -maxdepth 1 -type f -name '.rf-postgis-*' -print -quit | gr
   echo "backup-postgis.sh left a partial local dump behind" >&2
   exit 1
 fi
+
+# Backup status recording: a fully verified local dump appends one SUCCESS row
+# with the measured archive size.
+dump_size="$(wc -c <"$dump_file" | tr -d '[:space:]')"
+postgis_status="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 -c \
+  "SELECT backup_kind || '|' || status || '|' || COALESCE(size_bytes::text, '') \
+   FROM backup_runs WHERE backup_kind = 'POSTGIS' ORDER BY id DESC LIMIT 1")"
+if [[ "$postgis_status" != "POSTGIS|SUCCESS|$dump_size" ]]; then
+  echo "PostGIS backup status row mismatch: expected POSTGIS|SUCCESS|$dump_size, got ${postgis_status:-none}" >&2
+  exit 1
+fi
+echo "PostGIS backup recorded SUCCESS with $dump_size bytes"
+
+# A failed backup (local target cannot be created) must append FAILED with a
+# safe error message while still exiting non-zero.
+not_a_dir="$tmp_dir/local-not-a-dir"
+: >"$not_a_dir"
+if BACKUP_DATABASE_URL="$backup_role_url" \
+  BACKUP_LOCAL_DIR="$not_a_dir/subdir" \
+  "$repo_root/deploy/backup/backup-postgis.sh" \
+  >"$tmp_dir/postgis-fail.log" 2>&1; then
+  echo "backup-postgis.sh succeeded with an unwritable local target" >&2
+  exit 1
+fi
+postgis_failed="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 -c \
+  "SELECT status || '|' || COALESCE(error, '') \
+   FROM backup_runs WHERE backup_kind = 'POSTGIS' ORDER BY id DESC LIMIT 1")"
+if [[ "$postgis_failed" != FAILED\|* || "${postgis_failed#FAILED|}" == "" ]]; then
+  echo "PostGIS failed backup did not record FAILED with an error: ${postgis_failed:-none}" >&2
+  exit 1
+fi
+if grep -Fq "$RF_BACKUP_PASSWORD" "$tmp_dir/postgis-fail.log" ||
+  grep -Eq 'postgres(ql)?://' "$tmp_dir/postgis-fail.log" ||
+  [[ "${postgis_failed#FAILED|}" == *"$RF_BACKUP_PASSWORD"* ]] ||
+  [[ "${postgis_failed#FAILED|}" == *"postgres://"* ]]; then
+  echo "failed PostGIS backup leaked a URL or password" >&2
+  exit 1
+fi
+
+# SeaweedFS SUCCESS/FAILED recording uses the same append-only status helper.
+seaweed_data="$tmp_dir/seaweed-data"
+seaweed_local="$tmp_dir/seaweed-local"
+mkdir -p "$seaweed_data" "$seaweed_local"
+printf 'volume-data\n' >"$seaweed_data/17.dat"
+BACKUP_DATABASE_URL="$backup_role_url" \
+  SEAWEEDFS_DATA_DIR="$seaweed_data" \
+  BACKUP_LOCAL_DIR="$seaweed_local" \
+  "$repo_root/deploy/backup/backup-seaweedfs.sh" >/dev/null
+seaweed_archive="$(find "$seaweed_local" -maxdepth 1 -type f -name 'seaweedfs-*.tgz' -print -quit)"
+if [[ -z "$seaweed_archive" || ! -s "$seaweed_archive" ]]; then
+  echo "backup-seaweedfs.sh did not produce an archive during status smoke" >&2
+  exit 1
+fi
+seaweed_size="$(wc -c <"$seaweed_archive" | tr -d '[:space:]')"
+seaweed_status="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 -c \
+  "SELECT backup_kind || '|' || status || '|' || COALESCE(size_bytes::text, '') \
+   FROM backup_runs WHERE backup_kind = 'SEAWEEDFS' ORDER BY id DESC LIMIT 1")"
+if [[ "$seaweed_status" != "SEAWEEDFS|SUCCESS|$seaweed_size" ]]; then
+  echo "SeaweedFS backup status row mismatch: expected SEAWEEDFS|SUCCESS|$seaweed_size, got ${seaweed_status:-none}" >&2
+  exit 1
+fi
+
+seaweed_empty="$tmp_dir/seaweed-empty"
+mkdir -p "$seaweed_empty"
+if BACKUP_DATABASE_URL="$backup_role_url" \
+  SEAWEEDFS_DATA_DIR="$seaweed_empty" \
+  BACKUP_LOCAL_DIR="$tmp_dir/seaweed-empty-out" \
+  "$repo_root/deploy/backup/backup-seaweedfs.sh" \
+  >"$tmp_dir/seaweed-fail.log" 2>&1; then
+  echo "backup-seaweedfs.sh accepted an empty data directory" >&2
+  exit 1
+fi
+seaweed_failed="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 -c \
+  "SELECT status || '|' || COALESCE(error, '') \
+   FROM backup_runs WHERE backup_kind = 'SEAWEEDFS' ORDER BY id DESC LIMIT 1")"
+if [[ "$seaweed_failed" != FAILED\|* || "${seaweed_failed#FAILED|}" != *"empty or mis-mounted"* ]]; then
+  echo "SeaweedFS failed backup did not record a safe FAILED error: ${seaweed_failed:-none}" >&2
+  exit 1
+fi
+
+# lib-status redacts URLs/credentials and truncates error text to 1000 chars.
+long_error="password=hidden-secret postgres://rf_backup:${RF_BACKUP_PASSWORD}@db.example/rf_platform"
+long_error="$long_error $(printf 'x%.0s' $(seq 1 1300))"
+(
+  BACKUP_DATABASE_URL="$backup_role_url"
+  export BACKUP_DATABASE_URL
+  record_backup_run POSTGIS FAILED "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "" "$long_error" 2>"$tmp_dir/status-record.log"
+)
+sanitized_error="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 -c \
+  "SELECT COALESCE(error, '') FROM backup_runs \
+   WHERE backup_kind = 'POSTGIS' AND status = 'FAILED' ORDER BY id DESC LIMIT 1")"
+if [[ "${#sanitized_error}" -gt 1000 || -z "$sanitized_error" ]] ||
+  [[ "$sanitized_error" == *"$RF_BACKUP_PASSWORD"* ]] ||
+  [[ "$sanitized_error" == *"hidden-secret"* ]] ||
+  [[ "$sanitized_error" == *"postgres://"* ]] ||
+  [[ "$sanitized_error" != *"[redacted-url]"* ]]; then
+  echo "lib-status did not truncate/redact the error safely (length ${#sanitized_error})" >&2
+  exit 1
+fi
+
+# Fail-open: when the status insert is denied, the backup still succeeds, logs
+# a warning, and preserves exit status 0.
+run_db_psql "$source_db" -q -v ON_ERROR_STOP=1 \
+  -c "REVOKE INSERT ON TABLE backup_runs FROM rf_backup" >/dev/null
+rows_before="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM backup_runs")"
+if ! BACKUP_DATABASE_URL="$backup_role_url" \
+  BACKUP_LOCAL_DIR="$tmp_dir/failopen-out" \
+  "$repo_root/deploy/backup/backup-postgis.sh" \
+  >"$tmp_dir/failopen.log" 2>&1; then
+  echo "backup-postgis.sh failed when status recording was denied (not fail-open)" >&2
+  cat "$tmp_dir/failopen.log" >&2
+  exit 1
+fi
+if ! grep -Fq "warning: backup status not recorded" "$tmp_dir/failopen.log"; then
+  echo "fail-open backup did not log a status recording warning" >&2
+  cat "$tmp_dir/failopen.log" >&2
+  exit 1
+fi
+rows_after="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM backup_runs")"
+if [[ "$rows_before" != "$rows_after" ]]; then
+  echo "status row was inserted despite denied INSERT privilege" >&2
+  exit 1
+fi
+if [[ -z "$(find "$tmp_dir/failopen-out" -maxdepth 1 -type f -name 'rf-postgis-*.dump' -print -quit)" ]]; then
+  echo "fail-open backup did not produce a dump" >&2
+  exit 1
+fi
+
+# Fail-open must also preserve a failing backup's non-zero exit status while
+# logging the warning, even when the status INSERT is denied.
+if BACKUP_DATABASE_URL="$backup_role_url" \
+  BACKUP_LOCAL_DIR="$not_a_dir/subdir" \
+  "$repo_root/deploy/backup/backup-postgis.sh" \
+  >"$tmp_dir/failopen-fail.log" 2>&1; then
+  echo "backup-postgis.sh returned success on a failing backup with status INSERT revoked" >&2
+  cat "$tmp_dir/failopen-fail.log" >&2
+  exit 1
+fi
+if ! grep -Fq "warning: backup status not recorded" "$tmp_dir/failopen-fail.log"; then
+  echo "failing fail-open backup did not log a status recording warning" >&2
+  cat "$tmp_dir/failopen-fail.log" >&2
+  exit 1
+fi
+rows_after_failure="$(run_db_psql "$source_db" -Atq -v ON_ERROR_STOP=1 \
+  -c "SELECT count(*) FROM backup_runs")"
+if [[ "$rows_after" != "$rows_after_failure" ]]; then
+  echo "failing backup inserted a status row despite denied INSERT privilege" >&2
+  exit 1
+fi
+echo "backup status recording and fail-open behavior passed"
 
 # A dump of a wrong or empty database must fail the required-table TOC check
 # before any local copy or upload is attempted.

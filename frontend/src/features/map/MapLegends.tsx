@@ -52,14 +52,38 @@ import {
   MARITIME_SIPAM_ATTRIBUTION,
   MARITIME_WIND_STATUS_LEGEND,
 } from '@/features/maritime/maritime'
+import {
+  BTS_CLUSTERS_LAYER_LABEL,
+  BTS_CLUSTERS_NOTE,
+  BTS_HEATMAP_LAYER_LABEL,
+  BTS_HEATMAP_NOTE,
+} from './btsDensity'
 import { useTheme } from '@/theme/ThemeProvider'
 
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type { MapFilters } from './mapUiState'
+import {
+  DEFAULT_COVERAGE_METRIC,
+  NETWORK_DATA_INCOMPLETE_NOTE,
+  networkEnrichmentLegend,
+  networkLayerLegend,
+  type CoverageMetric,
+  type NetworkEnrichmentLegendKey,
+  type NetworkLegendKey,
+} from './networkLayers'
+import {
+  ROUTE_LINE_LEGEND_NOTES,
+  ROUTE_SHARED_LEGEND_NOTES,
+  routeLayerLegend,
+  routeLegendTitle,
+  type RouteLegendKey,
+} from './routeLayers'
+import { NETWORK_ATTRIBUTION } from '@/features/network/network'
 
 export interface MapLegendsProps {
   filters: MapFilters
   asOf: string | null
+  coverageMetric?: CoverageMetric
 }
 
 /** Whether any active layer has legend/attribution content to show. */
@@ -67,12 +91,15 @@ export function hasActiveLegends(
   filters: MapFilters,
   asOf: string | null,
 ): boolean {
+  // The Maidenhead grid is data-independent and stays visible in historical
+  // mode; every other legend describes current-only data.
   if (asOf !== null) {
-    return false
+    return Boolean(filters.showMaidenheadGrid)
   }
 
   return Boolean(
-    filters.showMaritimeZones ||
+    filters.showMaidenheadGrid ||
+      filters.showMaritimeZones ||
       filters.showMaritimePorts ||
       filters.showMaritimeFeatures ||
       filters.showMaritimeBathymetry ||
@@ -82,11 +109,25 @@ export function hasActiveLegends(
       filters.showAtlasProbes ||
       filters.showCellSites ||
       filters.showBtsSites ||
+      filters.showBtsClusters ||
+      filters.showBtsHeatmap ||
       filters.showSatellitePositions ||
       filters.showBroadcastDvbSites ||
       filters.showBroadcastSites ||
       filters.showAirQuality ||
-      filters.showDrapHaf,
+      filters.showDrapHaf ||
+      filters.showNetworkCities ||
+      filters.showNetworkCityBoundaries ||
+      filters.showNetworkFacilities ||
+      filters.showNetworkIxps ||
+      filters.showFiberRoutes ||
+      filters.showSubmarineCables ||
+      filters.showSubmarineLandings ||
+      filters.showNetworkPerformance ||
+      filters.showNetworkCoverage ||
+      filters.showNetworkAsnPresence ||
+      filters.showNetworkOutageEvents ||
+      filters.showPathHighlight,
   )
 }
 
@@ -120,21 +161,34 @@ function Legend({
 function LegendList({
   items,
 }: {
-  items: readonly { key: string; label: string; swatch: string; shape: 'dot' | 'bar' }[]
+  items: readonly {
+    key: string
+    label: string
+    swatch: string
+    shape: 'dot' | 'bar' | 'dashed'
+  }[]
 }) {
   return (
     <ul className="flex flex-wrap gap-x-3 gap-y-1">
       {items.map((item) => (
         <li key={item.key} className="flex items-center gap-1">
-          <span
-            aria-hidden="true"
-            className={
-              item.shape === 'bar'
-                ? 'inline-block h-0.5 w-4 shrink-0'
-                : 'inline-block size-2 shrink-0 rounded-full'
-            }
-            style={{ backgroundColor: item.swatch }}
-          />
+          {item.shape === 'dashed' ? (
+            <span
+              aria-hidden="true"
+              className="inline-block h-0 w-4 shrink-0 border-t-2 border-dashed"
+              style={{ borderColor: item.swatch }}
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className={
+                item.shape === 'bar'
+                  ? 'inline-block h-0.5 w-4 shrink-0'
+                  : 'inline-block size-2 shrink-0 rounded-full'
+              }
+              style={{ backgroundColor: item.swatch }}
+            />
+          )}
           {item.label}
         </li>
       ))}
@@ -148,21 +202,23 @@ function LegendList({
  * mobile) and disappear as soon as their layer is hidden or historical mode
  * is active for current-only layers.
  */
-export function MapLegends({ filters, asOf }: MapLegendsProps) {
+export function MapLegends({
+  filters,
+  asOf,
+  coverageMetric = DEFAULT_COVERAGE_METRIC,
+}: MapLegendsProps) {
   const { theme } = useTheme()
   const palette = getMapPalette(theme)
-
-  if (asOf !== null) {
-    return null
-  }
+  const current = asOf === null
 
   const maritimeVisible =
-    filters.showMaritimeZones ||
-    filters.showMaritimePorts ||
-    filters.showMaritimeFeatures ||
-    filters.showMaritimeBathymetry ||
-    filters.showSeabedHabitats ||
-    filters.showHumanActivities
+    current &&
+    (filters.showMaritimeZones ||
+      filters.showMaritimePorts ||
+      filters.showMaritimeFeatures ||
+      filters.showMaritimeBathymetry ||
+      filters.showSeabedHabitats ||
+      filters.showHumanActivities)
 
   const depthItems = MARITIME_DEPTH_LEGEND.map((entry) => ({
     key: entry.key,
@@ -268,6 +324,93 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
     shape: 'dot' as const,
   }))
 
+  const btsClusterItems = [
+    {
+      key: 'cluster',
+      label: 'Klaster stacji',
+      swatch: palette.btsClusters.fill,
+      shape: 'dot' as const,
+    },
+  ]
+  const btsHeatmapItems = [
+    {
+      key: 'low',
+      label: 'Niska gęstość',
+      swatch: palette.btsHeatmap.low,
+      shape: 'dot' as const,
+    },
+    {
+      key: 'medium',
+      label: 'Średnia gęstość',
+      swatch: palette.btsHeatmap.medium,
+      shape: 'dot' as const,
+    },
+    {
+      key: 'high',
+      label: 'Wysoka gęstość',
+      swatch: palette.btsHeatmap.high,
+      shape: 'dot' as const,
+    },
+    {
+      key: 'max',
+      label: 'Najwyższa gęstość',
+      swatch: palette.btsHeatmap.max,
+      shape: 'dot' as const,
+    },
+  ]
+
+  const networkActive =
+    current &&
+    (filters.showNetworkCities ||
+      filters.showNetworkCityBoundaries ||
+      filters.showNetworkFacilities ||
+      filters.showNetworkIxps)
+  const networkFilters: Record<NetworkLegendKey, boolean> = {
+    cities: filters.showNetworkCities,
+    cityBoundaries: filters.showNetworkCityBoundaries,
+    facilities: filters.showNetworkFacilities,
+    ixps: filters.showNetworkIxps,
+  }
+  const networkLegendSections = networkActive
+    ? networkLayerLegend(palette).filter(
+        (section) => networkFilters[section.key],
+      )
+    : []
+
+  const routeActive =
+    current &&
+    (filters.showFiberRoutes ||
+      filters.showSubmarineCables ||
+      filters.showSubmarineLandings)
+  const routeFilters: Record<RouteLegendKey, boolean> = {
+    fiberRoutes: filters.showFiberRoutes,
+    submarineCables: filters.showSubmarineCables,
+    submarineLandings: filters.showSubmarineLandings,
+  }
+  const routeLegendSections = routeActive
+    ? routeLayerLegend(palette).filter(
+        (section) => routeFilters[section.key],
+      )
+    : []
+  const routeLegendHeader = routeLegendTitle(routeFilters)
+  const routeLineActive =
+    filters.showFiberRoutes || filters.showSubmarineCables
+
+  const enrichmentFilters: Record<NetworkEnrichmentLegendKey, boolean> = {
+    performance: filters.showNetworkPerformance,
+    coverage: filters.showNetworkCoverage,
+    asnPresence: filters.showNetworkAsnPresence,
+    outageEvents: filters.showNetworkOutageEvents,
+    pathHighlight: filters.showPathHighlight,
+  }
+  const enrichmentActive =
+    current && Object.values(enrichmentFilters).some(Boolean)
+  const enrichmentLegendSections = enrichmentActive
+    ? networkEnrichmentLegend(palette, coverageMetric).filter(
+        (section) => enrichmentFilters[section.key],
+      )
+    : []
+
   if (!hasActiveLegends(filters, asOf)) {
     return null
   }
@@ -277,6 +420,15 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
       data-testid="map-bottom-legends"
       className="flex min-w-0 max-w-[calc(100vw-2rem)] flex-col gap-2"
     >
+      {filters.showMaidenheadGrid ? (
+        <Legend testId="maidenhead-map-legend" title="Siatka Maidenhead">
+          <p>
+            Siatka lokatorów Maidenhead (2/4/6 znaków) — niezależna od danych,
+            widoczna także w trybie historycznym.
+          </p>
+        </Legend>
+      ) : null}
+
       {maritimeVisible ? (
         <Legend testId="maritime-map-attribution" title="Atrybucja morska">
           {filters.showMaritimeZones ||
@@ -296,14 +448,14 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showMaritimeBathymetry ? (
+      {current && filters.showMaritimeBathymetry ? (
         <Legend testId="maritime-bathymetry-legend" title="Batymetria">
           <LegendList items={depthItems} />
           <p>{MARITIME_BATHYMETRY_WARNING}</p>
         </Legend>
       ) : null}
 
-      {filters.showSeabedHabitats ? (
+      {current && filters.showSeabedHabitats ? (
         <Legend
           testId="maritime-habitats-legend"
           title="Siedliska denne (EUNIS)"
@@ -313,7 +465,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showMaritimeFeatures ? (
+      {current && filters.showMaritimeFeatures ? (
         <Legend
           testId="maritime-restrictions-legend"
           title="Bezpieczeństwo i infrastruktura"
@@ -322,7 +474,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showHumanActivities ? (
+      {current && filters.showHumanActivities ? (
         <Legend
           testId="maritime-wind-legend"
           title="Aktywność człowieka (EMODnet)"
@@ -331,14 +483,14 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showAmateurNodes ? (
+      {current && filters.showAmateurNodes ? (
         <Legend testId="amateur-map-legend" title={AMATEUR_LAYER_LABEL}>
           <LegendList items={amateurItems} />
           <p>{AMATEUR_PZK_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showAtlasProbes ? (
+      {current && filters.showAtlasProbes ? (
         <Legend testId="atlas-map-legend" title={ATLAS_LAYER_LABEL}>
           <LegendList items={atlasItems} />
           <p>{ATLAS_APPROXIMATE_NOTE}</p>
@@ -346,7 +498,7 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showCellSites ? (
+      {current && filters.showCellSites ? (
         <Legend testId="cells-map-legend" title={CELLS_LAYER_LABEL}>
           <LegendList items={cellItems} />
           <p>{CELLS_ZOOM_NOTE}</p>
@@ -356,13 +508,29 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showBtsSites ? (
+      {current && filters.showBtsSites ? (
         <Legend testId="bts-map-legend" title="BTS (połączone)">
           <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showSatellitePositions ? (
+      {current && filters.showBtsClusters ? (
+        <Legend testId="bts-clusters-map-legend" title={BTS_CLUSTERS_LAYER_LABEL}>
+          <LegendList items={btsClusterItems} />
+          <p>{BTS_CLUSTERS_NOTE}</p>
+          <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {current && filters.showBtsHeatmap ? (
+        <Legend testId="bts-heatmap-map-legend" title={BTS_HEATMAP_LAYER_LABEL}>
+          <LegendList items={btsHeatmapItems} />
+          <p>{BTS_HEATMAP_NOTE}</p>
+          <p>{BTS_OPENCELLID_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {current && filters.showSatellitePositions ? (
         <Legend
           testId="satellite-positions-legend"
           title={SATELLITE_POSITIONS_LAYER_LABEL}
@@ -372,21 +540,21 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showBroadcastDvbSites ? (
+      {current && filters.showBroadcastDvbSites ? (
         <Legend testId="dvb-map-legend" title={DVB_LAYER_LABEL}>
           <LegendList items={dvbItems} />
           <p>{DVB_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showBroadcastSites ? (
+      {current && filters.showBroadcastSites ? (
         <Legend testId="dab-map-legend" title={DAB_LAYER_LABEL}>
           <LegendList items={dabItems} />
           <p>{DAB_ATTRIBUTION}</p>
         </Legend>
       ) : null}
 
-      {filters.showAirQuality ? (
+      {current && filters.showAirQuality ? (
         <Legend
           testId="air-quality-map-attribution"
           title="Jakość powietrza"
@@ -397,9 +565,92 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
         </Legend>
       ) : null}
 
-      {filters.showDrapHaf ? (
+      {current && filters.showDrapHaf ? (
         <Legend testId="drap-map-attribution" title="D-RAP HAF">
           <p>{SPACE_WEATHER_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {networkActive ? (
+        <Legend testId="network-map-legend" title="Warstwa sieciowa Europy">
+          {networkLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={`network-${section.key
+                .replace(/([a-z])([A-Z])/g, '$1-$2')
+                .toLowerCase()}-map-legend`}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <div
+                data-testid={section.testId}
+                className="flex min-w-0 flex-col gap-1"
+              >
+                <p className="font-semibold text-foreground">
+                  {section.title}
+                </p>
+                <LegendList items={section.items} />
+                {section.notes.map((note) => (
+                  <p key={note}>{note}</p>
+                ))}
+              </div>
+            </div>
+          ))}
+          <p>{NETWORK_DATA_INCOMPLETE_NOTE}</p>
+          <p>{NETWORK_ATTRIBUTION}</p>
+        </Legend>
+      ) : null}
+
+      {routeActive ? (
+        <Legend
+          testId="network-routes-map-legend"
+          title={routeLegendHeader}
+        >
+          {routeLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={section.testId}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <p className="font-semibold text-foreground">
+                {section.title}
+              </p>
+              <LegendList items={section.items} />
+              {section.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ))}
+          {routeLineActive
+            ? ROUTE_LINE_LEGEND_NOTES.map((note) => (
+                <p key={note}>{note}</p>
+              ))
+            : null}
+          {ROUTE_SHARED_LEGEND_NOTES.map((note) => (
+            <p key={note}>{note}</p>
+          ))}
+        </Legend>
+      ) : null}
+
+      {enrichmentActive ? (
+        <Legend
+          testId="network-enriched-map-legend"
+          title="Sieć i łączność — wydajność, pokrycie, ASN, awarie, ścieżka"
+        >
+          {enrichmentLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={section.testId}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <p className="font-semibold text-foreground">
+                {section.title}
+              </p>
+              <LegendList items={section.items} />
+              {section.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ))}
         </Legend>
       ) : null}
     </div>

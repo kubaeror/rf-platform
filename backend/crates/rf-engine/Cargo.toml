@@ -10,6 +10,9 @@ name = "rf_engine"
 path = "src/lib.rs"
 
 [dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
 core-models = { path = "../core-models" }
 csv = "1.4.0"
+serde = { version = "1.0.229", features = ["derive"] }
+sgp4 = "2.4.0"
 thiserror = "2.0.21"

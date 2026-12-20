@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use blob_store::ManualImportStore;
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -212,7 +213,7 @@ fn happy_responses() -> HashMap<String, MockResponse> {
 async fn set_source(pool: &PgPool, base_url: &str) {
     sqlx::query(
         "UPDATE source_catalog
-         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 10
+         SET bulk_source_url = $1, refresh_interval_secs = 0, daily_budget = 100
          WHERE key = 'OURAIRPORTS'",
     )
     .bind(format!("{base_url}/airports.csv"))
@@ -324,7 +325,7 @@ async fn ourairports_run_imports_all_files_and_is_idempotent(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(budget, 1, "one budget reservation covers four requests");
+    assert_eq!(budget, 1, "one run-level reservation covers four requests");
 
     let cache: Vec<String> = sqlx::query_scalar(
         "SELECT status FROM fetch_cache WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
@@ -334,12 +335,46 @@ async fn ourairports_run_imports_all_files_and_is_idempotent(pool: PgPool) {
     .unwrap();
     assert_eq!(cache, vec!["OK", "OK", "OK", "OK"]);
 
+    let fetched_before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let second = run_once(&pool, &store, WorkerSource::OurAirports)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(second.seen, 12);
+    assert_eq!(second.seen, 0, "identical 200 bodies skip parse/upsert");
+    assert_eq!(second.changed, 0);
     assert_eq!(counts(&pool).await, (4, 2, 2, 4), "no duplicate rows");
+    let fetched_after: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fetched_after, fetched_before,
+        "identical 200 bodies do not rewrite domain rows"
+    );
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(cache.iter().all(|(_, status, _)| status == "NOT_MODIFIED"));
+    assert!(cache.iter().all(|(_, _, etag)| etag.is_some()), "{cache:?}");
 
     let captured = server.requests().await;
     assert_eq!(captured.len(), 8, "two runs x four files");
@@ -437,7 +472,7 @@ async fn ourairports_429_keeps_the_previous_snapshot(pool: PgPool) {
 
     let status: String = sqlx::query_scalar(
         "SELECT status FROM fetch_cache
-         WHERE source_key = 'OURAIRPORTS' AND request_key LIKE '%/navaids.csv'",
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:navaids.csv'",
     )
     .fetch_one(&pool)
     .await
@@ -492,11 +527,23 @@ async fn ourairports_complete_snapshot_prunes_stale_rows_and_children(pool: PgPo
     .await
     .expect("stale frequency");
 
+    server
+        .set(
+            "airports.csv",
+            ok(
+                "\"airports-v2\"",
+                &format!(
+                    "{AIRPORTS_HEADER}{}",
+                    AIRPORTS.replace("Warsaw Chopin", "Warsaw Chopin v2")
+                ),
+            ),
+        )
+        .await;
     let stats = run_once(&pool, &store, WorkerSource::OurAirports)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stats.seen, 12);
+    assert_eq!(stats.seen, 4, "only the changed airports file is parsed");
     assert_eq!(
         counts(&pool).await,
         (4, 2, 2, 4),
@@ -567,4 +614,329 @@ async fn ourairports_partial_snapshot_skips_the_prune(pool: PgPool) {
     .await
     .unwrap();
     assert!(stale, "partial snapshots never delete the previous rows");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_run_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query("UPDATE source_catalog SET daily_budget = 0 WHERE key = 'OURAIRPORTS'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let store = ManualImportStore::in_memory();
+    let stats = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stats.skipped);
+    assert!(server.requests().await.is_empty());
+    assert_eq!(counts(&pool).await, (0, 0, 0, 0));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_production_interval_runs_four_files_with_one_reservation(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    sqlx::query(
+        "UPDATE source_catalog
+         SET refresh_interval_secs = 3600, daily_budget = 1
+         WHERE key = 'OURAIRPORTS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = ManualImportStore::in_memory();
+
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
+    assert_eq!(server.requests().await.len(), 4);
+    let used: i64 =
+        sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'OURAIRPORTS'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(used, 1, "one run-level reservation");
+
+    let skipped = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped);
+    assert_eq!(server.requests().await.len(), 4, "interval blocks next run");
+
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET last_request_at = now() - interval '2 hours',
+             next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'OURAIRPORTS'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skipped = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(skipped.skipped, "daily budget 1 blocks the second run");
+    assert_eq!(server.requests().await.len(), 4);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_304_then_import_failure_restores_last_success(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    let last_success: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_success.is_some());
+
+    server.set("airports.csv", not_modified()).await;
+    server
+        .set(
+            "navaids.csv",
+            ok("\"navaids-bad\"", "not,the,expected,header\n1,2\n"),
+        )
+        .await;
+    let error = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .expect_err("bad CSV after a 304 fails the run");
+    assert!(!error.to_string().is_empty());
+    let after: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after, last_success,
+        "a post-304 import failure restores last_success"
+    );
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_304_earlier_file_then_later_backoff_keeps_freshness_and_recovers(
+    pool: PgPool,
+) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    let previous: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(previous.is_some());
+
+    server.set("airports.csv", not_modified()).await;
+    sqlx::query(
+        "UPDATE fetch_cache SET status = 'ERROR', next_allowed_at = now() + interval '5 minutes'
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:runways.csv'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = server.requests().await.len();
+    let error = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .expect_err("later file backoff fails the run");
+    assert!(error.to_string().contains("cache backoff"), "{error}");
+    let requests = server.requests().await;
+    let airport_requests = requests[before..]
+        .iter()
+        .filter(|request| request_file(request) == "airports.csv")
+        .count();
+    let runway_requests = requests[before..]
+        .iter()
+        .filter(|request| request_file(request) == "runways.csv")
+        .count();
+    assert_eq!(airport_requests, 1);
+    assert_eq!(runway_requests, 0, "backed-off file sends no HTTP");
+    let airports_status: String = sqlx::query_scalar(
+        "SELECT status FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:airports.csv'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        airports_status, "OK",
+        "earlier 304 is not persisted before commit"
+    );
+    let (after_failure, last_error): (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
+        "SELECT last_success_at, last_error FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after_failure, previous);
+    assert!(last_error.is_some());
+
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'OURAIRPORTS' AND request_key = 'ourairports:runways.csv'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    let statuses: Vec<(String, String)> = sqlx::query_as(
+        "SELECT request_key, status FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' AND request_key IN
+               ('ourairports:airports.csv', 'ourairports:runways.csv')
+         ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        statuses,
+        vec![
+            (
+                "ourairports:airports.csv".to_string(),
+                "NOT_MODIFIED".to_string()
+            ),
+            (
+                "ourairports:runways.csv".to_string(),
+                "NOT_MODIFIED".to_string()
+            ),
+        ],
+        "the recovered unchanged 200 body is recorded NOT_MODIFIED"
+    );
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'OURAIRPORTS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(last_error.is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn ourairports_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let server = mock_server(happy_responses()).await;
+    set_source(&pool, &server.base_url).await;
+    let store = ManualImportStore::in_memory();
+    let first = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.seen, 12);
+    assert_eq!(counts(&pool).await, (4, 2, 2, 4));
+    let before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let second = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.seen, 0, "identical 200 bodies skip parse/upsert");
+    assert_eq!(second.changed, 0);
+    let after: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT greatest(
+             (SELECT max(fetched_at) FROM external_airports),
+             (SELECT max(fetched_at) FROM external_runways),
+             (SELECT max(fetched_at) FROM external_navaids),
+             (SELECT max(fetched_at) FROM external_airport_frequencies))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "identical bodies do not rewrite domain rows");
+    let cache: Vec<(String, String, Option<String>, Option<i32>)> = sqlx::query_as(
+        "SELECT request_key, status, etag, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.len(), 4);
+    for (key, status, etag, hash_len) in &cache {
+        assert_eq!(status, "NOT_MODIFIED", "{key}");
+        assert!(
+            etag.as_deref()
+                .is_some_and(|value| value.ends_with("-v1\"")),
+            "{key}: {etag:?}"
+        );
+        assert_eq!(*hash_len, Some(64), "{key}");
+    }
+
+    server
+        .set(
+            "airports.csv",
+            ok(
+                "\"airports-v2\"",
+                &format!(
+                    "{AIRPORTS_HEADER}{}",
+                    AIRPORTS.replace("Warsaw Chopin", "Warsaw Chopin v2")
+                ),
+            ),
+        )
+        .await;
+    let third = run_once(&pool, &store, WorkerSource::OurAirports)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.seen, 4, "only changed airports.csv is parsed");
+    assert!(third.changed > 0);
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM external_airports
+         WHERE source = 'OURAIRPORTS' AND external_id = '1001'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name, "Warsaw Chopin v2");
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'OURAIRPORTS' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let airports = cache
+        .iter()
+        .find(|row| row.0 == "ourairports:airports.csv")
+        .unwrap();
+    assert_eq!(airports.1, "OK");
+    assert_eq!(airports.2.as_deref(), Some("\"airports-v2\""));
+    let runways = cache
+        .iter()
+        .find(|row| row.0 == "ourairports:runways.csv")
+        .unwrap();
+    assert_eq!(runways.1, "NOT_MODIFIED");
+    assert_eq!(runways.2.as_deref(), Some("\"runways-v1\""));
 }

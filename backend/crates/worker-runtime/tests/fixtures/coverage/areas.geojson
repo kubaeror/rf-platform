@@ -1,0 +1,96 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "unit_code": "FR-SYN-0001",
+        "unit_name": "Testbourg",
+        "level": "LAU"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [1.0, 1.0],
+            [1.2, 1.0],
+            [1.2, 1.2],
+            [1.0, 1.2],
+            [1.0, 1.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "unit_code": "GB-SYN-0001",
+        "unit_name": "Testburg",
+        "level": "LAU"
+      },
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [
+          [
+            [
+              [2.0, 2.0],
+              [2.2, 2.0],
+              [2.2, 2.2],
+              [2.0, 2.2],
+              [2.0, 2.0]
+            ]
+          ],
+          [
+            [
+              [2.5, 2.5],
+              [2.6, 2.5],
+              [2.6, 2.6],
+              [2.5, 2.6],
+              [2.5, 2.5]
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "unit_code": "AT-SYN-0001",
+        "unit_name": "Testtal",
+        "level": "LAU"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [3.0, 3.0],
+            [3.2, 3.0],
+            [3.2, 3.2],
+            [3.0, 3.2],
+            [3.0, 3.0]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "unit_code": "PT-SYN-0001",
+        "unit_name": "Testópolis",
+        "level": "LAU"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [4.0, 4.0],
+            [4.2, 4.0],
+            [4.2, 4.2],
+            [4.0, 4.2],
+            [4.0, 4.0]
+          ]
+        ]
+      }
+    }
+  ]
+}

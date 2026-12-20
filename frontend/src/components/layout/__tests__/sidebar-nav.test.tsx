@@ -52,8 +52,10 @@ describe('SidebarNav', () => {
     await within(nav).findByRole('group', { name: 'Administracja' })
 
     for (const groupName of [
+      'Przegląd',
       'Mapa',
       'Dane',
+      'Informacje',
       'Administracja',
       'System',
       'BTS',
@@ -65,12 +67,17 @@ describe('SidebarNav', () => {
     }
 
     const expectedLinks: Array<[string, string]> = [
+      ['Pulpit', '/'],
       ['Mapa', '/map'],
       ['BTS', '/bts'],
+      ['Ulubione', '/favorites'],
       ['Dane otwarte', '/open-data'],
       ['Pokrycie', '/analytics'],
+      ['Zmiany', '/changes'],
+      ['Zrzut danych', '/export'],
       ['Watchdogi', '/watchdogs'],
       ['Propagacja', '/propagation'],
+      ['O platformie', '/about'],
       ['Status danych', '/admin/data-status'],
       ['Historia importów', '/admin/ingest-runs'],
       ['Źródła', '/admin/sources'],
@@ -78,6 +85,11 @@ describe('SidebarNav', () => {
       ['Importy ręczne', '/admin/manual-imports'],
       ['WebSDR', '/admin/web-sdrs'],
       ['Alerty', '/admin/alerts'],
+      ['Dziennik audytu', '/admin/audit'],
+      ['Log zapytań', '/admin/request-log'],
+      ['SLO i zdrowie', '/admin/slo'],
+      ['Flagi systemu', '/admin/flags'],
+      ['Dane sieci', '/admin/network'],
       ['Przegląd BTS', '/admin/bts'],
       ['Jakość BTS', '/admin/bts/quality'],
       ['Aliasy BTS', '/admin/bts/operator-aliases'],
@@ -98,12 +110,15 @@ describe('SidebarNav', () => {
   })
 
   it.each([
+    ['/', 'Pulpit'],
     ['/map', 'Mapa'],
     ['/bts', 'BTS'],
     ['/open-data/operators', 'Dane otwarte'],
+    ['/changes', 'Zmiany'],
     ['/admin/bts', 'Przegląd BTS'],
     ['/admin/bts/quality', 'Jakość BTS'],
     ['/admin/bts/review-queue', 'Kolejka BTS'],
+    ['/admin/network', 'Dane sieci'],
   ])('marks the most specific item active on %s', async (route, label) => {
     renderWithProviders(<SidebarNav />, { route })
 

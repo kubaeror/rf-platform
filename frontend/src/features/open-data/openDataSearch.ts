@@ -81,6 +81,7 @@ export const SATELLITES_SEARCH_PARAM_KEYS = [
   'status',
   'freq_hz',
   'page',
+  'sat',
 ] as const
 export interface SatellitesSearch {
   q: string
@@ -90,6 +91,8 @@ export interface SatellitesSearch {
   freqHz: number | null
   /** 1-based page number; API offset is `(page - 1) * limit`. */
   page: number
+  /** Optional NORAD catalog id for the open satellite detail drawer. */
+  sat: number | null
 }
 
 function normalizeSearch(search: string): string {
@@ -441,6 +444,7 @@ export function emptySatellitesSearch(): SatellitesSearch {
     status: OPEN_DATA_ALL,
     freqHz: null,
     page: 1,
+    sat: null,
   }
 }
 
@@ -465,6 +469,7 @@ export function parseSatellitesSearch(
     ),
     freqHz: parsePositiveIntParam(params, 'freq_hz', invalid),
     page: parsePageParam(params, invalid),
+    sat: parsePositiveIntParam(params, 'sat', invalid),
   }
 
   return {
@@ -490,6 +495,7 @@ export function buildSatellitesSearch(
   buildEnumFilter(params, 'status', value.status, [...SATELLITE_STATUSES])
   buildPositiveIntParam(params, 'freq_hz', value.freqHz)
   buildPageParam(params, value.page)
+  buildPositiveIntParam(params, 'sat', value.sat)
 
   return params
 }

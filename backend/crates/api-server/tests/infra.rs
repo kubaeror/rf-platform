@@ -91,6 +91,10 @@ fn assert_no_sentinels(body: &Value) {
         "description is not a field"
     );
     assert!(!serialized.contains("address"), "address is not a field");
+    assert!(
+        !serialized.contains("consent_reference") && !serialized.contains("consent_date"),
+        "internal consent metadata must never reach an API response: {serialized}"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -113,7 +117,7 @@ async fn infra_api_requires_authentication(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn infra_sources_report_atlas_licence_and_peeringdb_pending_without_data(pool: PgPool) {
+async fn infra_sources_report_atlas_licence_and_peeringdb_approved_without_data(pool: PgPool) {
     let state = state(pool);
     let app = app(state.clone());
     let (jar, _) = login_as_admin(
@@ -134,6 +138,7 @@ async fn infra_sources_report_atlas_licence_and_peeringdb_pending_without_data(p
     let atlas = source(&body, "RIPE_ATLAS");
     assert_eq!(atlas["enabled"], true);
     assert_eq!(atlas["license_status"], "approved");
+    assert_eq!(atlas["consent_required"], false);
     assert_eq!(atlas["license"], "RIPE Atlas Service Terms v3.5");
     assert_eq!(atlas["attribution"], "RIPE Atlas, RIPE NCC");
     assert!(
@@ -152,11 +157,20 @@ async fn infra_sources_report_atlas_licence_and_peeringdb_pending_without_data(p
     assert_eq!(atlas["data_available"], true);
 
     let peeringdb = source(&body, "PEERINGDB");
-    assert_eq!(peeringdb["enabled"], false);
-    assert_eq!(peeringdb["license_status"], "pending");
+    assert_eq!(peeringdb["name"], "PeeringDB");
+    assert_eq!(peeringdb["enabled"], true);
+    assert_eq!(peeringdb["license_status"], "approved");
+    assert_eq!(peeringdb["consent_required"], false);
+    assert_eq!(
+        peeringdb["license"],
+        "PeeringDB Acceptable Use Policy (Internet research and analysis, non-commercial)"
+    );
     assert_eq!(peeringdb["attribution"], "PeeringDB");
     assert_eq!(peeringdb["record_count"], 0);
-    assert_eq!(peeringdb["data_available"], false);
+    assert_eq!(
+        peeringdb["data_available"], false,
+        "approved/enabled catalog entry still has no rows"
+    );
     assert_eq!(peeringdb["stale"], true);
     assert!(peeringdb["last_success_at"].is_null());
 
@@ -459,7 +473,7 @@ async fn infra_probes_are_source_gated(pool: PgPool) {
     assert_eq!(
         gates,
         vec![
-            ("PEERINGDB".to_string(), false, "pending".to_string()),
+            ("PEERINGDB".to_string(), true, "approved".to_string()),
             ("RIPE_ATLAS".to_string(), true, "approved".to_string()),
         ]
     );
@@ -496,10 +510,11 @@ async fn infra_probes_are_source_gated(pool: PgPool) {
     let restored_all = get_json(&app, &format!("{PROBES}?status=all"), &jar, IP_GATES).await;
     assert_eq!(restored_all["total"], fixtures.all_pl);
 
-    // PeeringDB stays disabled/pending and contributes no probes.
+    // PeeringDB is an approved/enabled catalog entry but has no probe rows yet.
     let peeringdb = source(&sources, "PEERINGDB");
-    assert_eq!(peeringdb["enabled"], false);
-    assert_eq!(peeringdb["license_status"], "pending");
+    assert_eq!(peeringdb["enabled"], true);
+    assert_eq!(peeringdb["license_status"], "approved");
+    assert_eq!(peeringdb["consent_required"], false);
     assert_eq!(peeringdb["record_count"], 0);
     assert_eq!(all["total"], 0, "the pending-gate response stays empty");
 }

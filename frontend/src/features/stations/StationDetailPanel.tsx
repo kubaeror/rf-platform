@@ -1,5 +1,7 @@
-import { ArrowLeft, Download, MapPin } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { ArrowLeft, BellPlus, Copy, Download, GitCompare, Link2, MapPin, Printer } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 
 import { DataTable, type DataTableColumn } from '@/components/data/data-table'
 import { EmptyState } from '@/components/data/empty-state'
@@ -9,6 +11,10 @@ import { StatusBadge, type StatusTone } from '@/components/data/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { exportChirp } from '@/features/chirp/exportChirp'
+import { ExportMenu } from '@/features/export/ExportMenu'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
+import { ContextLinks } from '@/features/linkouts/ContextLinks'
+import { WatchdogDialog } from '@/features/watchdogs/WatchdogDialog'
 import {
   useAnalysisPanelClose,
   useMobileSheet,
@@ -20,16 +26,19 @@ import {
   formatDate,
   formatDateTime,
   formatDbm,
-  formatFrequencyHz,
-  formatKm,
   safeExternalUrl,
 } from '@/lib/format'
+import { useFormat } from '@/lib/useFormat'
 import {
   isKnownLabel,
   labelOf,
   type LabelGroup,
 } from '@/lib/labels'
-import { useMapUiActions } from '@/features/map/MapUiProvider'
+import {
+  MAX_COMPARE_STATIONS,
+  useMapUiActions,
+  useMapUiCompare,
+} from '@/features/map/MapUiProvider'
 import type {
   ChannelSummary,
   GeoPoint,
@@ -37,12 +46,17 @@ import type {
   StationDetail,
 } from '@/types/api'
 
+import { ChannelSpectrum } from './ChannelSpectrum'
 import { StationHistory } from './StationHistory'
 import {
   formatNearbyDistance,
   formatNearbyRadius,
   nearbyKindLabel,
 } from './nearby'
+import {
+  formatStationCoordinates,
+  stationPermalink,
+} from './stationLinks'
 import { useNearby, useStationDetail } from './useStations'
 
 export interface StationDetailPanelProps {
@@ -126,20 +140,25 @@ function Fact({
   )
 }
 
-function channelFrequency(channel: ChannelSummary): string {
-  const tx = formatFrequencyHz(channel.freq_tx_hz)
+function channelFrequency(
+  channel: ChannelSummary,
+  formatHz: (hz: number | null | undefined) => string,
+): string {
+  const tx = formatHz(channel.freq_tx_hz)
 
   if (
     channel.freq_rx_hz !== null &&
     channel.freq_rx_hz !== channel.freq_tx_hz
   ) {
-    return `${tx} / RX ${formatFrequencyHz(channel.freq_rx_hz)}`
+    return `${tx} / RX ${formatHz(channel.freq_rx_hz)}`
   }
 
   return tx
 }
 
 function NearbyGroupList({ group }: { group: NearbyGroup }) {
+  const { distanceUnit } = useFormat()
+
   return (
     <div
       data-testid={`nearby-group-${group.source}`}
@@ -180,7 +199,7 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
             >
               <p className="font-medium break-words">{item.name ?? item.id}</p>
               <p className="text-xs text-muted-foreground">
-                {formatNearbyDistance(item.distance_m)}
+                {formatNearbyDistance(item.distance_m, distanceUnit)}
               </p>
               <p className="text-xs break-words text-muted-foreground">
                 Licencja: {license} · {attribution}
@@ -192,7 +211,7 @@ function NearbyGroupList({ group }: { group: NearbyGroup }) {
               ) : null}
               {item.range_m !== null ? (
                 <p className="text-xs text-muted-foreground">
-                  Zasięg: {formatNearbyDistance(item.range_m)}
+                  Zasięg: {formatNearbyDistance(item.range_m, distanceUnit)}
                 </p>
               ) : null}
               {item.samples !== null ? (
@@ -225,6 +244,7 @@ function NearbySection({
   stationId: string
   asOf: string | null
 }) {
+  const { distanceUnit } = useFormat()
   const { data, isPending, isError, refetch } = useNearby(
     stationId,
     asOf === null,
@@ -256,7 +276,10 @@ function NearbySection({
       data.station_location !== null &&
       data.groups.length === 0 ? (
         <EmptyState
-          title={`Brak danych w promieniu ${formatNearbyRadius(data.radius_m)}`}
+          title={`Brak danych w promieniu ${formatNearbyRadius(
+            data.radius_m,
+            distanceUnit,
+          )}`}
         />
       ) : null}
 
@@ -274,15 +297,20 @@ export function StationDetailPanel({
   asOf,
   onFlyTo,
 }: StationDetailPanelProps) {
+  const { formatFrequencyHz, formatKm } = useFormat()
   const {
     setSelectedStationId,
     setPanel,
     setLosStationId,
     setLosChannelKey,
     setPanelOpen,
+    toggleCompareStation,
   } = useMapUiActions()
+  const compare = useMapUiCompare()
   const mobileSheet = useMobileSheet()
   const closePanel = useAnalysisPanelClose(() => setPanelOpen(false))
+  const [copyFeedback, setCopyFeedback] = useState('')
+  const [watchdogOpen, setWatchdogOpen] = useState(false)
 
   const {
     data: station,
@@ -291,6 +319,8 @@ export function StationDetailPanel({
     error,
     refetch,
   } = useStationDetail(stationId, asOf)
+
+  const inCompare = compare.ids.includes(stationId)
 
   function handleLos(channelKey: string) {
     setLosStationId(stationId)
@@ -303,6 +333,24 @@ export function StationDetailPanel({
       station_ids: stationId,
       as_of: asOf ?? undefined,
     })
+  }
+
+  async function copyText(
+    text: string,
+    successMessage: string,
+    errorMessage: string,
+  ) {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('clipboard unavailable')
+      }
+      await navigator.clipboard.writeText(text)
+      setCopyFeedback(successMessage)
+      toast.success(successMessage)
+    } catch {
+      setCopyFeedback(errorMessage)
+      toast.error(errorMessage)
+    }
   }
 
   const backButton = (
@@ -372,7 +420,7 @@ export function StationDetailPanel({
             {channel.channel_key}
           </span>
           <span className="text-sm break-words">
-            {channelFrequency(channel)}
+            {channelFrequency(channel, formatFrequencyHz)}
           </span>
           {channel.emission_code ? (
             <span className="text-xs break-words text-muted-foreground">
@@ -444,6 +492,16 @@ export function StationDetailPanel({
     },
   ]
 
+  const singleStationQuery =
+    station.station_name?.trim() || station.callsign?.trim() || ''
+  const singleStationExportParams = {
+    q: singleStationQuery || undefined,
+    as_of: asOf ?? undefined,
+  }
+  const reportHref = `/stations/${encodeURIComponent(stationId)}/print${
+    asOf ? `?as_of=${encodeURIComponent(asOf)}` : ''
+  }`
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {backButton}
@@ -481,6 +539,20 @@ export function StationDetailPanel({
       </header>
 
       <div className="flex flex-wrap gap-2">
+        <FavoriteToggleButton
+          entityType="STATION"
+          entityKey={stationId}
+          label={stationName(station)}
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setWatchdogOpen(true)}
+        >
+          <BellPlus aria-hidden="true" />
+          Obserwuj stację
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -507,6 +579,69 @@ export function StationDetailPanel({
           <Download aria-hidden="true" />
           Eksport CHIRP
         </Button>
+        <ExportMenu
+          resource="stations"
+          params={singleStationExportParams}
+          disabled={!singleStationQuery}
+        />
+        <Button asChild size="sm" variant="outline">
+          <Link to={reportHref}>
+            <Printer aria-hidden="true" />
+            Raport do druku
+          </Link>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={!station.location}
+          onClick={() => {
+            if (station.location) {
+              void copyText(
+                formatStationCoordinates(station.location),
+                'Skopiowano współrzędne.',
+                'Nie udało się skopiować współrzędnych.',
+              )
+            }
+          }}
+        >
+          <Copy aria-hidden="true" />
+          Kopiuj współrzędne
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            void copyText(
+              stationPermalink(stationId, asOf),
+              'Skopiowano link.',
+              'Nie udało się skopiować linku.',
+            )
+          }}
+        >
+          <Link2 aria-hidden="true" />
+          Kopiuj link
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={inCompare ? 'default' : 'outline'}
+          aria-pressed={inCompare}
+          onClick={() => toggleCompareStation(stationId, stationName(station))}
+        >
+          <GitCompare aria-hidden="true" />
+          {inCompare ? 'Usuń z porównania' : 'Dodaj do porównania'}
+        </Button>
+        <span
+          data-testid="compare-count"
+          className="pointer-coarse:min-h-11 inline-flex items-center text-xs text-muted-foreground"
+        >
+          W porównaniu: {compare.ids.length}/{MAX_COMPARE_STATIONS}
+        </span>
+        <span role="status" aria-live="polite" className="sr-only">
+          {copyFeedback}
+        </span>
       </div>
 
       <dl className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-2 rounded-lg border border-border p-3 sm:grid-cols-2">
@@ -555,6 +690,14 @@ export function StationDetailPanel({
         </Fact>
       </dl>
 
+      <ContextLinks
+        lat={station.location?.lat}
+        lon={station.location?.lon}
+        zoom={10}
+        heading="Linki zewnętrzne"
+        headingLevel={3}
+      />
+
       <section className="flex min-w-0 flex-col gap-2">
         <h3 className="text-sm font-semibold">Kanały</h3>
         <DataTable
@@ -564,6 +707,11 @@ export function StationDetailPanel({
           ariaLabel="Kanały stacji"
           empty={<EmptyState title="Brak kanałów." />}
         />
+      </section>
+
+      <section className="flex min-w-0 flex-col gap-2">
+        <h3 className="text-sm font-semibold">Widmo kanałów</h3>
+        <ChannelSpectrum channels={station.channels} />
       </section>
 
       <section className="flex min-w-0 flex-col gap-2">
@@ -625,6 +773,13 @@ export function StationDetailPanel({
       <NearbySection stationId={stationId} asOf={asOf} />
 
       <StationHistory key={stationId} stationId={stationId} />
+
+      <WatchdogDialog
+        open={watchdogOpen}
+        onOpenChange={setWatchdogOpen}
+        onCreated={() => closePanel()}
+        initialStation={{ id: stationId, label: stationName(station) }}
+      />
     </div>
   )
 }

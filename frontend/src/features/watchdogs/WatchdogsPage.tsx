@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Ellipsis } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -33,6 +34,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { useAuth } from '@/features/auth/useAuth'
+import { mapHref } from '@/features/map/mapLinks'
+import { PushNotificationsCard } from '@/features/push/PushNotificationsCard'
 import { apiErrorMessage } from '@/lib/apiErrors'
 import {
   EMPTY_VALUE,
@@ -41,10 +44,17 @@ import {
   formatKm,
 } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
+import { formatWatchdogBtsTargetLabel } from '@/lib/watchdogLabels'
 import type { WatchdogSummary } from '@/types/api'
 
-import { WatchdogDialog } from './WatchdogDialog'
+import {
+  WatchdogDialog,
+  type WatchdogDialogPrefill,
+  formatDigestHour,
+  minutesToTime,
+} from './WatchdogDialog'
 import { WatchdogEvents } from './WatchdogEvents'
+import { WatchdogFeedCard } from './WatchdogFeedCard'
 import {
   DEFAULT_RADIUS_METERS,
   useDeleteWatchdog,
@@ -56,6 +66,64 @@ const COORDINATE_FORMAT = new Intl.NumberFormat('pl-PL', {
   minimumFractionDigits: 3,
   maximumFractionDigits: 5,
 })
+
+const NEW_WATCHDOG_PARAM_KEYS = [
+  'new',
+  'lat',
+  'lon',
+  'radius_m',
+] as const
+
+function parseOptionalNumber(raw: string | null): number | null {
+  if (raw === null || raw.trim() === '') {
+    return null
+  }
+
+  const value = Number(raw.trim().replace(',', '.'))
+
+  return Number.isFinite(value) ? value : null
+}
+
+/**
+ * Parse the map-measurement deep link `/watchdogs?new=1&lat=&lon=&radius_m=`.
+ * Invalid coordinates disable the area prefill; an invalid radius falls back
+ * to the default 50 km. Returns `null` unless `new=1` is present.
+ */
+export function parseWatchdogNewParams(
+  search: string,
+): WatchdogDialogPrefill | null {
+  const params = new URLSearchParams(search)
+
+  if (params.get('new') !== '1') {
+    return null
+  }
+
+  const lat = parseOptionalNumber(params.get('lat'))
+  const lon = parseOptionalNumber(params.get('lon'))
+  const center =
+    lat !== null &&
+    lon !== null &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lon >= -180 &&
+    lon <= 180
+      ? { lat, lon }
+      : null
+
+  const radiusRaw = params.get('radius_m')
+  const radiusValue =
+    radiusRaw !== null && radiusRaw.trim() !== ''
+      ? Number(radiusRaw.trim())
+      : Number.NaN
+  const radiusMeters =
+    Number.isInteger(radiusValue) &&
+    radiusValue >= 100 &&
+    radiusValue <= 500_000
+      ? radiusValue
+      : DEFAULT_RADIUS_METERS
+
+  return { center, radiusMeters }
+}
 
 function frequencySummary(watchdog: WatchdogSummary): string {
   const min = watchdog.freq_min_hz
@@ -71,27 +139,128 @@ function frequencySummary(watchdog: WatchdogSummary): string {
   return `do ${formatFrequencyHz(max)}`
 }
 
+interface WatchdogFilterSegment {
+  key: string
+  text: string
+  href?: string
+}
+
+function watchdogFilterSegments(
+  watchdog: WatchdogSummary,
+): WatchdogFilterSegment[] {
+  const segments: WatchdogFilterSegment[] = []
+
+  if (watchdog.satellite_norad_id !== null) {
+    const satelliteName =
+      watchdog.satellite_name?.trim() || String(watchdog.satellite_norad_id)
+    segments.push({
+      key: 'satellite',
+      text:
+        `Przeloty: ${satelliteName} ` +
+        `(min. ${watchdog.satellite_min_elevation_deg ?? 10}°, ` +
+        `${watchdog.satellite_notify_before_min ?? 15} min przed)`,
+      href: `/open-data/satellites?sat=${encodeURIComponent(
+        String(watchdog.satellite_norad_id),
+      )}`,
+    })
+  } else {
+    if (watchdog.center) {
+      const radius = watchdog.radius_meters ?? DEFAULT_RADIUS_METERS
+      segments.push({
+        key: 'area',
+        text:
+          `Obszar ${COORDINATE_FORMAT.format(watchdog.center.lat)}, ` +
+          `${COORDINATE_FORMAT.format(watchdog.center.lon)} · ` +
+          formatKm(radius / 1000),
+      })
+    }
+
+    if (watchdog.teryt_code) {
+      segments.push({ key: 'teryt', text: `TERYT ${watchdog.teryt_code}` })
+    }
+
+    if (watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null) {
+      segments.push({ key: 'frequency', text: frequencySummary(watchdog) })
+    }
+
+    if (watchdog.station_id) {
+      segments.push({
+        key: 'station',
+        text: `Stacja: ${watchdog.station_name?.trim() || watchdog.station_id}`,
+        href: mapHref({ station: watchdog.station_id }),
+      })
+    }
+
+    if (watchdog.bts_site_key) {
+      segments.push({
+        key: 'bts',
+        text:
+          'BTS: ' +
+          formatWatchdogBtsTargetLabel(
+            watchdog.bts_operator_key,
+            watchdog.bts_site_key,
+          ),
+        href: `/bts?site=${encodeURIComponent(watchdog.bts_site_key)}`,
+      })
+    }
+  }
+
+  if (
+    watchdog.quiet_hours_start_min !== null &&
+    watchdog.quiet_hours_end_min !== null
+  ) {
+    segments.push({
+      key: 'quiet',
+      text:
+        `Cisza ${minutesToTime(watchdog.quiet_hours_start_min)}–` +
+        minutesToTime(watchdog.quiet_hours_end_min),
+    })
+  }
+
+  if (watchdog.digest_enabled) {
+    segments.push({
+      key: 'digest',
+      text: `Digest ${formatDigestHour(watchdog.digest_hour)}`,
+    })
+  }
+
+  return segments
+}
+
 export function watchdogFilterSummary(watchdog: WatchdogSummary): string {
-  const parts: string[] = []
+  return (
+    watchdogFilterSegments(watchdog)
+      .map((segment) => segment.text)
+      .join(' · ') || EMPTY_VALUE
+  )
+}
 
-  if (watchdog.center) {
-    const radius = watchdog.radius_meters ?? DEFAULT_RADIUS_METERS
-    parts.push(
-      `Obszar ${COORDINATE_FORMAT.format(watchdog.center.lat)}, ` +
-        `${COORDINATE_FORMAT.format(watchdog.center.lon)} · ` +
-        formatKm(radius / 1000),
-    )
+function WatchdogFilterSummary({ watchdog }: { watchdog: WatchdogSummary }) {
+  const segments = watchdogFilterSegments(watchdog)
+
+  if (segments.length === 0) {
+    return <>{EMPTY_VALUE}</>
   }
 
-  if (watchdog.teryt_code) {
-    parts.push(`TERYT ${watchdog.teryt_code}`)
-  }
-
-  if (watchdog.freq_min_hz !== null || watchdog.freq_max_hz !== null) {
-    parts.push(frequencySummary(watchdog))
-  }
-
-  return parts.join(' · ') || EMPTY_VALUE
+  return (
+    <span className="break-words">
+      {segments.map((segment, index) => (
+        <Fragment key={segment.key}>
+          {index > 0 ? ' · ' : null}
+          {segment.href ? (
+            <Link
+              to={segment.href}
+              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {segment.text}
+            </Link>
+          ) : (
+            segment.text
+          )}
+        </Fragment>
+      ))}
+    </span>
+  )
 }
 
 function WatchdogTable({
@@ -156,9 +325,7 @@ function WatchdogTable({
       id: 'filters',
       header: 'Filtry',
       mobile: 'body',
-      cell: (watchdog) => (
-        <span className="break-words">{watchdogFilterSummary(watchdog)}</span>
-      ),
+      cell: (watchdog) => <WatchdogFilterSummary watchdog={watchdog} />,
     },
     {
       id: 'eventTypes',
@@ -247,6 +414,8 @@ function WatchdogTable({
 
 export function WatchdogsPage() {
   const { user } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
   const isAdmin = user?.role === 'admin'
   const [showAll, setShowAll] = useState(false)
   const { data, isPending, isError, error, refetch } = useWatchdogs(
@@ -257,23 +426,72 @@ export function WatchdogsPage() {
 
   const watchdogs = data?.items ?? []
 
-  const [dialogOpen, setDialogOpen] = useState(false)
+  const [initialNewPrefill] = useState(() =>
+    parseWatchdogNewParams(location.search),
+  )
+  const [dialogOpen, setDialogOpen] = useState(initialNewPrefill !== null)
   const [editing, setEditing] = useState<WatchdogSummary | null>(null)
+  const [createPrefill, setCreatePrefill] =
+    useState<WatchdogDialogPrefill | null>(initialNewPrefill)
   const [deleteTarget, setDeleteTarget] = useState<WatchdogSummary | null>(
     null,
   )
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [previousSearch, setPreviousSearch] = useState(location.search)
+
+  // Handle in-page navigation to a fresh `?new=1&lat=&lon=&radius_m=` link
+  // during render so the first paint already has the prefilled dialog.
+  if (previousSearch !== location.search) {
+    setPreviousSearch(location.search)
+    const parsed = parseWatchdogNewParams(location.search)
+    if (parsed) {
+      setActionError(null)
+      setEditing(null)
+      setCreatePrefill(parsed)
+      setDialogOpen(true)
+    }
+  }
+
+  function clearNewWatchdogParams() {
+    const params = new URLSearchParams(location.search)
+    if (!NEW_WATCHDOG_PARAM_KEYS.some((key) => params.has(key))) {
+      return
+    }
+    for (const key of NEW_WATCHDOG_PARAM_KEYS) {
+      params.delete(key)
+    }
+    const next = params.toString()
+    navigate(
+      {
+        pathname: location.pathname,
+        search: next ? `?${next}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    )
+  }
+
+  function handleDialogOpenChange(open: boolean) {
+    setDialogOpen(open)
+    if (!open) {
+      setEditing(null)
+      setCreatePrefill(null)
+      clearNewWatchdogParams()
+    }
+  }
 
   function openCreate() {
     setActionError(null)
     setEditing(null)
+    setCreatePrefill(null)
     setDialogOpen(true)
   }
 
   function openEdit(watchdog: WatchdogSummary) {
     setActionError(null)
     setEditing(watchdog)
+    setCreatePrefill(null)
     setDialogOpen(true)
   }
 
@@ -320,13 +538,17 @@ export function WatchdogsPage() {
     >
       <PageHeader
         title="Watchdogi"
-        description="Otrzymuj alerty Discord lub Telegram o zmianach stacji, kanałów i przemienników."
+        description="Otrzymuj alerty Discord, Telegram lub w przeglądarce o zmianach stacji, kanałów i przemienników."
         actions={
           <Button type="button" onClick={openCreate}>
             Nowy watchdog
           </Button>
         }
       />
+
+      <PushNotificationsCard />
+
+      <WatchdogFeedCard />
 
       {isAdmin ? (
         <FilterBar>
@@ -384,12 +606,8 @@ export function WatchdogsPage() {
       <WatchdogDialog
         open={dialogOpen}
         watchdog={editing}
-        onOpenChange={(open) => {
-          setDialogOpen(open)
-          if (!open) {
-            setEditing(null)
-          }
-        }}
+        prefill={createPrefill}
+        onOpenChange={handleDialogOpenChange}
       />
 
       <AlertDialog

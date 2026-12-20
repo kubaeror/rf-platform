@@ -1,11 +1,21 @@
 import { format, isValid, parseISO } from 'date-fns'
 
+import type { DistanceUnit, FrequencyUnit } from '@/types/api'
+
 /** Polish number formatting shared by the station and scan tables. */
 const NUMBER_FORMAT = new Intl.NumberFormat('pl-PL')
 
 const FREQUENCY_FORMAT = new Intl.NumberFormat('pl-PL', {
   minimumFractionDigits: 3,
   maximumFractionDigits: 6,
+})
+
+const FREQUENCY_GHZ_FORMAT = new Intl.NumberFormat('pl-PL', {
+  maximumFractionDigits: 3,
+})
+
+const FREQUENCY_AXIS_FORMAT = new Intl.NumberFormat('pl-PL', {
+  maximumFractionDigits: 1,
 })
 
 const DECIMAL_FORMAT = new Intl.NumberFormat('pl-PL', {
@@ -32,13 +42,60 @@ const LIVE_STATUS_LABELS: Record<string, string> = {
   LANDED: 'Wylądowana',
 }
 
-/** Format a frequency in hertz as megahertz with Polish decimal separators. */
-export function formatFrequencyHz(hz: number | null | undefined): string {
+/**
+ * Format a frequency in hertz using the user's unit preference. `auto` keeps
+ * the existing MHz formatting; `mhz` forces MHz and `ghz` forces GHz.
+ */
+export function formatFrequencyHz(
+  hz: number | null | undefined,
+  unit: FrequencyUnit = 'auto',
+): string {
   if (hz === null || hz === undefined || !Number.isFinite(hz)) {
     return EMPTY_VALUE
   }
 
+  if (unit === 'ghz') {
+    return `${FREQUENCY_GHZ_FORMAT.format(hz / 1_000_000_000)} GHz`
+  }
+
   return `${FREQUENCY_FORMAT.format(hz / 1_000_000)} MHz`
+}
+
+/**
+ * Format a frequency in hertz using MHz below 1 GHz and GHz at or above it.
+ * Shared by compact display surfaces such as the spectrum axis and its
+ * accessible range so both always use the same unit.
+ */
+export function formatFrequencyCompactHz(
+  hz: number | null | undefined,
+): string {
+  if (hz === null || hz === undefined || !Number.isFinite(hz)) {
+    return EMPTY_VALUE
+  }
+
+  if (hz >= 1_000_000_000) {
+    return `${FREQUENCY_GHZ_FORMAT.format(hz / 1_000_000_000)} GHz`
+  }
+
+  return formatFrequencyHz(hz)
+}
+
+/**
+ * Format a frequency for compact axis tick labels: at most one fractional
+ * digit, with the same MHz/GHz unit boundary as the accessible summary.
+ */
+export function formatFrequencyAxisHz(
+  hz: number | null | undefined,
+): string {
+  if (hz === null || hz === undefined || !Number.isFinite(hz)) {
+    return EMPTY_VALUE
+  }
+
+  if (hz >= 1_000_000_000) {
+    return `${FREQUENCY_AXIS_FORMAT.format(hz / 1_000_000_000)} GHz`
+  }
+
+  return `${FREQUENCY_AXIS_FORMAT.format(hz / 1_000_000)} MHz`
 }
 
 /** Format a raw hertz value, used for narrowband values such as CTCSS. */
@@ -110,13 +167,59 @@ export function formatBearing(value: number | null | undefined): string {
   return `${DECIMAL_FORMAT.format(value)}°`
 }
 
-/** Format a kilometre distance with one Polish decimal place. */
-export function formatKm(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
+/** Exact conversion factor used for mile distance display. */
+export const KM_PER_MILE = 1.609344
+
+/**
+ * Format a kilometre distance using the user's unit preference. Miles are
+ * converted with the exact `1 mi = 1.609344 km` factor and both units keep one
+ * Polish decimal place.
+ */
+export function formatDistanceKm(
+  km: number | null | undefined,
+  unit: DistanceUnit = 'km',
+): string {
+  if (km === null || km === undefined || !Number.isFinite(km)) {
     return EMPTY_VALUE
   }
 
-  return `${DECIMAL_FORMAT.format(value)} km`
+  if (unit === 'mi') {
+    return `${DECIMAL_FORMAT.format(km / KM_PER_MILE)} mi`
+  }
+
+  return `${DECIMAL_FORMAT.format(km)} km`
+}
+
+/** Backwards-compatible kilometre formatter with optional unit preference. */
+export function formatKm(
+  value: number | null | undefined,
+  unit: DistanceUnit = 'km',
+): string {
+  return formatDistanceKm(value, unit)
+}
+
+/**
+ * Format a distance supplied in metres. Kilometres keep the existing
+ * metres-under-1-km behaviour; miles always render in miles, using `<0,1 mi`
+ * for non-zero distances below one tenth of a mile (consistent with nearby).
+ */
+export function formatDistanceMeters(
+  meters: number | null | undefined,
+  unit: DistanceUnit = 'km',
+): string {
+  if (meters === null || meters === undefined || !Number.isFinite(meters)) {
+    return EMPTY_VALUE
+  }
+
+  if (unit === 'mi') {
+    const miles = meters / (KM_PER_MILE * 1000)
+    if (miles > 0 && miles < 0.1) {
+      return '<0,1 mi'
+    }
+    return formatDistanceKm(meters / 1000, 'mi')
+  }
+
+  return meters < 1000 ? formatMeters(meters) : formatKm(meters / 1000)
 }
 
 /** Format a metre value with one Polish decimal place. */

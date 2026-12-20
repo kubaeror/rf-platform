@@ -49,6 +49,9 @@ export function getMapStyleUrl(theme: Theme): string {
   )
 }
 
+/** Font family for MapLibre symbol labels (provided by OpenFreeMap glyphs). */
+export const MAP_TEXT_FONT = 'Noto Sans Regular'
+
 /**
  * Polish translations for MapLibre's built-in controls and popup chrome.
  * Passed through `MapOptions.locale` so native control titles/labels are
@@ -83,6 +86,27 @@ export const POLISH_MAP_LOCALE: Record<string, string> = {
     'Użyj ⌘ i kółka myszy, aby zmienić zbliżenie mapy',
   'CooperativeGesturesHandler.MobileHelpText':
     'Użyj dwóch palców, aby przesunąć mapę',
+}
+
+/** Allowed URL `coverageMetric` values (mirrors backend validation). */
+export const COVERAGE_METRICS = ['gigabit', 'ftth', '5g', 'fwa'] as const
+export type CoverageMetric = (typeof COVERAGE_METRICS)[number]
+export const DEFAULT_COVERAGE_METRIC: CoverageMetric = 'gigabit'
+export const COVERAGE_METRIC_PROPERTIES: Readonly<
+  Record<CoverageMetric, string>
+> = {
+  gigabit: 'gigabit_pct',
+  ftth: 'ftth_pct',
+  '5g': '5g_pct',
+  fwa: 'fwa_pct',
+}
+
+export function isCoverageMetric(value: string): value is CoverageMetric {
+  return (COVERAGE_METRICS as readonly string[]).includes(value)
+}
+
+export function coverageMetricProperty(metric: CoverageMetric): string {
+  return COVERAGE_METRIC_PROPERTIES[metric]
 }
 
 /** MVT sources stop at this zoom; MapLibre overzooms beyond it. */
@@ -143,5 +167,16 @@ export const SOURCE_IDS = {
   atlasProbes: 'atlas_probes',
   cellSites: 'cell_sites',
   btsSites: 'bts_sites',
+  btsClusters: 'bts_clusters',
   satellitePositions: 'satellite_positions',
+  networkCities: 'network-cities',
+  networkCityBoundaries: 'network-city-boundaries',
+  networkFacilities: 'network-facilities',
+  networkIxps: 'network-ixps',
+  networkRoutes: 'network-routes',
+  networkLandingPoints: 'network-landing-points',
+  networkPerformance: 'network-performance',
+  networkCoverage: 'network-coverage',
+  networkAsnPresence: 'network-asn-presence',
+  networkOutageEvents: 'network-outage-events',
 } as const

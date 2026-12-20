@@ -17,7 +17,7 @@ use core_models::models::NetworkSiteDraft;
 
 use crate::archive::RawArchive;
 use crate::common::{Cell, read_xlsx_table};
-use crate::dane::{DaneClient, Snapshot};
+use crate::dane::{DiscoveryOutcome, Snapshot, client_from_context};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData};
 use crate::error::{IngestError, Result};
 use crate::pipeline::IngestContext;
@@ -178,9 +178,16 @@ const BANDS: [(&str, NetworkType, Option<i64>, Option<i64>); 21] = [
 ];
 
 /// Discovers the newest GSM snapshot on dane.gov.pl (dataset `1075`).
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    DaneClient::new(ctx.http.clone())
-        .discover(Source::Gsm, ctx.config.cutoff, ctx.options.snapshot)
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    client_from_context(ctx)
+        .discover_cached(Source::Gsm, ctx.config.cutoff, ctx.options.snapshot)
+        .await
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    client_from_context(ctx)
+        .discover_fresh(Source::Gsm, ctx.config.cutoff, ctx.options.snapshot)
         .await
 }
 

@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 import {
   DataTable,
@@ -21,7 +22,12 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { EMPTY_VALUE, formatCount, formatDateTime } from '@/lib/format'
-import { UNKNOWN_LABEL, labelOf } from '@/lib/labels'
+import {
+  freshnessLevelLabel,
+  freshnessSourceLabel,
+  freshnessStatusLabel,
+  freshnessStatusTone,
+} from '@/lib/freshnessLabels'
 import { cn } from '@/lib/utils'
 import type {
   BandCoverage,
@@ -32,25 +38,19 @@ import type {
 } from '@/types/api'
 
 import { coverageBarPercent, formatCoveragePercent } from './analytics'
-import { useCoverage } from './useAnalytics'
-
-function freshnessSourceLabel(value: string): string {
-  const direct = labelOf('freshnessSource', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('freshnessSource', value.trim().toUpperCase())
-}
-
-function freshnessLevelLabel(value: string): string {
-  const direct = labelOf('dataFreshness', value)
-  if (direct !== UNKNOWN_LABEL) {
-    return direct
-  }
-
-  return labelOf('dataFreshness', value.trim().toUpperCase())
-}
+import {
+  buildCoverageSearch,
+  clearCoverageDataFilters,
+  coverageRegionLevel,
+  hasCoverageFilters,
+  parseCoverageSearch,
+  type CoverageFilters as CoverageFilterState,
+} from './analyticsSearch'
+import { BtsAnalyticsSection } from './BtsAnalyticsSection'
+import { CoverageFilters } from './CoverageFilters'
+import { CoverageTrendChart } from './CoverageTrendChart'
+import { RegionChoropleth } from './RegionChoropleth'
+import { useCoverage, useCoverageOptions } from './useAnalytics'
 
 function SummaryCard({
   label,
@@ -272,8 +272,8 @@ const freshnessColumns: DataTableColumn<SourceFreshness>[] = [
     header: 'Status',
     mobile: 'actions',
     cell: (row) => (
-      <StatusBadge tone={row.stale ? 'danger' : 'success'}>
-        {row.stale ? 'Nieaktualne' : 'Aktualne'}
+      <StatusBadge tone={freshnessStatusTone(row.stale)}>
+        {freshnessStatusLabel(row.stale)}
       </StatusBadge>
     ),
   },
@@ -322,7 +322,18 @@ function Section({
   )
 }
 
-function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
+function CoverageContent({
+  coverage,
+  filters,
+  onSelectRegion,
+  onRegionLevelChange,
+}: {
+  coverage: CoverageResponse
+  filters: CoverageFilterState
+  onSelectRegion: (code: string | undefined) => void
+  onRegionLevelChange: (level: 1 | 2) => void
+}) {
+  const regionLevel = coverageRegionLevel(filters)
   const qualityItems: MetricListItem[] = [
     {
       label: 'Stacje bez lokalizacji',
@@ -388,6 +399,25 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
         />
       </div>
 
+      <Section
+        title={
+          regionLevel === 2 ? 'Choroplet powiatów' : 'Choroplet województw'
+        }
+        description={
+          regionLevel === 2
+            ? 'Aktywne stacje lub kanały według powiatów (TERYT 4-cyfrowy, uproszczona geometria). Kliknięcie powiatu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową.'
+            : 'Aktywne stacje lub kanały według województw. Kliknięcie regionu ustawia filtr regionu; lista obok jest dostępną alternatywą klawiaturową.'
+        }
+      >
+        <RegionChoropleth
+          filters={filters}
+          selectedRegion={filters.region}
+          onSelectRegion={onSelectRegion}
+          level={regionLevel}
+          onLevelChange={onRegionLevelChange}
+        />
+      </Section>
+
       <div className="grid min-w-0 gap-4 @5xl:grid-cols-2">
         <Section
           title="Pasma"
@@ -441,7 +471,86 @@ function CoverageContent({ coverage }: { coverage: CoverageResponse }) {
  * rows, so an empty catalog cannot hide behind sixteen zero rows.
  */
 export function AnalyticsPage() {
-  const { data, isPending, isError, error, refetch } = useCoverage()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const parsed = useMemo(
+    () => parseCoverageSearch(location.search),
+    [location.search],
+  )
+  const filters = parsed.value
+  const hasActiveFilters = hasCoverageFilters(filters)
+
+  const writeSearch = useCallback(
+    (next: CoverageFilterState) => {
+      const search = buildCoverageSearch(next).toString()
+      navigate(
+        {
+          pathname: location.pathname,
+          search: search ? `?${search}` : '',
+          hash: location.hash,
+        },
+        { replace: true },
+      )
+    },
+    [location.hash, location.pathname, navigate],
+  )
+
+  useEffect(() => {
+    const canonical = buildCoverageSearch(filters).toString()
+    const current = location.search.startsWith('?')
+      ? location.search.slice(1)
+      : location.search
+
+    if (canonical === current && parsed.invalidKeys.length === 0) {
+      return
+    }
+
+    navigate(
+      {
+        pathname: location.pathname,
+        search: canonical ? `?${canonical}` : '',
+        hash: location.hash,
+      },
+      { replace: true },
+    )
+  }, [
+    filters,
+    location.hash,
+    location.pathname,
+    location.search,
+    navigate,
+    parsed.invalidKeys,
+  ])
+
+  const selectRegion = useCallback(
+    (code: string | undefined) => {
+      const next: CoverageFilterState = { ...filters }
+      if (code) {
+        next.region = code
+      } else {
+        delete next.region
+      }
+      writeSearch(next)
+    },
+    [filters, writeSearch],
+  )
+
+  const changeRegionLevel = useCallback(
+    (level: 1 | 2) => {
+      const next: CoverageFilterState = { ...filters }
+      if (level === 2) {
+        next.regionLevel = '2'
+      } else {
+        delete next.regionLevel
+      }
+      writeSearch(next)
+    },
+    [filters, writeSearch],
+  )
+
+  const { data, isPending, isFetching, isError, error, refetch } =
+    useCoverage(filters)
+  const baseCoverage = useCoverageOptions()
 
   return (
     <section
@@ -454,13 +563,58 @@ export function AnalyticsPage() {
         description="Bieżące pokrycie stacji UKE: pasma, operatorzy, regiony i świeżość źródeł workerów. Dane tylko do odczytu, bez warstwy zewnętrznej."
       />
 
+      <CoverageFilters
+        filters={filters}
+        baseCoverage={baseCoverage.data}
+        onChange={writeSearch}
+        onClear={() => writeSearch(clearCoverageDataFilters(filters))}
+      />
+
+      {hasActiveFilters ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="analytics-filter-status"
+          className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm"
+        >
+          <div className="min-w-0">
+            <p className="font-medium">Pokazano dane dla wybranych filtrów</p>
+            {data ? (
+              <p
+                data-testid="analytics-filter-count"
+                className="text-xs text-muted-foreground"
+              >
+                Wyniki: {formatCount(data.totals.stations)} stacji,{' '}
+                {formatCount(data.totals.channels)} kanałów
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {isFetching && data ? (
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="analytics-updating"
+          className="text-xs text-muted-foreground"
+        >
+          Aktualizowanie wyników…
+        </p>
+      ) : null}
+
       <QueryState
         isPending={isPending && !data}
         isError={isError && !data}
         error={error}
         onRetry={() => refetch({ throwOnError: true })}
         errorFallback="Nie udało się pobrać analizy pokrycia."
-        isEmpty={!isError && data !== undefined && data.totals.stations === 0}
+        isEmpty={
+          !isError &&
+          data !== undefined &&
+          data.totals.stations === 0 &&
+          !hasActiveFilters
+        }
         loading={<LoadingState variant="cards" />}
         empty={
           <EmptyState
@@ -478,11 +632,30 @@ export function AnalyticsPage() {
               />
             ) : null}
             {data.totals.stations > 0 ? (
-              <CoverageContent coverage={data} />
+              <CoverageContent
+                coverage={data}
+                filters={filters}
+                onSelectRegion={selectRegion}
+                onRegionLevelChange={changeRegionLevel}
+              />
+            ) : hasActiveFilters ? (
+              <EmptyState
+                title="Brak danych dla wybranych filtrów"
+                description="Żadna aktywna stacja UKE nie spełnia wybranych kryteriów."
+              />
             ) : null}
           </>
         ) : null}
       </QueryState>
+
+      <Section
+        title="Trendy"
+        description="Miesięczne liczniki aktywnych stacji i kanałów na najnowszych migawkach historii."
+      >
+        <CoverageTrendChart />
+      </Section>
+
+      <BtsAnalyticsSection />
     </section>
   )
 }

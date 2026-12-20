@@ -36,6 +36,24 @@ for readability, and the digest is what Docker resolves. SeaweedFS is a
 Coolify one-click service, not a locally pinned database image; record the
 resolved SeaweedFS image digest in the release ticket when it changes.
 
+## Source onboarding
+
+Adding or enabling a data source requires the mandatory checklist in
+[`docs/runbooks/source-onboarding.md`](../docs/runbooks/source-onboarding.md):
+legal gate (`license_status` stays `pending` until written consent or verified
+terms are recorded), RODO minimization, isolated tables/worker/grant updates,
+API/MVT/UI gating on `enabled = true` and `license_status = 'approved'`, tests,
+and deployment review. New sources start with `enabled = false` and
+`license_status = 'pending'`; never enable a pending source.
+
+The `migrations` CI job runs `./scripts/check-source-catalog.sh` in the
+`Check source catalog gates` step after migrations and role bootstrap, using
+`OWNER_DATABASE_URL` (the script prefers `OWNER_DATABASE_URL` and falls back to
+`DATABASE_URL`). Run it locally with `make check-source-catalog`. Store
+`api_key_env` secrets only in the Coolify application environment, use a
+contactable user agent, and keep refresh intervals and daily budgets within
+the source's terms.
+
 ## CI-built images (deploy-only)
 
 The `images` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
@@ -144,7 +162,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, or `lorawan-gateways`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), or a PeeringDB app (C13a seeds only a disabled/pending `c13-peeringdb` catalog row). `rf-opencellid-worker` is the only Phase C worker with a source API secret: it reads `OPENCELLID_API_KEY` from its app environment and never from CI, the repository, an image layer, or a log line. `rf-bts-matcher` is DB-only: it needs no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, `lorawan-gateways`, `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, and `network-history-snapshot`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), any restored Wave 7 research source (seeded disabled in migration `0063`), any `pending`/`approved+disabled` source (including `OPEN_FIBRE_DATA`, `IODA` and other research candidates), any offline-CLI-only source with no worker app (`MLAB_NDT`/`OOKLA_OPEN` are `approved+enabled` in `0063` but have no Coolify app, only `network-performance-import`), or a DVRef app while its licence is pending. `rf-opencellid-worker` and `rf-cloudflare-radar-worker` are the Phase C/Wave 7 workers with source API secrets: each reads its token (`OPENCELLID_API_KEY`, `CLOUDFLARE_RADAR_API_TOKEN`) from its own app environment and never from CI, the repository, an image layer, or a log line. The network workers `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth` need **no source API key or secret**, but use the shared owner `DATABASE_URL` (the `network_*` tables are owner/CLI-written; `rf_api`/`rf_backup` `SELECT`-only except API-owned `network_watchlist`/`network_curation_rules`, other runtime roles denied). `rf-bts-matcher` and `rf-network-history-snapshot-worker` are DB-only: no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
@@ -154,8 +172,10 @@ OSM, OurAirports, CelesTrak, SatNOGS, NOAA SWPC, GIOŚ, UKE DAB+, UKE DVB-T/T2,
 an approved amateur source (PZK, BrandMeister talkgroups, AllStar, M17), an
 approved maritime source (SIPAM, EMODnet Bathymetry/Seabed Habitats/Human
 Activities), the approved RIPE Atlas probe source, the approved OpenCelliD cell
-source, or approved Packet Broker LoRaWAN source. Do not create a DVRef, EFIS,
-GFW, OpenAIP, or PeeringDB app while its licence is pending.
+source, the approved Packet Broker LoRaWAN source, or the approved Wave 6
+network sources (`geonames-cities-europe`, `c13-peeringdb`). Do not create a
+DVRef, EFIS, GFW, or OpenAIP app while its licence is pending, and do not deploy
+any restored Wave 7 research source (seeds only, disabled in `0063`).
 `AMATEUR` is both a pre-existing source key (the UKE Amateur service) and the
 new C8a source category. The admin category filter returns the five C8a
 sources, not the UKE source key; keep the two namespaces distinct in runbooks.
@@ -163,11 +183,18 @@ sources, not the UKE source key; keep the two namespaces distinct in runbooks.
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
-SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, and Packet Broker endpoints are key-free,
+SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, GeoNames, PeeringDB (official snapshot
+host, AUP), and Packet Broker endpoints are key-free,
 so no source API key is needed. OpenCelliD is the exception: its country export
 is token-gated, and only `rf-opencellid-worker` reads `OPENCELLID_API_KEY`.
 The worker endpoint comes from its `worker_catalog` row; the source-catalog
-`bulk_source_url` is only a test/ops override.
+`bulk_source_url` is only a test/ops override. The network workers
+`geonames-cities-europe` and `c13-peeringdb` use the shared owner
+`DATABASE_URL` (same PostGIS service) rather than `rf_live`/`rf_ingestor`
+because the `network_*` tables are read-only for `rf_api`/`rf_backup`; they
+still need the shared `S3_*` values because the image builds the manual-import
+store. Never put secrets or raw/contact data in the repository, CI, or a
+shared environment.
 `S3_*` is a runtime
 secret: the worker apps use the API's manual-import bucket/credentials unless a
 dedicated worker credential is provisioned, and it must never be baked into the
@@ -196,7 +223,12 @@ image or CI.
 | `rf-emodnet-bathymetry-worker` | `emodnet-bathymetry` | 90 days (1 h retry) | EMODnet DTM 2024 depth contours (`emodnet:contours`, Baltic bbox `13.5,53.0,20.0,55.5`) into `external_bathymetry_contours`; about 27 `LineString`s with integer `elevation_m`. CC BY 4.0, key-free. The exact attribution includes **“Not for navigation.”**; never present the layer as a chart or use it for route planning. Needs at least 20 contours; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-seabed-habitats-worker` | `emodnet-seabed-habitats` | 90 days (1 h retry) | EMODnet EUSeaMap 2025 EUNIS 2019 (800 m) modelled seabed habitats (`emodnet_view:eusm2025_eunis2019_800`, PL bbox `14.2,53.8,19.0,54.9`) into `external_seabed_habitats`; about 410 `MultiPolygon`s. CC BY 4.0, key-free, `MEDIUM` confidence. The HELCOM layer is never requested because its sampled geometry was null. Needs at least 300 polygons; soft-prunes only a complete snapshot above 50% of current. Never writes UKE/C11/C8a tables. |
 | `rf-emodnet-human-activities-worker` | `emodnet-human-activities` | 7 days (1 h retry) | Four selected EMODnet Human Activities layers into `external_maritime_features` (`source='EMODNET_HA'`): wind-farm points 26, wind-farm polygons 7, pipelines 17, and ports 6. CC BY 4.0, key-free, `MEDIUM` confidence. **Check each layer's GeoNetwork metadata before enabling it**: the general CC BY 4.0 applies “unless indicated otherwise”, and a layer with a different originator licence must be disabled individually. Only factual attributes are stored; `notes` and place free text are dropped. Per-layer minimums and 50% guards; a failed layer keeps its rows. Never writes UKE/C11/C8a tables and never merges into SIPAM rows. |
-| `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. **Do not create a PeeringDB app**: C13a has only a disabled/pending `c13-peeringdb` catalog row. |
+| `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. PeeringDB has its own Wave 6 `c13-peeringdb` worker and `/network` surface (see the Wave 6 network layer runbook above). |
+| `rf-osm-network-routes-worker` | `osm-network-routes` | 7 days (1 h retry) | Wave 7 OSM/Overpass Europe routes and cable landing stations into `network_routes*`/`network_landing_points` (ODbL 1.0, key-free, owner DB, shared `S3_*`, no public port/domain). Cache key `osm-network-routes:overpass:europe:{endpoint_alias}`, one `reserve_budget`/run, `RequestCap` 3, POST no conditional headers + content hash; allowlisted tags only, no contacts/people/raw. |
+| `rf-emodnet-ha-cables-worker` | `emodnet-ha-cables` | 7 days (1 h retry) | Wave 7 six EMODnet Human Activities WFS cable layers (CC BY 4.0, originator per layer, key-free, owner DB). `RequestCap` 360, keys `emodnet_ha_cables:{layer}:page:{start_index}`; all six layers fetched before one atomic commit; partial failure preserves prior rows/no prune/audit. |
+| `rf-worldbank-bandwidth-worker` | `worldbank-bandwidth` | 7 days (1 h retry) | Wave 7 World Bank Indicators API v2 `IT.NET.BNDW`/`IT.NET.BNDW.PC` (CC BY 4.0 ITU/World Bank, key-free, owner DB). Keys `worldbank:indicator:IT.NET.BNDW`/`.PC`, one `reserve_budget`/run, `RequestCap` 6; both indicators required; offline fallback `network-bandwidth-import`. |
+| `rf-cloudflare-radar-worker` | `cloudflare-radar` | Daily (1 h retry) | Wave 7 Cloudflare Radar outages/quality/timeseries (CC BY-NC 4.0, sample of Cloudflare network). **Secret `CLOUDFLARE_RADAR_API_TOKEN` set only in this Coolify app**; missing token ⇒ zero HTTP/writes. Keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, `RequestCap` 9, bearer via shared helper, never cached. |
+| `rf-network-history-snapshot-worker` | `network-history-snapshot` | Daily | Wave 7 DB-only snapshots/diffs/trends/watchlist alerts (`source_key=NULL`, no HTTP/fetch_cache/budget, no `source_freshness`/`network_import_runs` writes). Retention `HISTORY_RETENTION_DAYS` default 730; alerts `NETWORK_CHANGE` via existing dispatcher; key-free. |
 | `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header, pads the 2026 13-column variant (omitted trailing `averageSignal`) only when its coordinates are usable, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. The worker reads the endpoint from its `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 25,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries). A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
 
@@ -209,9 +241,10 @@ DVRef` attribution stay absent until then.
 ### Worker runtime runbook
 
 Each app is a separate Docker-image application with one replica, restart
-always, `ports_exposes=8080`, and no domain. Deploy migration `0044` first,
-then the API/frontend release, then the twenty-four deployable apps (plus the
-gated LoRaWAN row). The derived matcher is `rf-bts-matcher`
+always, `ports_exposes=8080`, and no domain. Deploy migration `0063`
+(schema 63) first, then the API/frontend release, then the deployable apps
+(plus the gated LoRaWAN row); the Wave 6 runbook below records the historical
+`0062`/schema 62 order. The derived matcher is `rf-bts-matcher`
 (`WORKER_SOURCE=bts-matcher`), DB-only and key-free; deploy it with the same
 `DATABASE_URL` (least-privilege `rf_bts_matcher` role) and S3 environment as
 the other `worker-runtime` apps, with no `OPENCELLID_API_KEY`. Deploy
@@ -235,9 +268,21 @@ key-free and need no source API secret. **Do not create EFIS or GFW apps**:
 `EFIS` and `GFW` stay `enabled=false, license_status='pending'`, and C12a has no
 worker code for them. Deploy `rf-c13-atlas-worker` (`WORKER_SOURCE=c13-atlas`)
 after the API/frontend release; it is key-free and needs no source API secret.
-**Do not create a PeeringDB app**: `PEERINGDB` stays `enabled=false,
-license_status='pending'`, and C13a has no `c13-peeringdb` worker code or data
-surface. Create `rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) only after
+Deploy the Wave 6 network workers after migration `0062` and the API/frontend
+release: `rf-geonames-cities-europe-worker`
+(`WORKER_SOURCE=geonames-cities-europe`) and `rf-c13-peeringdb-worker`
+(`WORKER_SOURCE=c13-peeringdb`). Both are key-free with no source API secret
+and use the shared owner `DATABASE_URL` (network tables are owner/CLI-written;
+`rf_api`/`rf_backup` SELECT only) plus the shared `S3_*` manual-import store,
+one replica, restart always, `ports_exposes=8080`, no domain. PeeringDB runs
+under the AUP (research/non-commercial, attribution `PeeringDB`, **no bulk
+pass-on**); it fetches only the nine official daily snapshots
+`https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json`
+with no API key, or reads local `{object}-0.json` files from
+`PEERINGDB_SNAPSHOT_DIR` (offline fallback after a `peeringdb-py` export).
+Never pass on bulk dumps; never store contacts/e-mails/phones/POC/notes/
+addresses/IP/raw. See the Wave 6 network runbook below. Create
+`rf-opencellid-worker` (`WORKER_SOURCE=opencellid`) only after
 this branch is merged and the API/frontend release is live; it reads
 `OPENCELLID_API_KEY` from its own app environment. Do not add the token to CI,
 the repository, the image, a shared environment, the worker catalog,
@@ -251,6 +296,216 @@ disabled/pending. The SIIS worker reads only
 `2020/infrastructure_node_view.csv`; its data is the 2020 SIIS archive, not
 current broadband coverage. The OSM worker sends a truthful
 `rf-platform-osm/0.1` User-Agent and spaces its 16 requests 3 seconds apart.
+
+### Wave 6 network layer runbook (migrations 0060–0062)
+
+Deploy in this order: `rf-migrate` with `0060`–`0062` (schema 62) →
+`scripts/bootstrap-db-roles.sh` → `scripts/check-db-roles.sh` →
+`scripts/check-source-catalog.sh` → `rf-api` with `/ready` reporting schema 62
+→ `rf-frontend` (lazy `/network` and four current-only network MVT layers) →
+the two network workers (`rf-geonames-cities-europe-worker`,
+`rf-c13-peeringdb-worker`). Network tables grant only `SELECT` to `rf_api`/
+`rf_backup`; all other runtime roles and PUBLIC are denied. Use the shared owner
+`DATABASE_URL` for the network workers and CLI; the API never receives the
+owner URL.
+
+**Workers** (one Docker-image app per `WORKER_SOURCE`, one replica, restart
+always, `ports_exposes=8080` unused, no domain/healthcheck, shared `S3_*`;
+no secrets or API keys):
+
+- `rf-geonames-cities-europe-worker` with `WORKER_SOURCE=geonames-cities-europe`
+  — official GeoNames `cities15000.zip` (CC BY 4.0, key-free; endpoint from
+  `source_catalog.bulk_source_url` test/ops override or default), filtered to
+  `geo_countries.in_scope`, ≥500 valid cities per complete snapshot; cache key
+  `geonames:cities15000`, one `reserve_budget`/run, `RequestCap` 4. Soft-delete
+  only absent `GEONAMES` rows on successful snapshots.
+- `rf-c13-peeringdb-worker` with `WORKER_SOURCE=c13-peeringdb` — nine official
+  daily snapshots from `https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json`;
+  optional `PEERINGDB_SNAPSHOT_DIR=/path` (files `{object}-0.json` from
+  `peeringdb-py`) for offline fallback with no automatic API fallback. PeeringDB
+  AUP: research/non-commercial, attribution `PeeringDB`, **no bulk pass-on**;
+  cache keys `peeringdb:{object}:0`, one `reserve_budget`/run, `RequestCap` 27;
+  one atomic transaction with `verify_snapshot_fail_atomic`; allowlisted public
+  business fields only (no e-mails/phones/POC/notes/addresses/IP/router IDs/raw).
+  Declared IXP port capacity (`netixlan.speed`/`operational`/`is_rs_peer` and
+  `net.info_traffic`/`info_scope`/`info_types`/`info_prefixes4`/`6`) is
+  self-reported, not measured traffic or backbone capacity. API/MVT responses
+  carry only numeric `declared_*`/`operational_*` fields (no note text); the
+  UI, map popups and legends must keep the note
+  „Deklarowana pojemność portów IXP (PeeringDB, samodzielnie zgłaszana) — nie
+  jest zmierzonym ruchem ani pojemnością tras backbone” visible.
+- Do not deploy restored research sources (Wave 7 `0063` seeds, disabled) or
+  any pending/disabled source; `OPENCELLID` remains the existing optional
+  cellular context (not mixed with UKE/coverage).
+
+**One-off offline CLI** (`network-ref-import`, no scraper, no secrets in repo/
+CI; `DATABASE_URL` must be the owner connection, e.g.
+`DATABASE_URL="$OWNER_DATABASE_URL"`):
+
+```bash
+# Boundaries from GHSL UCDB (CC BY 4.0); analogous for EUROSTAT_GISCO
+# (non-commercial, visible © EuroGeographics for the administrative boundaries)
+network-ref-import --kind boundaries --source GHSL_UCDB --format geojson \
+  --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dataset-version R2024A
+
+# OSM facilities: building=data_center / building=data_centre, operator allowlist
+network-ref-import --kind facilities --source OSM --format geojson \
+  --file <osm-facilities.geojson> --dataset-name osm-datacenters-europe
+
+# Wikidata optional city metadata CSV (allowlisted fields only, CC0)
+network-ref-import --kind cities --source WIKIDATA --format csv \
+  --file <wikidata-cities.csv> --dataset-name wikidata-city-metadata
+
+# Validate without writes (also allowed for pending/disabled sources)
+network-ref-import --kind boundaries --source GHSL_UCDB --format geojson \
+  --file <ghsl.geojson> --dataset-name ghsl-ucdb-r2024a --dry-run
+```
+
+The `network-ref-import` binary is **not** included in the `worker-runtime`
+Docker image (`backend/Dockerfile.worker-runtime` copies only `/app/worker-runtime`).
+Run it on an operator host from the repository checkout with the owner
+`DATABASE_URL` (`(cd backend && cargo run -p worker-runtime --bin network-ref-import -- …)`),
+or build the binary explicitly with
+`(cd backend && cargo build --release -p worker-runtime --bin network-ref-import)` and copy
+`backend/target/release/network-ref-import` into a one-off owner-connected
+container/job. No S3 or API secret is needed. GeoPackage
+files must be converted to GeoJSON with `ogr2ogr` outside project dependencies.
+Imports are Europe-scoped (`geo_countries.in_scope`), ignore unknown/contact/
+PII properties (`raw` never stored), soft-delete only absent rows of their own
+source, and never modify `network_sites`/`stations`/`external_sites`. Without
+`--dry-run` the source must be `approved`+`enabled`, otherwise exit 1 with
+`source gate blocked: <KEY>` and zero writes.
+
+After the first runs confirm: `/api/infra/v1/network/sources` lists all active
+network sources with `consent_required` (never `consent_reference`/`consent_date`);
+`/network` tabs/detail/compare/analytics render with attribution and the
+declared-capacity note; the four MVT layers (`network_cities`,
+`network_city_boundaries`, `network_facilities`, `network_ixps`) are current-only
+and reject `as_of`; pending/disabled sources render „Oczekuje na zgodę”/„Brak
+danych”; tables contain no `raw`/contact/IP columns; `stations`, `network_sites`,
+`external_sites`, `broadcast_*`, `amateur_*`, and `external_*` counts are
+unchanged. Full commands, gates, attributions, RODO, soft-delete and
+troubleshooting: [`docs/runbooks/network-data.md`](../docs/runbooks/network-data.md);
+HTTP/cache policy: [`docs/runbooks/worker-http-cache.md`](../docs/runbooks/worker-http-cache.md).
+
+### Wave 7 network backbone runbook (migration 0063, schema 63)
+
+Deploy in this order: `rf-migrate` with `0063_network_backbone.sql` (schema
+63) → `scripts/bootstrap-db-roles.sh` → `scripts/check-db-roles.sh` →
+`scripts/check-source-catalog.sh` → `rf-api` with `/ready` reporting schema 63
+→ `rf-frontend` (lazy `/network` 14 tabs, lazy `/admin/network`, new map
+layers, saved views/PNG export) → the five Wave 7 workers below. All network
+tables grant `rf_api`/`rf_backup` `SELECT`-only except API-owned
+`network_watchlist`/`network_curation_rules` (`rf_api` DML); all other runtime
+roles and PUBLIC are denied. Use the shared owner `DATABASE_URL` for network
+workers and one-off CLI; the API never receives the owner URL. Full runbooks:
+[`docs/runbooks/network-data.md`](../docs/runbooks/network-data.md),
+[`network-routes.md`](../docs/runbooks/network-routes.md),
+[`network-bandwidth.md`](../docs/runbooks/network-bandwidth.md),
+[`network-routing.md`](../docs/runbooks/network-routing.md),
+[`network-outages.md`](../docs/runbooks/network-outages.md),
+[`network-coverage.md`](../docs/runbooks/network-coverage.md),
+[`network-facility-energy.md`](../docs/runbooks/network-facility-energy.md),
+[`network-history.md`](../docs/runbooks/network-history.md),
+[`network-admin.md`](../docs/runbooks/network-admin.md),
+[`network-source-outreach.md`](../docs/runbooks/network-source-outreach.md).
+
+**Worker apps Wave 7** (one Docker-image app per `WORKER_SOURCE`, one
+replica, restart always, `ports_exposes=8080` unused, no domain/healthcheck,
+shared `S3_*` manual-import store as other `worker-runtime` apps, owner
+`DATABASE_URL`; never put secrets in Git/CI/image/logs/`fetch_cache`):
+
+- `rf-osm-network-routes-worker` with `WORKER_SOURCE=osm-network-routes` —
+  OSM/Overpass Europe routes + `telecom=cable_landing_station` (ODbL 1.0,
+  key-free). Cache key `osm-network-routes:overpass:europe:{endpoint_alias}`,
+  `RequestCap` 3, one `reserve_budget`/run (`daily_budget=50`), POST
+  conditional-cache exception with content-hash skip, allowlisted tags only
+  (no contacts/people/raw); catch-up retry after 1 h.
+- `rf-emodnet-ha-cables-worker` with `WORKER_SOURCE=emodnet-ha-cables` — six
+  EMODnet Human Activities WFS cable layers (CC BY 4.0, originator per
+  layer; key-free). `RequestCap` 360, keys
+  `emodnet_ha_cables:{layer}:page:{start_index}`, all six layers before one
+  atomic commit; partial failure preserves prior rows/no prune/audit.
+- `rf-worldbank-bandwidth-worker` with `WORKER_SOURCE=worldbank-bandwidth` —
+  World Bank Indicators API v2 `IT.NET.BNDW`/`IT.NET.BNDW.PC` (CC BY 4.0
+  ITU/World Bank, key-free). Keys `worldbank:indicator:IT.NET.BNDW`/`.PC`,
+  one `reserve_budget`/run, `RequestCap` 6; both indicators required; offline
+  fallback `network-bandwidth-import` when API returns 502/WAF.
+- `rf-cloudflare-radar-worker` with `WORKER_SOURCE=cloudflare-radar` — three
+  Cloudflare Radar endpoints (7d, CC BY-NC 4.0, non-commercial). **Requires
+  the secret env `CLOUDFLARE_RADAR_API_TOKEN` set only in this Coolify app**
+  (never in CI/repo/image/shared env/DB/`fetch_cache`/logs). Missing/blank
+  token ⇒ zero HTTP/zero writes; `RequestCap` 9, keys
+  `cloudflare_radar:{outages,quality_iqi,http_timeseries}`; token passed via
+  shared bearer helper, never cached.
+- `rf-network-history-snapshot-worker` with
+  `WORKER_SOURCE=network-history-snapshot` — DB-only daily snapshot/diff/
+  trend/watchlist worker (`source_key=NULL`, `needs_network=false`, no HTTP,
+  no `fetch_cache`/`fetch_budget`, no `source_freshness`/`network_import_runs`
+  writes; reports via `worker_heartbeats`/`worker_runs`); retention env
+  `HISTORY_RETENTION_DAYS` default `730`; alerts `NETWORK_CHANGE` via existing
+  dispatcher. Key-free.
+
+**No apps for pending/approved+disabled/offline sources:** do **not** create
+Coolify apps for `OPEN_FIBRE_DATA`, `RIPE_RIS`/`RIPESTAT`, `RPKI_RIPE`,
+`CAIDA_*`, `BGP_TOOLS`, `IX_F_IXPDB`, `TELEGEOGRAPHY`/`INFRAPEDIA`/
+`DATACENTER_MAP`/other restored research sources, `EU_EED_DC_REPORTING`,
+`IODA`, `IXP_TRAFFIC_OPTIONAL`, `ISOC_PULSE`, `MLAB_NDT`/`OOKLA_OPEN`, or any
+other `pending+disabled`/`approved+disabled` seed. They remain catalog-only
+with zero data, workers, imports or dependencies until a future PR verifies
+the licence/ToS/agreement, records `consent_reference`/`consent_date` where
+`consent_required=true`, and adds an adapter/CLI. Do not deploy an app for
+PCH directory/OONI/coverage/energy/facility/routing imports: those are offline
+CLI only.
+
+**One-off offline CLI Wave 7** (no HTTP/cache, no secrets in repo/CI, owner
+`DATABASE_URL="$OWNER_DATABASE_URL"`; binaries not baked into
+`worker-runtime` image — run from checkout with `(cd backend && cargo run -p worker-runtime
+--bin <name> -- …)` or copy a release build to a one-off owner job):
+
+```bash
+network-route-import --source OSM --format json --file test-routes.json --dataset-name test --dry-run
+network-route-import --source HELCOM_CABLES --format geojson --file helcom_cables.geojson --dataset-name helcom-holas3 --dry-run
+network-bandwidth-import --source WORLD_BANK_BANDWIDTH --format csv --file worldbank_offline.csv --dry-run
+network-performance-import --source MLAB_NDT --format csv --file mlab.csv --dataset-name mlab-ndt --dry-run
+network-routing-import --source ROUTEVIEWS --format csv --file routeviews_observations.csv --edges-file routeviews_edges.csv --dataset-name routeviews-2026-12-18 --dry-run
+network-ixp-traffic-import --source PCH_IXP_DIRECTORY --format directory-csv --file pch_directory.csv --dataset-name pch-test --dry-run
+network-ooni-import --source OONI --format csv --file ooni_metrics.csv --dataset-name ooni-test --dry-run
+network-coverage-import --source ARCEP_COVERAGE --format csv --file test-fr.csv --areas test-areas.geojson --dataset-name arcep-test --dry-run
+network-facility-context-import --kind power-plant --source WRI_POWER_PLANTS --format csv --file test-power-plant.csv --dataset-name wri-gppd-2021 --dry-run
+```
+
+Run offline CLI only after the source is approved+enabled (dry-run may
+validate existing pending/disabled inputs without writes). HELCOM/PCH/OONI/
+coverage/facility imports use only synthetic fixtures in tests; never commit
+real source data. After deployment confirm `/network` tabs (routes, landings,
+connectivity, bandwidth, routing, outages, coverage, facilities/sources,
+history, graph), `/admin/network` admin-only console, new MVT layers, `/about`
+Wave 7 attributions/RODO, `/ready` schema 63, `source_freshness`, gating,
+attribution and no `raw`/PII; UKE `stations`/`network_sites`, C11/C8a/C12a and
+Wave 6 tables remain unchanged. Smoke:
+`/api/infra/v1/network/routes?limit=5`, `/api/v1/analytics/network/backbone`,
+`/api/v1/analytics/network/bandwidth`, `/api/v1/analytics/network/routing`,
+`/api/v1/analytics/network/outages`, `/api/infra/v1/network/coverage/packs`,
+`/api/infra/v1/network/graph/paths?...`, `/api/infra/v1/network/changes`,
+`/api/v1/analytics/network/trends`, `/api/admin/network/overview` (admin);
+disabled/pending sources return empty or `404`, and `as_of` returns `400`.
+
+**HTTP cache/budget policy (T13–T16):** all HTTP workers/CLI use
+`fetch-runtime`/`fetch_cache` with stable redacted per-request keys,
+conditional GET/304/hash skip, one `reserve_budget` per run plus explicit hard
+per-run `RequestCap` constants for multi-request `worker-runtime` sources
+(or documented per-request budgets for `uke-ingestor`), per-request
+`fetch_cache.next_allowed_at` backoff and transactional `record_request_error`
+(`Error` preserves the source budget gate; `RateLimited` moves
+`fetch_budget.next_allowed_at`). No body/secrets in `fetch_cache`, `expires_at`
+unused, no new migration (reuse `0021_fetch_runtime.sql`). Explicit exceptions:
+offline CLI, DB-only `bts-matcher`/`network-history-snapshot`, `repeaterbook`
+manual blob, APRS TCP, SondeHub MQTT/WSS + presigned no-cache (redaction +
+limiter), `watchdog-bot`; OSM Overpass POST has no headers but hash/key/budget;
+UKE broadcast has per-run cap 2. New HTTP sources must pass
+`scripts/tests/check-worker-cache-policy.sh --self-test` and the full scan in
+CI and be documented in `worker-http-cache.md`.
 
 **NOAA SWPC moved endpoint or schema change.** SWPC reorganizes product paths
 from time to time (during C9 research, `solar-wind/plasma-7-day.json` returned
@@ -266,7 +521,7 @@ re-check the 90×90 grid, row order (row 0 = 89°N), longitude −178..178 step 
 the 0–100 MHz range, and the Poland bbox summary before deploying. Never relax
 validation or insert empty rows to make a moved endpoint look healthy. If the
 change also needs a migration, bump `EXPECTED_SCHEMA_VERSION`; `/ready` must
-report schema 44 for this release.
+report schema 62 for this release.
 
 **GIOŚ station count or AQI shape changed.** The worker reads the active station
 list once per hourly cycle and one index request per station with bounded
@@ -511,9 +766,9 @@ create one worker app, `rf-c13-atlas-worker`, with `WORKER_SOURCE=c13-atlas`,
 the shared
 `DATABASE_URL`/`S3_*` environment, one replica, restart always,
 `ports_exposes=8080`, and no domain. It is key-free and needs no source API
-secret. **Do not create a PeeringDB app**: `PEERINGDB` is a disabled/pending
-catalogue seed only, and C13a has no `c13-peeringdb` worker code, table, API,
-MVT, or UI data.
+secret. PeeringDB has its own Wave 6 worker (`rf-c13-peeringdb-worker`) after
+migration `0062`; deploy it per the Wave 6 network layer runbook above, not as
+part of C13a.
 
 After the first successful run, confirm the snapshot:
 
@@ -539,8 +794,9 @@ valid row and must stay unmapped; never fabricate coordinates.
 
 - `GET /api/infra/v1/sources` lists `RIPE_ATLAS` enabled/approved with
   `RIPE Atlas, RIPE NCC`, the `RIPE Atlas Service Terms v3.5` licence, and the
-  terms URL, plus `PEERINGDB` disabled/pending with `record_count=0` and
-  `data_available=false`.
+  terms URL. `PEERINGDB` is approved/enabled (`consent_required=false`) and its
+  network rows are served by the Wave 6 `/api/infra/v1/network/*` routes and
+  `/network`, not by C13a.
 - The exact attribution `RIPE Atlas, RIPE NCC` and the research/non-commercial
   notice stay visible in the `/open-data` **Infrastruktura sieci** tab, map
   legend, and popup. Commercial use requires prior RIPE NCC permission; if the
@@ -703,7 +959,13 @@ Verify the release after the first matcher run:
   UKE and/or OpenCelliD provenance sections with the exact licence/attribution;
 - the default-off `bts_sites` MVT returns current, gated points for a Poland
   tile and carries no licence property; licence and attribution come from the
-  detail response and the UI legend;
+  detail response and the UI legend; OpenCelliD members/cells are dropped while
+  `OPENCELLID` is gated (matched sites degrade to `UKE_ONLY`, OpenCelliD-only
+  sites disappear), while the default-off `bts_clusters` MVT and
+  `/api/v1/analytics/bts` are gated on `BTS_MATCH` enabled/approved and also
+  drop OpenCelliD members/cells while `OPENCELLID` is gated (UKE-only clusters
+  and a `gated: false` UKE snapshot remain; they are empty/`gated: true` only
+  when `BTS_MATCH` is gated or no visible site/data remains);
 - the raw `network_sites` BTS subtotal and active `cell_sites` count are the
   same before and after the matcher run;
 - `/admin/bts` shows the read-only BTS overview (the `BTS_MATCH` source and
@@ -735,9 +997,222 @@ secret**: it reuses `rf-api`, `rf-frontend`, `rf-watchdog`, and the existing
 `rf-bts-matcher` `worker-runtime` app. Do not create a second BTS app, do not
 start the ingestor, and do not change the UKE/OpenCelliD ingest cadence.
 
-Deploy in this order: migration `0044` → `scripts/bootstrap-db-roles.sh` →
-`scripts/check-db-roles.sh` → API (`/ready` schema 44) → frontend → watchdog →
+Deploy in this order: migration `0062` → `scripts/bootstrap-db-roles.sh` →
+`scripts/check-db-roles.sh` → API (`/ready` schema 62) → frontend → watchdog →
 `rf-bts-matcher` (update the existing worker-fleet app only).
+
+### Ops 2: maintenance mode, read-only mode and feature flags (migration 0058)
+
+Migration `0058_feature_flags.sql` adds the API-owned `feature_flags` table
+(`key varchar(64) PRIMARY KEY` checked by `^[a-z][a-z0-9_]{1,63}$`, `enabled
+boolean NOT NULL DEFAULT false`, `description text NOT NULL DEFAULT ''`,
+`updated_by uuid REFERENCES users(id) ON DELETE SET NULL`, `updated_at
+timestamptz NOT NULL DEFAULT now()` with the shared `set_updated_at()` trigger)
+and seeds three default-off flags with Polish descriptions:
+`maintenance_mode`, `read_only_mode`, and `experimental_map_layers`. `rf_api`
+gets `SELECT/INSERT/UPDATE/DELETE` (admin flags API, protected middleware,
+public config); `rf_backup` gets `SELECT`; `rf_watchdog`, `rf_ingestor`,
+`rf_live`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are explicitly denied. Run
+`scripts/bootstrap-db-roles.sh` after the migration and verify with
+`scripts/check-db-roles.sh`. Deploy the migration before the API so `/ready`
+reports schema 62.
+
+No new application, worker, image, secret, or environment variable is needed:
+the feature uses `rf-api` and `rf-frontend`. Each API replica caches flags in
+memory for 5 s; `PATCH /api/v1/admin/flags/{key}` invalidates the replica that
+served the request immediately, and other replicas converge within 5 s. Flag
+load failures fail open to all-disabled defaults (logged, public config stays
+200) so a database blip never locks users out or hides the login/maintenance
+screen.
+
+`GET /api/v1/config` is public (outside auth/CSRF) and returns
+`{ maintenance_mode, read_only_mode, features: { experimental_map_layers },
+version }` with no sensitive fields. Admin endpoints are `GET
+/api/v1/admin/flags` and `PATCH /api/v1/admin/flags/{key}` with
+`{"enabled": bool}`; mutations are recorded in `admin_audit_log` by the Wave 4
+middleware. Unknown keys return `404 feature_flag_not_found`. The protected
+middleware runs after `require_auth` and `require_csrf`; admins bypass both
+modes. For regular users, `maintenance_mode` returns `503 maintenance_mode`
+except `/api/v1/auth/me`, `/api/v1/auth/logout`, and
+`/api/v1/auth/change-password`; `read_only_mode` returns `503 read_only_mode`
+for unsafe methods (`POST`/`PATCH`/`PUT`/`DELETE`) outside `/api/v1/auth/*`
+while reads and SSE stay available. Public `/api/v1/config`, `/health`,
+`/ready`, `/metrics`, and `/api/v1/auth/login` are unaffected.
+
+Operations UI and emergency procedure:
+
+- Open `/admin/flags` (**Flagi systemu**, admin navigation **System**). Each
+  flag shows its description, switch, last editor, and timestamp. Enabling
+  `maintenance_mode` or `read_only_mode` requires confirmation
+  („Użytkownicy stracą dostęp do…”); disabling has no confirmation. Every
+  toggle is audited and linked to `/admin/audit`.
+- **Maintenance mode:** non-admin users (including `/login` visitors without a
+  session) see the Polish full-screen maintenance message with **Odśwież**;
+  signed-in users also get **Wyloguj się**. Admin sessions keep full access and
+  see the yellow **„Tryb konserwacji włączony”** banner linking to
+  `/admin/flags`. Users can still call `/api/v1/auth/me`, logout, and change
+  their password.
+- **Read-only mode:** non-admin users see **„Tryb tylko do odczytu — zmiany są chwilowo wyłączone”** and their unsafe mutations return 503
+  `read_only_mode` (forms map this code to Polish); admin mutations still work
+  and admins see the banner with the flags link.
+- **Experimental map layers:** `experimental_map_layers` (default false)
+  hides the BTS clusters, BTS heatmap, and Maidenhead grid toggles in the map
+  layer manager and prevents those layers from rendering; enable it on
+  `/admin/flags` to expose them. The offline map pack is not implemented per
+  the ToS gate in `docs/runbooks/offline-map-pack.md`.
+- **Emergency SQL fallback:** if the UI or API is unavailable, run as the owner
+  role (never as `rf_api` from a shell):
+  `UPDATE feature_flags SET enabled = false WHERE key = 'maintenance_mode';`
+  (and `read_only_mode` as needed), then wait up to 5 seconds per API replica
+  for the cache TTL to expire (or restart the API replicas to apply
+  immediately). Confirm with `curl -fsS https://<host>/api/v1/config` that the
+  flag is false. `scripts/role-behavior-smoke.sh` proves `rf_backup`
+  can only SELECT the flags; `scripts/check-db-roles.sh` enforces the matrix.
+
+Migration `0057_backup_runs.sql` adds the append-only `backup_runs` status
+history used by `/api/v1/admin/slo` and `/metrics`: `rf_backup` may `SELECT`
+and `INSERT` only (never `UPDATE`/`DELETE`/`TRUNCATE`) plus `USAGE`/`SELECT`
+on `backup_runs_id_seq`; `rf_api` may `SELECT` only; `rf_watchdog`,
+`rf_ingestor`, `rf_live`, `rf_maint`, `rf_bts_matcher`, and PUBLIC are denied
+on the table and sequence. Run `scripts/bootstrap-db-roles.sh` after the
+migration and verify with `scripts/check-db-roles.sh`. The backup scripts
+append one terminal SUCCESS/FAILED row per run through
+`deploy/backup/lib-status.sh` (fail-open, URL/password-redacted error ≤ 1000
+chars); the SLO page shows “Backup PostGIS” / “Backup SeaweedFS” cards (24 h
+RPO, stale after 26 h = `93600` s), ten recent runs, and “Brak zapisu backupu”
+when a kind has no successful row. Deploy the migration before the API so
+`/ready` reports schema 62.
+
+Migration `0052_admin_audit_log.sql` adds the append-only `admin_audit_log`
+table for state-changing admin API requests (actor, normalized action and
+target, outcome, method/path-only JSON detail, source IP, timestamp). `rf_api`
+gets `SELECT`/`INSERT` only (never `UPDATE`/`DELETE`/`TRUNCATE`), `rf_backup`
+gets `SELECT`, and `rf_watchdog`, `rf_ingestor`, `rf_live`, `rf_maint`,
+`rf_bts_matcher`, and PUBLIC are explicitly denied. Run
+`scripts/bootstrap-db-roles.sh` after the migration to converge the grants;
+the admin API exposes `GET /api/v1/admin/audit`. Retention is 365 days with
+owner-only manual cleanup documented in the
+[admin audit runbook](../docs/runbooks/admin-audit.md). Deploy the migration
+before the API so `/ready` reports schema 62.
+
+Migration `0053_api_request_log.sql` adds the retention-prunable
+`api_request_log` table for operational API request metadata (`rf_api`
+SELECT/INSERT/DELETE without UPDATE/TRUNCATE, `rf_backup` SELECT, explicit
+denials for all other roles and PUBLIC on table and sequence, four read-path
+indexes; no new roles). Request bodies, cookies, auth/CSRF headers, raw feed
+tokens, and raw sensitive query values are never stored; routes are normalized
+and sensitive query values redacted. Query key names are truncated to 100
+characters before deduplication and pair rendering, the joined query is capped
+at 1000 characters, and `query_keys` holds at most 30 sorted unique names. The
+server writes batches of 100 rows or
+500 ms over a bounded non-blocking queue and prunes entries older than
+`API_REQUEST_LOG_RETENTION_DAYS` (default 30, clamp 1–365) every 6 hours in
+batches of 10,000; `API_REQUEST_LOG_QUEUE_CAPACITY` defaults to 1024 (clamp
+64–16384), and `API_REQUEST_LOG_ENABLED=false` disables the middleware, writer,
+and pruner. Run `scripts/bootstrap-db-roles.sh` after the migration. Deploy the
+migration before the API so `/ready` reports schema 62. See the
+[API request log runbook](../docs/runbooks/api-request-log.md).
+
+Migration `0055_satellite_pass_watch.sql` adds nullable
+`watchdogs.satellite_norad_id` (foreign key to `satellites(norad_cat_id)` with
+`ON DELETE RESTRICT`), `satellite_min_elevation_deg` (default 10, 0–90), and
+`satellite_notify_before_min` (default 15, 0–180), widens
+`watchdogs_target_chk` and adds `watchdogs_satellite_chk` requiring observer
+`center_point`, adds the partial `watchdogs_satellite_idx`, extends
+`alert_events_entity_chk` with `SATELLITE`, and grants `rf_watchdog` `SELECT`
+on `satellites` for TLE pass predictions. Run `scripts/bootstrap-db-roles.sh`
+after the migration and verify with `scripts/check-db-roles.sh`. The API adds
+`GET /api/v1/satellites/{norad_id}/passes.ics` (RFC 5545, CRLF, 75-octet
+folding, no-store) and the watchdog bot runs the pass reminder loop configured
+by `PASS_REMINDER_INTERVAL_SECS`. Satellite watchdogs allow only
+`SATELLITE_PASS` in `event_types` (auto-added when omitted/empty; any other
+type returns `422 satellite_target_conflict`), and PATCH revalidates only the
+target fields supplied in the payload. The effective reminder lead is
+`max(satellite_notify_before_min minutes, PASS_REMINDER_INTERVAL_SECS seconds)`
+so a configured 0-minute lead still alerts on the next scheduler run. Deploy
+the migration before the API so `/ready` reports schema 62.
+
+Migration `0054_notification_center.sql` adds the notification center
+read/dismiss timestamps on `alert_events` (existing rows backfilled as read
+from `sent_at`/`created_at`, new rows unread; partial unread and ordered list
+indexes) and the API-owned `user_preferences` table with check constraints and
+the shared `updated_at` trigger. `rf_api` gets `SELECT` plus column-level
+`UPDATE (read_at, dismissed_at)` only on `alert_events` (never table-level
+UPDATE/INSERT/DELETE or other columns), `rf_watchdog` keeps its existing DML
+including INSERT, `rf_backup` gets `SELECT` on both tables, and `rf_api` gets
+`SELECT/INSERT/UPDATE/DELETE` on `user_preferences`; every other service role
+and PUBLIC is explicitly denied. Run `scripts/bootstrap-db-roles.sh` after the
+migration and verify with `scripts/check-db-roles.sh`. Deploy the migration
+before the API so `/ready` reports schema 62. The authenticated API exposes
+`/api/v1/notifications`, `/api/v1/notifications/unread-count`,
+`/api/v1/notifications/{id}/read`, `/api/v1/notifications/read-all`,
+`/api/v1/notifications/{id}/dismiss`, and `/api/v1/me/preferences`; the SPA
+shows the bell in the app/map shell topbars (`Powiadomienia: N (N
+nieprzeczytanych)`) and the lazy `/notifications` page with notification
+preferences. Preferences PATCH accepts explicit `null` only for
+`default_map_query` (clear); non-nullable fields reject `null` with `422`
+`invalid_toast_enabled`, `invalid_sound_enabled`, `invalid_frequency_unit`, or
+`invalid_distance_unit`, and `{}` is a no-op.
+
+Migration `0051_realtime_notify.sql` adds the SECURITY INVOKER
+`notify_alert_event()` trigger function and AFTER INSERT / AFTER UPDATE OF
+status triggers on `alert_events` for the realtime alert SSE stream. The
+trigger publishes only the small public alert envelope on `rf_alert_events`
+(no body, payload, dedupe key, or endpoint); PUBLIC EXECUTE is revoked and
+only `rf_api` and `rf_watchdog` receive EXECUTE, with table grants and roles
+unchanged. Run `scripts/bootstrap-db-roles.sh` after the migration to converge
+the function grant. Migration `0059_alert_notify_bounds.sql` keeps that
+SECURITY INVOKER trigger contract and bounds `entity_id`/`title` with
+`left(..., 128)`/`left(..., 512)`, and adds the narrow `SECURITY DEFINER`
+`queue_watchdog_test_alert(...)` used by `POST /api/v1/watchdogs/{id}/test`
+to validate inputs and ownership and queue one pending `TEST` alert event
+because `rf_api` has no direct `INSERT` on `alert_events`; it pins
+`search_path = public, pg_temp`, PUBLIC and every other runtime role (including
+`rf_watchdog`) are denied, and EXECUTE is granted only to `rf_api`. Migration
+0059 also converges PUBLIC/runtime-role
+EXECUTE grants on the extension `unaccent`/`similarity` functions to the
+bootstrap matrix. Deploy the migration before the API so `/ready` reports
+schema 62.
+
+Migration `0050_webpush_subscriptions.sql` adds the API-owned
+`push_subscriptions` table for browser WebPush registrations and delivery
+statistics (`rf_api` DML, `rf_watchdog` SELECT/UPDATE/DELETE without INSERT,
+`rf_backup` SELECT, all other roles and PUBLIC denied; no new roles or
+sequences). Configure the same `WEBPUSH_VAPID_PUBLIC_KEY` /
+`WEBPUSH_VAPID_PRIVATE_KEY` pair (and optional `WEBPUSH_SUBJECT`) on both
+`rf-api` and `rf-watchdog`; the frontend must be served over HTTPS for the
+browser Push API. Deploy the migration before the API so `/ready` reports
+schema 62.
+
+Migration `0049_watchdog_feed_tokens.sql` adds the API-owned
+`watchdog_feed_tokens` table for rotating per-user Atom alert feed tokens
+(`rf_api` DML, `rf_backup` SELECT, all other roles and PUBLIC denied; no new
+roles or sequences). The raw `rfwf_` token is returned only once by
+`POST /api/v1/watchdogs/feed-token`; only its SHA-256 hash is stored, and the
+public Atom feed at `/api/v1/feeds/watchdogs/{token}.atom` is outside
+auth/CSRF. Deploy the migration before the API so `/ready` reports schema 62.
+
+Migration `0048_watchdog_schedule_digest.sql` adds paired nullable quiet-hour
+minutes (`quiet_hours_start_min`/`quiet_hours_end_min`), fixed
+`quiet_hours_timezone` (`Europe/Warsaw`), `digest_enabled`, `digest_hour`, and
+`last_digest_at` to `watchdogs` with their check constraints. Grants on
+`watchdogs` are unchanged (no new tables, sequences, or roles).
+
+Migration `0047_watchdog_targets.sql` adds the nullable `watchdogs.station_id`
+(foreign key to `stations(id)` with `ON DELETE SET NULL`) and
+`watchdogs.bts_site_key` columns, widens `watchdogs_target_chk`, and adds their
+partial indexes. Grants on `watchdogs` are unchanged (no new tables, sequences,
+or roles).
+
+Migration `0046_saved_views_favorites.sql` adds the API-owned personal
+`saved_map_views` and `user_favorites` tables with their per-user indexes, the
+saved-view `updated_at` trigger, and `rf_api` DML grants (no new roles or
+sequences).
+
+Migration `0045_expansion_time_analytics.sql` adds read-path indexes only
+(`(snapshot_date, station_id)` on the state-history mirrors and
+`(created_at DESC, id DESC)` / `(event_type, created_at DESC, id DESC)` on
+`bts_site_events`) for the changes feed and station diff; it changes no grants.
 
 Migration `0044_bts_site_events.sql` adds the append-only `bts_site_events`
 history stream (`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`),
@@ -761,13 +1236,13 @@ keeps the generic SELECT; `rf_ingestor`, `rf_live`, and `rf_maint` get nothing.
 Verify the migration before deploying the API:
 
 ```sql
-SELECT max(version) FROM _sqlx_migrations WHERE success; -- 44
+SELECT max(version) FROM _sqlx_migrations WHERE success; -- 59
 SELECT count(*) FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 1
 SELECT last_id FROM alert_scan_state WHERE stream = 'bts_site_events'; -- 0 before the first run
 ```
 
 The API must be released before the frontend: `/ready` returns `503` until
-schema 44 is applied. Then check the dashboard and the API:
+schema 62 is applied. Then check the dashboard and the API:
 
 - `GET /api/v1/admin/bts/quality` (admin only) returns one current snapshot:
   `totals`, `ratios`, fixed `confidence` and `location_delta` buckets,
@@ -778,11 +1253,11 @@ schema 44 is applied. Then check the dashboard and the API:
   confidence, location deltas, freshness, recent runs). It is admin-only and
   links from `/admin/bts` and the admin user menu.
 
-The watchdog API now accepts **13 event types**: `STATION_NEW`,
+The watchdog API now accepts **14 event types**: `STATION_NEW`,
 `STATION_CHANGED`, `STATION_EXPIRED`, `CHANNEL_NEW`, `CHANNEL_CHANGED`,
-`CHANNEL_EXPIRED`, `REPEATER_NEW`, `REPEATER_CHANGED`, `REPEATER_STATUS`, plus
-`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, and `BTS_EXPIRED`. `TEST` remains
-a trigger-only type and is not selectable. `/watchdogs` groups the four BTS
+`CHANNEL_EXPIRED`, `REPEATER_NEW`, `REPEATER_CHANGED`, `REPEATER_STATUS`,
+`BTS_NEW`, `BTS_CHANGED`, `BTS_MATCH_CHANGED`, `BTS_EXPIRED`, and
+`SATELLITE_PASS`. `TEST` remains a trigger-only type and is not selectable. `/watchdogs` groups the four BTS
 types under **BTS (warstwa pochodna)**. The watchdog scans `bts_site_events` as
 a fourth history stream with its own cursor and builds `BTS_SITE` alerts whose
 deep link is `/bts?site=<site_key>` (for example
@@ -1335,9 +1810,13 @@ To verify the runtime role without deploying it, run `scripts/role-smoke.sh`
 from a host that can reach PostGIS and Redis with `RF_API_DATABASE_URL`,
 `REDIS_URL`, and `API_SERVER_BIN`. It uses a dynamic free loopback port by
 default; set `ROLE_SMOKE_BIND` (for example `127.0.0.1:18080`) to pin one, in
-which case a busy port fails the smoke. `scripts/role-behavior-smoke.sh` and
-`scripts/backfill-role-smoke.sh` add the trigger-path, negative-write,
-`pg_dump`, and scratch-database backfill checks.
+which case a busy port fails the smoke. The smoke also exercises the
+CSRF-protected write path (`rf_csrf` cookie / `x-csrf-token` header): create a
+watchdog (`201`), queue its test alert (`202`, verified `TEST|TEST|PENDING` via
+the `rf_api`-only `queue_watchdog_test_alert` helper), and delete the watchdog
+(`204`). `scripts/role-behavior-smoke.sh` and `scripts/backfill-role-smoke.sh`
+add the trigger-path, negative-write, `pg_dump`, and scratch-database backfill
+checks.
 
 ## 2. Redis
 
@@ -1390,12 +1869,37 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 44), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 63), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
 database is missing the newest migration. Coolify should gate
 traffic on `/ready`; a `503` means the API is up but must not receive requests.
+
+### Prometheus metrics
+
+`GET /metrics` is served by the API on port `8080` for internal Prometheus
+scraping over the Coolify/Docker network; keep it off the public internet. It
+requires `METRICS_BEARER_TOKEN` and header `Authorization: Bearer <token>`
+(constant-time compare); a missing/wrong token returns `401`, while
+`METRICS_ENABLED=false` or a missing/empty token returns `404` without failing
+startup. A valid scrape returns `200` with `Content-Type:
+text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`;
+non-GET methods (including `HEAD`) return `405` with `Allow: GET`. Store
+the token as a Coolify secret and in a Prometheus `credentials_file` (mode
+`0600`); never commit it. The endpoint is public-router (no session/CSRF) and
+excluded from its own HTTP metrics; route labels are normalized and capped
+(overflow → `other`). Database gauges refresh every 60 s and on demand with a
+15 s cache; query errors are logged and never turn a scrape into `500`.
+Database gauges include `rf_backup_last_success_timestamp_seconds{kind}` from
+the latest `SUCCESS` row per kind in `backup_runs` (migration 0057); a kind
+with no successful run emits `0` so the 26 h (`93600` s) stale-backup alert
+also fires for a never-succeeded backup. If the series is absent entirely,
+pair that alert with target-down rules and the external Healthchecks monitor.
+
+Add the token rotation and scrape config to Prometheus using the
+[metrics runbook](../docs/runbooks/metrics.md); example alert rules live in
+`deploy/prometheus/alerts.yml`.
 
 The CI build of `backend/Dockerfile` produces `api-server` in release mode,
 installs the pinned `sqlx` binary, and copies migrations to `/app/migrations`.
@@ -1415,17 +1919,39 @@ state, using `/tmp` (`TMPDIR=/tmp`) for any scratch files.
 | `S3_SECRET_KEY` | SeaweedFS secret for `rf-raw`; required in production, never in CI |
 | `S3_BUCKET` | `rf-raw` |
 | `API_BIND` | `0.0.0.0:8080` |
-| `RUST_LOG` | `info` (use `debug` only while diagnosing) |
+| `PUBLIC_BASE_URL` | Optional public origin (`https://<host>`) for absolute self and deep links in the Atom alert feed; leave unset to keep feed links relative. The watchdog uses its own validated `PUBLIC_BASE_URL` for alert deep links. |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Base64url VAPID public key (at least 80 characters); the same pair must also be set on `rf-watchdog`. Empty locally; Coolify only. |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Base64url VAPID private key; the same pair must also be set on `rf-watchdog`. Secret, Coolify only, redacted from logs and `Debug`; never commit a real value. |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:admin@<host>`); not a secret. |
+| `RUST_LOG` | `info` (use `debug` only while diagnosing; API request spans redact the Atom feed token) |
 | `RF_ENV` | `production` — **required** in production; when set, the API validates the guards below at startup. An explicitly empty `RF_ENV=` is rejected rather than treated as unset. |
 | `COOKIE_SECURE` | `true` — required when `RF_ENV=production`; auth cookies must be `Secure` behind the HTTPS proxy |
 | `SESSION_TTL_DAYS` | `30` (must be 1–365) |
 | `LOGIN_MAX_ATTEMPTS` | `5` (must be 1–100) |
 | `LOGIN_WINDOW_SECS` | `900` (must be 60–86400) |
+| `API_REQUEST_LOG_ENABLED` | `true` — operational request log middleware, batch writer, and 6 h pruner; set `false` to disable all three |
+| `API_REQUEST_LOG_RETENTION_DAYS` | `30` (clamped 1–365) |
+| `API_REQUEST_LOG_QUEUE_CAPACITY` | `1024` (clamped 64–16384; full queue drops entries without blocking requests) |
+| `METRICS_ENABLED` | `true` — enables `GET /metrics`, HTTP metrics middleware, and the 60 s gauge updater; set `false` to disable all three (`/metrics` returns `404`) |
+| `METRICS_BEARER_TOKEN` | Long random bearer token required by `GET /metrics` (`Authorization: Bearer <token>`); empty/unset → `404`, wrong/missing header → `401`. Secret, Coolify only, redacted from logs/`Debug`; never commit a real value |
 | `WEBSDR_ALLOW_PRIVATE` | `false` — required when `RF_ENV=production`; never enable in production |
 | `APRS_ENABLED` | `false` until a licensed sponsor callsign and legal review are confirmed; see the live-workers resource below |
 
 Set every secret in Coolify's environment UI. Never commit production values,
 and never reuse the throwaway credentials from `.env.example`.
+
+Feed-token log hygiene: the API's HTTP request tracing span and the frontend
+Nginx access log both replace a public Atom feed URL with
+`/api/v1/feeds/watchdogs/<redacted>.atom` (the Nginx `rf_main` format logs
+`$rf_loggable_uri` and omits the raw request line and `Referer`). The frontend
+feed location also disables Nginx error logging (`error_log /dev/null crit;`)
+because Nginx error messages echo the request and upstream URL on proxy
+failures, while the access log still records status and upstream status.
+Coolify's Traefik proxy access logs and any log shipper or reverse proxy in
+front of the frontend container are not masked by the template and can still
+record the raw request path. Restrict access to those
+logs, mask `/api/v1/feeds/watchdogs/` in any shared log pipeline, and rotate a
+feed token if its URL appears in shared logs.
 
 `OPENCELLID_API_KEY` is a worker-only runtime secret. It belongs in the
 `rf-opencellid-worker` app environment; only that app
@@ -1458,6 +1984,63 @@ API container, so the API process could otherwise connect as the cluster
 superuser. Migrations use a separate job with its own environment (see
 [Migrations](#migrations)).
 
+### WebPush VAPID keys
+
+WebPush requires one VAPID key pair. Generate it once in a trusted local shell
+and keep the values only in Coolify; never commit a real key, bake it into an
+image, or put it in CI logs:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+The command prints `Public Key` and `Private Key` values that are already
+unpadded base64url (the public key is about 87 characters). An openssl
+alternative that produces the same raw key format:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout -out vapid_private.pem
+# Private key: 32-byte scalar, base64url without padding
+openssl ec -in vapid_private.pem -text -noout | awk '/priv:/{flag=1;next}/pub:/{flag=0}flag' \
+  | tr -d ' :\n' | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'
+# Public key: uncompressed point (65 bytes), base64url without padding
+openssl ec -in vapid_private.pem -pubout -outform DER | tail -c 65 \
+  | base64 | tr '+/' '-_' | tr -d '=\n'
+```
+
+(The openssl example is illustrative; `npx web-push generate-vapid-keys` is the
+supported path.) Set `WEBPUSH_VAPID_PUBLIC_KEY` and `WEBPUSH_VAPID_PRIVATE_KEY`
+to the same pair on both `rf-api` and `rf-watchdog`, and set
+`WEBPUSH_SUBJECT=mailto:admin@<host>` (optional, but recommended). If the keys
+are incomplete or malformed the API logs a warning without printing values and
+reports `{"enabled":false}` from `/api/v1/push/config`; the watchdog fails
+WebPush events with `webpush_not_configured` instead of crashing. The public
+key is safe to serve to authenticated clients; the private key is secret and
+is redacted from `Debug` and logs.
+
+Push subscriptions require a secure browser context and HTTPS endpoints. The
+frontend must be served over HTTPS in production; the API and watchdog accept
+only `https://` endpoints on `fcm.googleapis.com`,
+`updates.push.services.mozilla.com`, `web.push.apple.com`, or
+`*.notify.windows.com`, and re-validate the allowlist before every send. The
+`/api/v1/push/config`, `/api/v1/push/subscriptions`, and
+`/api/v1/push/unsubscribe` routes are session-authenticated and mutations
+require CSRF.
+
+The frontend image also ships the installable PWA shell
+(`/manifest.webmanifest`, generated 192/512/maskable icons,
+`/offline.html`) and `/sw.js`. Keep the frontend behind HTTPS: browsers only
+allow service worker registration and the Push API in a secure context
+(`http://127.0.0.1` is exempt for local development). Nginx marks `/sw.js`
+`no-cache, no-store, must-revalidate` and the manifest `no-cache`, while the
+CSP allows `worker-src 'self' blob:` and `manifest-src 'self'`. The service
+worker is registered only for production builds (never fixture builds) and
+caches only `/offline.html` for navigation failures; it never caches API
+responses or assets. The `/watchdogs` **Powiadomienia przeglądarki** card lets
+signed-in users enable/disable this device, inspect subscription statistics,
+and queue a test alert through an active `WEBPUSH` watchdog; logout removes
+the browser subscription and server row while the session is valid.
+
 ### Migrations
 
 Coolify has no "pre-deployment only" environment scope: every variable set on
@@ -1482,7 +2065,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0044`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0063`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -1522,7 +2105,57 @@ API-owned `bts_operator_mnc_aliases` admin map and its matcher/API grants, and
 decisions (API CRUD, matcher SELECT only) and its grants, and
 `0044_bts_site_events.sql` for the append-only `bts_site_events` history
 stream, its `alert_scan_state` cursor, the `BTS_SITE` alert entity type, and the
-matcher/watchdog/API grants). The
+matcher/watchdog/API grants, and `0045_expansion_time_analytics.sql` for the
+time-analytics read-path indexes on the state-history tables and
+`bts_site_events` with no grant changes, `0046_saved_views_favorites.sql`
+for the personal `saved_map_views` and `user_favorites` tables with their
+API-owned DML grants and no new roles, `0047_watchdog_targets.sql` for the
+watchdog station/BTS target columns, widened target check, and partial indexes
+with no grant changes, and `0048_watchdog_schedule_digest.sql` for the watchdog
+quiet-hours and daily-digest columns, defaults, and check constraints with no
+grant changes, `0049_watchdog_feed_tokens.sql` for the API-owned rotating
+Atom feed token table with API DML, backup SELECT, and explicit denials for all
+other roles, `0050_webpush_subscriptions.sql` for the API-owned
+`push_subscriptions` table with API DML, watchdog SELECT/UPDATE/DELETE (no
+INSERT), backup SELECT, and explicit denials for all other roles, and
+`0051_realtime_notify.sql` for the `notify_alert_event()` SECURITY INVOKER
+trigger and its AFTER INSERT / AFTER UPDATE OF status triggers on
+`alert_events`, publishing only the small public alert envelope on
+`rf_alert_events` with PUBLIC EXECUTE revoked and EXECUTE granted only to
+`rf_api` and `rf_watchdog` (no table-grant, role, or sequence changes), and
+`0052_admin_audit_log.sql` for the append-only `admin_audit_log` table with
+`rf_api` SELECT/INSERT only, `rf_backup` SELECT, explicit denials for every
+other service role and PUBLIC, and no new roles, and
+`0053_api_request_log.sql` for the retention-prunable `api_request_log` table
+with `rf_api` SELECT/INSERT/DELETE (never UPDATE/TRUNCATE), `rf_backup` SELECT,
+explicit denials for every other service role and PUBLIC on the table and
+sequence, and four read-path indexes (no new roles), and
+`0054_notification_center.sql` for notification read/dismiss timestamps on
+`alert_events` (existing rows backfilled as read, unread partial/list indexes),
+the API-owned `user_preferences` table with check constraints and updated_at
+trigger, `rf_api` SELECT + column-level `UPDATE (read_at, dismissed_at)` only
+on `alert_events` (no table-level UPDATE/INSERT/DELETE), `rf_watchdog` DML
+unchanged, `rf_backup` SELECT on both, `rf_api` DML on `user_preferences`, and
+explicit denials for every other service role and PUBLIC (no new roles),
+`0055_satellite_pass_watch.sql` for the satellite pass-watchdog columns,
+partial index, `SATELLITE` entity type, and `rf_watchdog` SELECT on
+`satellites`, and `0056_search_indexes.sql` for the `rf_unaccent(text)` IMMUTABLE wrapper and
+the trigram GIN expression indexes for unified search (the six search
+tables plus broadcast/amateur detail-field expressions), with EXECUTE on `rf_unaccent` restricted to `rf_api`, `rf_ingestor`,
+and `rf_bts_matcher` and `similarity()` granted to `rf_api` (no new tables,
+roles, or sequences), `0057_backup_runs.sql` for the append-only `backup_runs`
+status history (`rf_backup` SELECT/INSERT + `USAGE`/`SELECT` on
+`backup_runs_id_seq`, `rf_api` SELECT only, explicit denials for every other
+service role and PUBLIC, and no new roles), and `0058_feature_flags.sql` for
+the API-owned `feature_flags` table (`rf_api` DML, `rf_backup` SELECT,
+explicit denials for every other service role and PUBLIC, three default-off
+seeded flags, and no new roles or sequences), and `0059_alert_notify_bounds.sql`
+bounds `notify_alert_event()` `entity_id`/`title` to keep every JSON-escaped
+NOTIFY payload under 8 KB, converges PUBLIC/runtime-role EXECUTE grants on the
+extension `unaccent`/`similarity` functions to the bootstrap matrix, and adds
+the `queue_watchdog_test_alert(...)` SECURITY DEFINER helper for the watchdog
+`/test` endpoint granted only to `rf_api` (PUBLIC and other runtime roles
+denied; no new tables, roles, or sequences). The
 deploy script
 requires every deploy trigger to return a deployment UUID and waits for each deployment to finish; it never uses
 application status as a success signal. The migration deployment finishing is
@@ -1568,6 +2201,16 @@ Schedule the migration job in a maintenance window on a large database:
 - `0016_station_source_identity.sql` drops and recreates
   `station_sources_identity_uq` non-concurrently; it takes a short write lock
   on `station_sources`.
+- `0056_search_indexes.sql` builds eight plain, non-concurrent trigram GIN
+  expression indexes (`stations_search_trgm_idx`, `bts_sites_search_trgm_idx`,
+  `external_operators_search_trgm_idx`, `external_equipment_search_trgm_idx`,
+  `broadcast_sites_search_trgm_idx`, `amateur_nodes_search_trgm_idx`, plus
+  `broadcast_sites_search_details_trgm_idx` and
+  `amateur_nodes_search_details_trgm_idx` for the legacy detail fields). They
+  block writes on those tables while building (reads continue); `stations`
+  may be large, so schedule the migration job in a maintenance window and
+  avoid starting it alongside an ingest or matcher run. Plan a manual
+  `./scripts/bench-search.sh` check after the migration on populated data.
 - `0015_city_centroids.sql` creates an empty reference table. City geocoding
   remains inert until the dataset import in
   [City centroid reference data](#city-centroid-reference-data) runs.
@@ -1768,6 +2411,16 @@ At container start, `docker-entrypoint.sh` renders `nginx.conf.template` with
 API resource's internal service name and port. Use the internal Docker name,
 not the public API domain.
 
+The template overrides the inherited default access log at the `server` level
+with `rf_main`, which logs `$request_method $rf_loggable_uri $server_protocol`
+and masks `/api/v1/feeds/watchdogs/<token>.atom` as
+`/api/v1/feeds/watchdogs/<redacted>.atom`; `Referer` is omitted so a feed URL
+cannot be echoed there. The feed prefix location also sets
+`error_log /dev/null crit;` so upstream failures cannot echo the token to
+stderr while status and `$upstream_status` remain in the access log. Coolify's
+Traefik proxy access logs and any log shipper outside the frontend container
+are outside this mask; see [4. API](#4-api) for the residual-log handling.
+
 The template resolves the upstream through Docker's embedded DNS
 (`127.0.0.11`), so the container must run on a user-defined Coolify network
 (the default for Coolify applications). Keep `API_UPSTREAM` as an `http://`
@@ -1779,6 +2432,14 @@ Attach the public domain to the frontend resource, not the API:
 
 - `https://<host>/` serves the SPA with history fallback.
 - `https://<host>/api/...` proxies to `API_UPSTREAM`.
+- `https://<host>/api/v1/events/stream` proxies the authenticated SSE alert
+  stream with `proxy_buffering off`, `proxy_cache off`, HTTP/1.1 `Connection ""`,
+  and `proxy_read_timeout`/`proxy_send_timeout` set to 1 h. The API sends
+  `X-Accel-Buffering: no` and keeps `text/event-stream` uncompressed (the
+  compression predicate excludes SSE) while emitting a 15 s keep-alive comment.
+  The SSE location defines no `add_header` directives of its own, so it
+  inherits the single server-level security/cache header set (including the
+  `X-Accel-Buffering: no` map) without duplicating them.
 - `https://<host>/health` and `https://<host>/ready` proxy to the API.
 
 The frontend sends `Strict-Transport-Security: max-age=31536000;
@@ -1818,10 +2479,13 @@ through the workflow when frontend code or the API contract changes.
 # The SPA shell is served.
 curl -fsS https://<host>/ | grep -F '<div id="root">'
 
-# Hashed assets are immutable; the shell is not cached.
+# Hashed assets are immutable; the shell, service worker, and manifest are not cached.
 asset=$(curl -fsS https://<host>/ | grep -o '/assets/[^"]*\.js' | head -n1)
 curl -sSI "https://<host>${asset}" | grep -i 'cache-control: public, max-age=31536000, immutable'
 curl -sSI https://<host>/index.html | grep -i 'cache-control: no-cache'
+curl -sSI https://<host>/sw.js | grep -i 'cache-control: no-cache, no-store, must-revalidate'
+curl -sSI https://<host>/manifest.webmanifest | grep -i 'cache-control: no-cache'
+curl -fsS https://<host>/manifest.webmanifest | grep -F '"RF Platform"'
 
 # HSTS is present on HTTPS responses.
 curl -sSI https://<host>/ | grep -i 'strict-transport-security: max-age=31536000; includeSubDomains'
@@ -1880,6 +2544,13 @@ under `INGEST_TEMP_DIR`. The bundled reference CSV is copied to
 | `INGEST_MAX_PDF_BYTES` | `67108864` (64 MiB); largest accepted PDF input. |
 | `INGEST_MAX_PDF_OUTPUT_BYTES` | `33554432` (32 MiB); largest accepted `pdftotext` output. |
 | `INGEST_PDF_TIMEOUT_SECS` | `60`; per-document `pdftotext` timeout. |
+| `INGEST_DANE_API_BASE`, `INGEST_UKE_BIP_PAGE_URL`, `INGEST_PLK_PAGE_URL` | Optional test/proxy endpoint overrides for cache/HTTP tests; leave unset in production (defaults to official endpoints). |
+
+The ingestor HTTP client uses `fetch-runtime`/`fetch_cache` conditional GET,
+redacted per-request keys (`dane:...`, `bip:UKE_BIP:page:1`, `plk:...`,
+`uke:...`), per-attempt budget reservations, and content-hash/S3 dedup; see
+[`docs/runbooks/worker-http-cache.md`](../docs/runbooks/worker-http-cache.md).
+No bodies or secrets are stored in `fetch_cache`.
 
 The five input limits protect the container from OOM or disk exhaustion if a
 publisher serves an unexpectedly large or malformed file. A snapshot that
@@ -2090,6 +2761,10 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `SONDEHUB_BBOX` | `10,45,28,58` |
 | `SONDEHUB_TOPIC` | `sondes/#`; set it in the process environment when it contains `#` |
 | `SONDEHUB_MAX_RECONNECT_SECS` | `60` |
+| `LIVE_BRANDMEISTER_URL` | Optional override for the BrandMeister repeater API (default public endpoint); test/proxy only, never put tokens in the URL |
+| `LIVE_FM_POLAND_URL` | Optional override for the FM Poland API; default is HTTPS `https://reflector.fm-poland.pl/api/` |
+| `SONDEHUB_PRESIGNED_URL` | Optional override for the SondeHub presigned stream URL endpoint; never logged or cached |
+| `FM_POLAND_ALLOW_INSECURE_HTTP` | `false`; FM Poland rejects plain `http://` unless this explicit opt-in is `true` (logs a warning; credentials still rejected) |
 | `RUST_LOG` | `info` |
 
 Use the limited `rf_live` URL, never the `rf_owner` migration credentials. The
@@ -2193,7 +2868,8 @@ alerts daily.
   [Converting a Git application to a Docker image](#converting-a-git-application-to-a-docker-image)).
 - **CI Dockerfile:** `backend/Dockerfile.watchdog`; Coolify does not build it.
 - **Ports/domains:** none. This resource has **no public port** and no domain;
-  it only makes outbound HTTPS requests to Discord, Telegram, and the API.
+  it only makes outbound HTTPS requests to Discord, Telegram, WebPush push
+  services, and the API.
 - **Restart policy:** always.
 - **Deployment:** manual deployments only.
 - **Replicas:** one. The matcher advances `alert_scan_state`, the dispatcher
@@ -2203,9 +2879,10 @@ alerts daily.
 The CI build of `watchdog-bot` runs in release mode. The runtime is
 `debian:trixie-slim` with `ca-certificates` and runs as the unprivileged `rf`
 user (uid 10001). The entrypoint is `/app/watchdog-bot` and the default command
-is `run`, which starts the matcher, dispatcher, health, and maintenance loops.
-The matcher runs every 60 s, the dispatcher every 10 s, and the health loop
-every 60 s; these are configurable below.
+is `run`, which starts the matcher, dispatcher, pass reminder, health, and
+maintenance loops. The matcher runs every 60 s, the dispatcher every 10 s, the
+pass reminder loop every 300 s, and the health loop every 60 s; these are
+configurable below.
 
 ### Environment variables
 
@@ -2215,6 +2892,9 @@ every 60 s; these are configurable below.
 | `API_BASE_URL` | `http://<api-service>:8080`; internal API service name, not the public domain |
 | `PUBLIC_BASE_URL` | `https://<host>`; public frontend origin used in alert deep links. Production rejects empty, localhost, loopback, private, and plain-HTTP origins. |
 | `RF_ENV` | `production`; an explicitly empty `RF_ENV=` is rejected, and the watchdog refuses to start unless `PUBLIC_BASE_URL` is a public `https://` origin |
+| `WEBPUSH_VAPID_PUBLIC_KEY` | Same base64url VAPID public key as `rf-api`; Coolify only |
+| `WEBPUSH_VAPID_PRIVATE_KEY` | Same base64url VAPID private key as `rf-api` (secret, Coolify only, redacted from `Debug`) |
+| `WEBPUSH_SUBJECT` | Optional VAPID contact URI (`mailto:...`) used for the `sub` claim |
 | `WATCHDOG_HEALTHCHECK_URL` | External dead-man switch ping URL; one healthcheck per watchdog, separate from the backup jobs |
 | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather; secret, Coolify only |
 | `WATCHDOG_ADMIN_DISCORD_WEBHOOK` | Admin health-alert Discord webhook; secret, Coolify only |
@@ -2222,6 +2902,7 @@ every 60 s; these are configurable below.
 | `WATCHDOG_POLL_SECS` | `60` |
 | `WATCHDOG_DISPATCH_SECS` | `10` |
 | `WATCHDOG_HEALTH_SECS` | `60` |
+| `PASS_REMINDER_INTERVAL_SECS` | Satellite pass reminder loop interval, default `300`; values below `60` fail startup; also sets the minimum effective reminder lead (`max(configured minutes, interval seconds)`), so `0` alerts on the next run |
 | `WATCHDOG_MAX_ATTEMPTS` | `5` |
 | `WATCHDOG_INGEST_STALE_SECS` | `3024000` (35 days) |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | `86400` (24 hours); longer `RUNNING` ingests alert as stuck |
@@ -2232,12 +2913,20 @@ Use the limited `rf_watchdog` URL, never the `rf_owner` migration credentials.
 The watchdog has DML access only to `watchdogs`, `alert_events`, and
 `alert_scan_state`. It reads `worker_heartbeats`, `station_history`,
 `station_channel_state_history`, `live_repeater_history`, `live_repeaters`,
-`ingest_runs`, and `stations`; it has no write access to those tables, to the
-`*_state_history` tables, to `users`, or to `sessions`.
-`TELEGRAM_BOT_TOKEN` and `WATCHDOG_ADMIN_DISCORD_WEBHOOK` are secrets; keep them
-in Coolify and never in the repository or build logs. If no admin channel is
-configured, the health loop logs a warning and continues. Telegram delivery
-needs both `TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog.
+`ingest_runs`, `stations`, and `satellites` (SELECT only for pass reminders;
+TLE lines are never returned or logged); it can read/update/delete
+`push_subscriptions` (delivery stats and stale-endpoint cleanup) but never
+`INSERT`. It has no write access to those tables, to the `*_state_history`
+tables, to `users`, `sessions`, or `watchdog_feed_tokens`.
+`TELEGRAM_BOT_TOKEN`, `WATCHDOG_ADMIN_DISCORD_WEBHOOK`, and
+`WEBPUSH_VAPID_PRIVATE_KEY` are secrets; keep them in Coolify and never in the
+repository or build logs. If no admin channel is configured, the health loop
+logs a warning and continues. Telegram delivery needs both
+`TELEGRAM_BOT_TOKEN` and a numeric/`@channel` target on the watchdog. WebPush
+watchdogs have no endpoint; the bot loads the owner's subscriptions, re-checks
+the push-service allowlist, encrypts the JSON payload, signs with VAPID, and
+deletes 404/410 subscriptions. Each user may register at most 10 subscriptions,
+and the frontend must be served over HTTPS for the browser Push API.
 
 The health loop checks the newest `ingest_runs` row for every source in
 `WATCHDOG_INGEST_SOURCES`. It alerts the admin channel when a source has no run,
@@ -2355,8 +3044,9 @@ Three different durability rules apply:
 
 - **PostGIS — back up automatically.** `deploy/backup/backup-postgis.sh` runs
   `pg_dump --format=custom --no-owner --schema=public --no-tablespaces
-  --lock-wait-timeout` as `rf_backup`, verifies the object, and optionally pings
-  a healthcheck. Uploads request a full-object `--checksum-algorithm CRC32`;
+  --lock-wait-timeout` as `rf_backup`, verifies the object, appends one
+  terminal `backup_runs` SUCCESS/FAILED status row, and optionally pings a
+  healthcheck. Uploads request a full-object `--checksum-algorithm CRC32`;
   the object is read back with `head-object --checksum-mode ENABLED` and
   compared with the local dump by `ContentLength` and, when present, a
   comparable full-object CRC32 or SHA-256 checksum. Composite multipart
@@ -2374,7 +3064,8 @@ Three different durability rules apply:
   used by production (the same digest recorded above and in
   `docker-compose.yml`). Do not run an older client against PostgreSQL 18.
 - **SeaweedFS — back up automatically.** `deploy/backup/backup-seaweedfs.sh`
-  archives the data volume. Raw snapshots cannot always be re-downloaded from
+  archives the data volume and appends one terminal `backup_runs`
+  SUCCESS/FAILED status row. Raw snapshots cannot always be re-downloaded from
   the publisher, so keep them for as long as the derived data is retained.
 - **Redis — do not back up.** It is cache only; a restart is a cold cache, not
   data loss.
@@ -2444,12 +3135,16 @@ whether a missing ping is an alert.
 Environment files live at `/etc/rf/backup-postgis.env`,
 `/etc/rf/backup-seaweedfs.env`, and `/etc/rf/ingest.env`, are mode 0600, and
 are passed to Docker with `--env-file`. Secrets are never written into a unit
-`ExecStart` line. Copy the templates from
+`ExecStart` line. **Both** backup env files must contain
+`BACKUP_DATABASE_URL` with the same `rf_backup` URL: PostGIS uses it for
+`pg_dump` and its status row, and SeaweedFS uses it only to append its
+`backup_runs` status row (omitting it leaves “Backup SeaweedFS” at “Brak
+zapisu backupu” and its gauge at `0`). Copy the templates from
 [`deploy/scheduler/env/`](../deploy/scheduler/env/):
 
 | Key | Value |
 | --- | --- |
-| `BACKUP_DATABASE_URL` | `postgres://rf_backup:<password>@<postgis-service>:5432/rf_platform` |
+| `BACKUP_DATABASE_URL` | `postgres://rf_backup:<password>@<postgis-service>:5432/rf_platform` in both `/etc/rf/backup-postgis.env` and `/etc/rf/backup-seaweedfs.env` |
 | `BACKUP_S3_ENDPOINT` | `https://<off-host-s3-endpoint>` |
 | `BACKUP_S3_REGION` | Region for the backup bucket; `AWS_DEFAULT_REGION` also works |
 | `BACKUP_S3_BUCKET` | `rf-backups` (a bucket separate from `rf-raw`) |
@@ -2467,7 +3162,18 @@ into scoped `PG*` variables by `deploy/backup/lib-db.sh` (a synced copy of
 `scripts/lib-db.sh`); `python3` parses the URL and the password is never placed
 in `pg_dump` argv or a log line. The scripts require the password in the URL
 and export it as `PGPASSWORD`; a mode-0600 `PGPASSFILE` cannot replace the URL
-because the role password is part of `BACKUP_DATABASE_URL`.
+because the role password is part of `BACKUP_DATABASE_URL`. The same `rf_backup`
+connection also appends the one terminal `backup_runs` row per run via
+`deploy/backup/lib-status.sh` (the image includes `psql` and the helper):
+`SUCCESS` only after the local write or S3 upload+verification with the
+measured archive size, or `FAILED` with a bounded URL/password-redacted error
+(≤ 1000 chars) while still exiting non-zero. Recording errors warn and never
+change the backup exit status (fail-open), and `BACKUP_DATABASE_URL`/passwords
+are never logged. `/admin/slo` shows the latest SUCCESS per kind (24 h RPO,
+stale after 26 h = `93600` s), ten recent runs, and “Brak zapisu backupu” when
+no successful row exists; `rf_backup_last_success_timestamp_seconds{kind}`
+feeds the `RfBackupLastSuccessStale` alert (`0` when a kind has never
+succeeded).
 
 The SeaweedFS unit runs the same image with
 `--entrypoint /usr/local/bin/backup-seaweedfs.sh` and bind-mounts a **quiesced
@@ -2504,6 +3210,10 @@ aws --endpoint-url "$BACKUP_S3_ENDPOINT" --region "$BACKUP_S3_REGION" \
 
 The release check passes only when both objects exist with today's UTC date. A
 timer that only shows `active` has not proved that the job writes anything.
+After a manual run, confirm the append-only status rows too (for example
+`SELECT backup_kind, status, finished_at, size_bytes, error FROM backup_runs
+ORDER BY id DESC LIMIT 4;` as the owner), and check `/admin/slo` renders the
+backup cards and recent-runs table without stale badges after a fresh run.
 See [`deploy/scheduler/README.md`](../deploy/scheduler/README.md) for the full
 log, alert, snapshot, and ingestion release-check procedure.
 
@@ -3016,12 +3726,17 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 44). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 63). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
 `0041_bts_site_aliases.sql`, `0042_bts_operator_aliases.sql`,
-`0043_bts_match_overrides.sql`, and `0044_bts_site_events.sql`.
+`0043_bts_match_overrides.sql`, `0044_bts_site_events.sql`,
+`0045_expansion_time_analytics.sql`, `0046_saved_views_favorites.sql`,
+`0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
+`0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`,
+`0051_realtime_notify.sql`, `0052_admin_audit_log.sql`,
+`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, and `0063_network_backbone.sql` (schema 63).
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
@@ -3067,9 +3782,13 @@ curl -fsS -b "$COOKIE_JAR" https://<host>/api/v1/maritime/human-activities?limit
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-maritime-tile.mvt -w '%{http_code}\n' \
   https://<host>/api/v1/map/tiles/maritime_zones/0/0/0.mvt
 
-# 200 with the Atlas/PeeringDB source catalogue and the connected PL probe page.
+# 200 with the Atlas source catalogue and connected PL probe page; PeeringDB is
+# listed on the Wave 6 network catalogs too (no secret consent fields).
 curl -fsS -b "$COOKIE_JAR" https://<host>/api/infra/v1/sources
 curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/infra/v1/probes?limit=5'
+curl -fsS -b "$COOKIE_JAR" https://<host>/api/infra/v1/network/sources
+curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/infra/v1/network/cities?limit=5'
+curl -fsS -b "$COOKIE_JAR" 'https://<host>/api/v1/analytics/network?limit=5'
 
 # 200 with an Atlas vector tile; may be an empty tile before ingestion.
 curl -fsS -b "$COOKIE_JAR" -o /tmp/rf-atlas-tile.mvt -w '%{http_code}\n' \
@@ -3117,8 +3836,12 @@ Open `/open-data` → **Morze**, confirm the five sections and the default-off m
 layers render, and check the bathymetry **nie do nawigacji** warning. Open
 `/open-data` → **Infrastruktura sieci**, confirm the Atlas table, the `RIPE
 Atlas, RIPE NCC` attribution, the terms/non-commercial and approximate-location
-notes, and the PeeringDB pending note; turn on **RIPE Atlas probes** and confirm
-the status-coloured points and popup. Open `/bts`, confirm the canonical list,
+notes, and the PeeringDB pointer to `/network`; turn on **RIPE Atlas probes**
+and confirm the status-coloured points and popup. Open `/network`, confirm the
+tabs/filters/city detail/compare/sources/analytics, attributions, and the
+declared self-reported IXP capacity note, and turn on the four default-off
+network map layers; confirm `/api/infra/v1/network/*` rejects `as_of` with
+`400` and no `raw`/contact/IP fields appear. Open `/bts`, confirm the canonical list,
 filters, detail provenance, the estimated-position caveat, and the CC BY-SA
 4.0 attribution; above zoom 10 turn on **Stacje bazowe (OpenCelliD)** and
 confirm the raw radio-coloured points and popup. Open

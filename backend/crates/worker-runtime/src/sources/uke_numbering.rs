@@ -21,9 +21,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, Utc};
-use reqwest::header::{
-    ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
-};
+use reqwest::header::{ETAG, LAST_MODIFIED, RETRY_AFTER, USER_AGENT};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -31,8 +29,12 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "UKE_NUMBERING";
+
+/// Explicit per-run request cap (14).
+pub const MAX_REQUESTS_PER_RUN: usize = 14;
 const LICENSE: &str = "CC0 1.0";
 const ATTRIBUTION: &str = "Urząd Komunikacji Elektronicznej";
 const CONFIDENCE: &str = "HIGH";
@@ -360,46 +362,63 @@ pub async fn upsert(
     })
 }
 
+enum FetchedCategoryOutcome {
+    Fresh {
+        snapshot: FetchedCategory,
+        plans: Vec<NumberingPlan>,
+    },
+    NotModified,
+    Backoff,
+}
+
 struct FetchedCategory {
-    url: String,
+    request_key: String,
     etag: Option<String>,
     last_modified: Option<String>,
     sha256: String,
     category: String,
 }
 
-/// Fetches one category table. `Ok(None)` means the server returned 304.
+/// Fetches one category table.
 async fn fetch_category(
     pool: &PgPool,
     client: &reqwest::Client,
     base: &str,
     category: &str,
     now: DateTime<Utc>,
-) -> Result<Option<(FetchedCategory, Vec<NumberingPlan>)>> {
+    cap: &http_cache::RequestCap,
+) -> Result<FetchedCategoryOutcome> {
     let url = format!("{base}/{category}_tables.json?start=0&length=50000");
-    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &url).await?;
-    let mut request = client.get(&url).header(USER_AGENT, USER_AGENT_VALUE);
-    if let Some(etag) = conditional.etag.as_deref() {
-        request = request.header(IF_NONE_MATCH, etag);
+    let request_key = http_cache::redacted_key("uke_numbering", &[category]);
+    if http_cache::cache_backoff_active(pool, SOURCE, &request_key, now).await? {
+        tracing::info!(
+            category,
+            "UKE numbering category is in cache backoff; skipping"
+        );
+        return Ok(FetchedCategoryOutcome::Backoff);
     }
-    if let Some(last_modified) = conditional.last_modified.as_deref() {
-        request = request.header(IF_MODIFIED_SINCE, last_modified);
-    }
+    http_cache::acquire_request_slot(cap, pool, SOURCE, &request_key, now).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &request_key).await?;
+    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, &request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(&url).header(USER_AGENT, USER_AGENT_VALUE),
+        &conditional,
+    );
 
     let response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
-            let error = anyhow!("UKE numbering request failed: {}", error.without_url());
+            let message = format!("UKE numbering request failed: {}", error.without_url());
             record_cache_error(
                 pool,
-                &url,
+                &request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "UKE numbering request failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
-            return Err(error);
+            return Err(anyhow!(message));
         }
     };
     let status = response.status();
@@ -407,8 +426,7 @@ async fn fetch_category(
     let last_modified = header_value(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, &url, now).await?;
-        return Ok(None);
+        return Ok(FetchedCategoryOutcome::NotModified);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         let retry_after = response
@@ -422,10 +440,10 @@ async fn fetch_category(
         } else {
             fetch_runtime::ErrorStatus::Error
         };
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            &url,
+            &request_key,
             now,
             error_status,
             &format!("UKE numbering HTTP {status}"),
@@ -435,10 +453,10 @@ async fn fetch_category(
         bail!("UKE numbering rate limited or unavailable: HTTP {status}");
     }
     if !status.is_success() {
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            &url,
+            &request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &format!("UKE numbering HTTP {status}"),
@@ -448,33 +466,41 @@ async fn fetch_category(
         bail!("UKE numbering fetch failed: HTTP {status}");
     }
 
-    let processed = async {
+    let processed: Result<Option<(String, Vec<NumberingPlan>)>> = async {
         let bytes = read_body(response).await?;
         let sha256 = sha256_hex(&bytes);
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            return Ok(None);
+        }
         let plans = parse_category(category, &bytes)?;
-        Ok::<_, anyhow::Error>((sha256, plans))
+        Ok(Some((sha256, plans)))
     }
     .await;
 
     match processed {
-        Ok((sha256, plans)) => Ok(Some((
-            FetchedCategory {
-                url,
+        Ok(None) => Ok(FetchedCategoryOutcome::NotModified),
+        Ok(Some((sha256, plans))) => Ok(FetchedCategoryOutcome::Fresh {
+            snapshot: FetchedCategory {
+                request_key,
                 etag,
                 last_modified,
                 sha256,
                 category: category.to_ascii_uppercase(),
             },
             plans,
-        ))),
+        }),
         Err(error) => {
+            let message = format!(
+                "UKE numbering response processing failed: {}",
+                http_cache::without_url_message(&error)
+            );
             record_cache_error(
                 pool,
-                &url,
+                &request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "UKE numbering response processing failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
             tracing::warn!(%error, "UKE numbering response processing failed");
@@ -502,17 +528,22 @@ async fn read_body(response: reqwest::Response) -> Result<Vec<u8>> {
 
 async fn record_cache_error(
     pool: &PgPool,
-    url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     status: fetch_runtime::ErrorStatus,
     message: &str,
     next_allowed_at: Option<DateTime<Utc>>,
 ) {
-    if let Err(error) =
-        fetch_runtime::record_error(pool, SOURCE, url, now, status, message, next_allowed_at).await
-    {
-        tracing::error!(%error, "UKE numbering cache error write failed");
-    }
+    http_cache::log_record_error(
+        pool,
+        SOURCE,
+        request_key,
+        now,
+        status,
+        message,
+        next_allowed_at,
+    )
+    .await;
 }
 
 /// Fetches all fourteen tables and imports the complete snapshot.
@@ -527,18 +558,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         bail!("UKE_NUMBERING has an empty bulk source URL");
     }
     let now = Utc::now();
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "UKE_NUMBERING budget exhausted; skipping fetch"
-        );
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("UKE_NUMBERING budget exhausted; skipping fetch");
         return Ok(Some(RunStats {
             skipped: true,
             ..RunStats::default()
         }));
     }
-
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .user_agent(USER_AGENT_VALUE)
@@ -546,19 +574,40 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
 
     let mut metadata = Vec::new();
     let mut plans = Vec::new();
-    let mut not_modified = 0usize;
+    let mut not_modified: Vec<String> = Vec::new();
     for category in CATEGORIES {
-        match fetch_category(pool, &client, &base, category, now).await? {
-            Some((snapshot, category_plans)) => {
+        match fetch_category(pool, &client, &base, category, now, &cap).await {
+            Ok(FetchedCategoryOutcome::Fresh {
+                snapshot,
+                plans: category_plans,
+            }) => {
                 metadata.push(snapshot);
                 plans.extend(category_plans);
             }
-            None => not_modified += 1,
+            Ok(FetchedCategoryOutcome::NotModified) => {
+                not_modified.push(http_cache::redacted_key("uke_numbering", &[category]))
+            }
+            Ok(FetchedCategoryOutcome::Backoff) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                bail!("UKE numbering category {category} is in cache backoff");
+            }
+            Err(error) => {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error);
+            }
         }
     }
     if metadata.is_empty() {
+        for request_key in &not_modified {
+            if let Err(error) =
+                fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await
+            {
+                let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
+                return Err(error.into());
+            }
+        }
         tracing::info!(
-            not_modified,
+            not_modified = not_modified.len(),
             "UKE numbering import complete: all category tables not modified"
         );
         return Ok(Some(RunStats::default()));
@@ -575,7 +624,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             fetch_runtime::record_success(
                 pool,
                 SOURCE,
-                &snapshot.url,
+                &snapshot.request_key,
                 now,
                 snapshot.etag.as_deref(),
                 snapshot.last_modified.as_deref(),
@@ -583,19 +632,27 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             )
             .await?;
         }
+        for request_key in &not_modified {
+            fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
+        }
         Ok::<_, anyhow::Error>(stats)
     }
     .await;
 
     if let Err(error) = &processed {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         for snapshot in &metadata {
+            let message = format!(
+                "UKE numbering import failed: {}",
+                http_cache::without_url_message(error)
+            );
             record_cache_error(
                 pool,
-                &snapshot.url,
+                &snapshot.request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
-                "UKE numbering import failed",
-                None,
+                &message,
+                Some(now + chrono::Duration::seconds(300)),
             )
             .await;
         }

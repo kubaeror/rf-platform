@@ -6,6 +6,7 @@ import { ErrorState } from '@/components/data/error-state'
 import { LoadingState } from '@/components/data/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { FavoriteToggleButton } from '@/features/favorites/FavoriteToggleButton'
 import {
   MAP_POPOVER_BODY_CLASS,
   MAP_POPOVER_PANEL_CLASS,
@@ -683,6 +684,23 @@ export function LiveDetailPopover({
         >
           {body}
         </div>
+
+        {selection.kind === 'repeater' && repeaterQuery.data ? (
+          <div
+            data-testid="live-detail-footer"
+            className="flex shrink-0 items-center justify-end gap-2 border-t border-border pt-2"
+          >
+            <FavoriteToggleButton
+              entityType="REPEATER"
+              entityKey={repeaterQuery.data.id}
+              label={
+                repeaterQuery.data.callsign ??
+                repeaterQuery.data.name ??
+                repeaterQuery.data.id
+              }
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   )

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use anyhow::Context;
+use chrono::Utc;
 use clap::Parser;
 use reqwest::Client;
 use sqlx::PgPool;
@@ -13,8 +14,9 @@ use tracing_subscriber::EnvFilter;
 use watchdog_bot::cli::{Cli, Command, RunArgs};
 use watchdog_bot::config::{Config, DEFAULT_PUBLIC_BASE_URL};
 use watchdog_bot::{
-    HealthState, delivery_client, run_dispatcher, run_dispatcher_with_shutdown, run_health,
-    run_maintenance, run_matcher,
+    HealthState, delivery_client, run_digest, run_digest_with_shutdown, run_dispatcher,
+    run_dispatcher_with_shutdown, run_health, run_maintenance, run_matcher, run_pass_reminders,
+    run_pass_reminders_with_shutdown,
 };
 
 const POOL_MAX_CONNECTIONS: u32 = 5;
@@ -71,8 +73,12 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
     if args.once {
         let inserted = run_matcher(&pool, &config).await?;
         println!("inserted {inserted} alert event(s)");
+        let reminders = run_pass_reminders(&pool, &config, Utc::now()).await?;
+        println!("inserted {reminders} pass reminder(s)");
         let processed = run_dispatcher(&pool, &config).await?;
         println!("processed {processed} alert event(s)");
+        let digests = run_digest(&pool, &config, &dispatcher_client, Utc::now()).await?;
+        println!("processed {digests} daily digest(s)");
 
         let mut health = HealthState::default();
         run_health(&pool, &health_client, &config, &mut health).await?;
@@ -87,7 +93,8 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         poll_secs = config.poll_interval.as_secs(),
         dispatch_secs = config.dispatch_interval.as_secs(),
         health_secs = config.health_interval.as_secs(),
-        "starting watchdog matcher, dispatcher, health, and maintenance loops"
+        pass_reminder_secs = config.pass_reminder_interval.as_secs(),
+        "starting watchdog matcher, dispatcher, pass reminder, health, and maintenance loops"
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -101,6 +108,11 @@ async fn run(args: RunArgs, config: Config) -> anyhow::Result<()> {
         pool.clone(),
         config.clone(),
         dispatcher_client,
+        shutdown_rx.clone(),
+    ));
+    tasks.spawn(pass_reminder_loop(
+        pool.clone(),
+        config.clone(),
         shutdown_rx.clone(),
     ));
     tasks.spawn(health_loop(
@@ -202,6 +214,35 @@ async fn dispatcher_loop(
                     }
                     Err(error) => {
                         tracing::error!(error = %error, "dispatcher pass failed");
+                    }
+                }
+                match run_digest_with_shutdown(&pool, &config, &client, &pass_shutdown, Utc::now()).await {
+                    Ok(processed) => {
+                        tracing::info!(processed, "digest pass complete");
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, "digest pass failed");
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn pass_reminder_loop(pool: PgPool, config: Config, mut shutdown: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(config.pass_reminder_interval);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = tick.tick() => {
+                match run_pass_reminders_with_shutdown(&pool, &config, Utc::now(), &shutdown).await {
+                    Ok(inserted) => {
+                        tracing::info!(inserted, "pass reminder pass complete");
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, "pass reminder pass failed");
                     }
                 }
             }

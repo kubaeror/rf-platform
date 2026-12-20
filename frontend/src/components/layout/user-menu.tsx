@@ -1,6 +1,17 @@
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, KeyRound, LogOut, UserRound } from 'lucide-react'
+import {
+  Bell,
+  ChevronDown,
+  CircleHelp,
+  Database,
+  FileDown,
+  History,
+  KeyRound,
+  LogOut,
+  Settings,
+  UserRound,
+} from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,12 +25,23 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ChangePasswordDialog } from '@/features/auth/ChangePasswordDialog'
 import { useAuth } from '@/features/auth/useAuth'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
+
+const CacheSettingsDialog = lazy(() =>
+  import('@/features/cache/CacheSettingsDialog').then((module) => ({
+    default: module.CacheSettingsDialog,
+  })),
+)
 
 export function UserMenu() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const [passwordOpen, setPasswordOpen] = useState(false)
+  const [cacheMounted, setCacheMounted] = useState(false)
+  const [cacheOpen, setCacheOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null)
 
   if (!user) {
@@ -79,6 +101,56 @@ export function UserMenu() {
             Zmień hasło
           </DropdownMenuItem>
           <DropdownMenuItem
+            onSelect={() => {
+              setCacheMounted(true)
+              setCacheOpen(true)
+            }}
+          >
+            <Database aria-hidden="true" />
+            Dane lokalne
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/export')
+            }}
+          >
+            <FileDown aria-hidden="true" />
+            Zrzut danych
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/notifications')
+            }}
+          >
+            <Bell aria-hidden="true" />
+            Powiadomienia
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/settings')
+            }}
+          >
+            <Settings aria-hidden="true" />
+            Ustawienia
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              setHelpMounted(true)
+              setHelpOpen(true)
+            }}
+          >
+            <CircleHelp aria-hidden="true" />
+            Pomoc i skróty
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigate('/changelog')
+            }}
+          >
+            <History aria-hidden="true" />
+            Co nowego
+          </DropdownMenuItem>
+          <DropdownMenuItem
             variant="destructive"
             onSelect={() => {
               void handleLogout()
@@ -98,6 +170,30 @@ export function UserMenu() {
           userMenuTriggerRef.current?.focus({ preventScroll: true })
         }}
       />
+
+      {cacheMounted ? (
+        <Suspense fallback={null}>
+          <CacheSettingsDialog
+            open={cacheOpen}
+            onOpenChange={setCacheOpen}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              userMenuTriggerRef.current?.focus({ preventScroll: true })
+            }}
+          />
+        </Suspense>
+      ) : null}
+
+      {helpMounted ? (
+        <LazyHelpDialog
+          open={helpOpen}
+          onOpenChange={setHelpOpen}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            userMenuTriggerRef.current?.focus({ preventScroll: true })
+          }}
+        />
+      ) : null}
     </>
   )
 }

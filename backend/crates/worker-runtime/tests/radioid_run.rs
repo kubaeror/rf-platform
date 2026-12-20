@@ -443,3 +443,104 @@ async fn invalid_200_records_cache_error_and_keeps_validators(pool: PgPool) {
     assert_eq!(run, "FAILED");
     assert!(run_error.unwrap().contains("no valid callsign rows"));
 }
+
+const USERS_V2: &[u8] = b"RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n\
+1023007,VA3BOC,Hans,Changed,Cornwall,Ontario,Canada\n\
+1023008,VE3JMR,Mark,,Niagara Falls,Ontario,Canada\n";
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn radioid_identical_200_hash_skips_rewrite_and_changed_200_writes(pool: PgPool) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let url = mock_sequence(
+        vec![
+            (
+                "200 OK",
+                vec![
+                    ("ETag", "\"v1\""),
+                    ("Last-Modified", "Wed, 03 Dec 2026 10:00:00 GMT"),
+                ],
+                USERS,
+            ),
+            (
+                "200 OK",
+                vec![
+                    ("ETag", "\"v2\""),
+                    ("Last-Modified", "Thu, 04 Dec 2026 10:00:00 GMT"),
+                ],
+                USERS,
+            ),
+            (
+                "200 OK",
+                vec![
+                    ("ETag", "\"v3\""),
+                    ("Last-Modified", "Fri, 05 Dec 2026 10:00:00 GMT"),
+                ],
+                USERS_V2,
+            ),
+        ],
+        captured.clone(),
+    )
+    .await;
+    set_source_url(&pool, &url).await;
+    let store = ManualImportStore::in_memory();
+    let first = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.seen, 2);
+    let before: Vec<(i64, String, Option<String>, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT dmr_id, callsign, name, updated_at FROM callsign_directory
+         WHERE source = 'RADIOID' ORDER BY dmr_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    let second = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.seen, 0, "identical 200 body skips parse/upsert");
+    assert_eq!(second.changed, 0);
+    let after: Vec<(i64, String, Option<String>, chrono::DateTime<Utc>)> = sqlx::query_as(
+        "SELECT dmr_id, callsign, name, updated_at FROM callsign_directory
+         WHERE source = 'RADIOID' ORDER BY dmr_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "identical 200 body does not rewrite rows");
+    let cache: (String, Option<String>, Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT status, etag, last_modified, length(content_sha256)::int
+         FROM fetch_cache WHERE source_key = 'RADIOID'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.0, "NOT_MODIFIED");
+    assert_eq!(cache.1.as_deref(), Some("\"v1\""));
+    assert_eq!(cache.2.as_deref(), Some("Wed, 03 Dec 2026 10:00:00 GMT"));
+    assert_eq!(cache.3, Some(64));
+
+    let third = run_once(&pool, &store, WorkerSource::RadioId)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.seen, 2);
+    assert_eq!(third.changed, 2);
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM callsign_directory WHERE source = 'RADIOID' AND dmr_id = 1023007",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(name.as_deref(), Some("Hans Changed"));
+    let cache: (String, Option<String>) =
+        sqlx::query_as("SELECT status, etag FROM fetch_cache WHERE source_key = 'RADIOID'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(cache.0, "OK");
+    assert_eq!(cache.1.as_deref(), Some("\"v3\""));
+}

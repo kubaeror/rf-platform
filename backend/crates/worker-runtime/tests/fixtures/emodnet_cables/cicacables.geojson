@@ -1,0 +1,29 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "cicacables.10",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [2.17, 41.38],
+            [2.25, 41.3]
+          ]
+        ]
+      },
+      "properties": {
+        "inspireid": "ES-CICA-010",
+        "pipe_name": "Synthetic CICA Cable",
+        "desc_": "Secondary description",
+        "operator": "Synthetic Iberia Cable",
+        "status": "in use",
+        "fluid": "FIBRE",
+        "year": "2019",
+        "contact_email": "secret@example.test",
+        "phone": "+48000 999 000"
+      }
+    }
+  ]
+}

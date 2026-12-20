@@ -1,0 +1,28 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "ukfibrecables.12",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [-0.12, 51.5],
+            [-0.05, 51.46]
+          ]
+        ]
+      },
+      "properties": {
+        "id": "UK-OGA-12",
+        "name": "Synthetic UK Retired Cable",
+        "operator": "Synthetic UK Fibre Co",
+        "status": "decommissioned",
+        "fluid": "FIBRE",
+        "year": 1998,
+        "contact_email": "secret@example.test",
+        "phone": "+48000 654 321"
+      }
+    }
+  ]
+}

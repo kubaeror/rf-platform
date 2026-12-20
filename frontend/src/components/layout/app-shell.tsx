@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { Link, Outlet } from 'react-router-dom'
-import { PanelLeftClose, PanelLeftOpen, RadioTower } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, RadioTower, Search } from 'lucide-react'
 
 import { Breadcrumbs } from '@/components/layout/breadcrumbs'
 import { MobileBottomNav } from '@/components/layout/mobile-bottom-nav'
@@ -8,6 +8,12 @@ import { SidebarNav } from '@/components/layout/sidebar-nav'
 import { ShellMainContext } from '@/components/layout/shell-main-context'
 import { UserMenu } from '@/components/layout/user-menu'
 import { Button } from '@/components/ui/button'
+import { OfflineBanner } from '@/features/cache/OfflineBanner'
+import { ModeBanners } from '@/features/config/ReadOnlyBanner'
+import { LazyHelpDialog } from '@/features/help/LazyHelpDialog'
+import { useHelpDialogShortcut } from '@/features/help/useHelpDialogShortcut'
+import { NotificationBell } from '@/features/notifications/NotificationBell'
+import { SearchPalette, useSearchPaletteShortcut } from '@/features/search/SearchPalette'
 import { ThemeToggle } from '@/theme/ThemeToggle'
 import { useTheme } from '@/theme/ThemeProvider'
 import { cn } from '@/lib/utils'
@@ -48,7 +54,17 @@ export interface AppShellProps {
 
 export function AppShell({ children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(readSidebarCollapsed)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [helpMounted, setHelpMounted] = useState(false)
+  const openSearch = useCallback(() => setSearchOpen(true), [])
+  const openHelp = useCallback(() => {
+    setHelpMounted(true)
+    setHelpOpen(true)
+  }, [])
   const { theme } = useTheme()
+  useSearchPaletteShortcut(openSearch)
+  useHelpDialogShortcut(openHelp)
 
   function handleToggleSidebar() {
     setCollapsed((current) => {
@@ -131,6 +147,8 @@ export function AppShell({ children }: AppShellProps) {
       </aside>
 
       <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
+        <ModeBanners />
+        <OfflineBanner />
         <header
           role="banner"
           className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-background/95 px-3 backdrop-blur supports-backdrop-filter:bg-background/80 sm:px-4 lg:px-6"
@@ -139,6 +157,17 @@ export function AppShell({ children }: AppShellProps) {
             <Breadcrumbs />
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Szukaj (Ctrl+K)"
+              onClick={openSearch}
+            >
+              <Search aria-hidden="true" />
+              <span className="hidden sm:inline">Szukaj</span>
+            </Button>
+            <NotificationBell />
             <ThemeToggle />
             <UserMenu />
           </div>
@@ -155,7 +184,11 @@ export function AppShell({ children }: AppShellProps) {
         </ShellMainContext.Provider>
       </div>
 
-      <MobileBottomNav />
+      <MobileBottomNav onSearchOpen={openSearch} />
+      <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      {helpMounted ? (
+        <LazyHelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+      ) : null}
     </div>
   )
 }

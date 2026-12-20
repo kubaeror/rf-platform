@@ -5,6 +5,7 @@ import { SearchField } from '@/components/data/search-field'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { useAppConfig } from '@/features/config/useAppConfig'
 import {
   Sheet,
   SheetContent,
@@ -15,9 +16,11 @@ import {
 import { cn } from '@/lib/utils'
 
 import {
+  filterExperimentalLayers,
+  isExperimentalLayer,
   LAYER_BY_KEY,
-  LAYER_CATALOG,
   LAYER_CATEGORIES,
+  visibleLayerCatalog,
   type LayerCategory,
   type LayerDefinition,
 } from './layerCatalog'
@@ -26,8 +29,10 @@ import {
   useMapUiActions,
   useMapUiFilters,
   useMapUiLayersOpen,
+  useMapUiNetworkView,
   useMapUiSelection,
 } from './MapUiProvider'
+import type { CoverageMetric } from './networkLayers'
 import { layersFromFilters } from './mapSearch'
 import type { MapFilters } from './mapUiState'
 
@@ -40,6 +45,7 @@ export interface LayerManagerProps {
    */
   legendFilters?: MapFilters
   legendAsOf?: string | null
+  legendCoverageMetric?: CoverageMetric
 }
 
 function foldSearch(value: string): string {
@@ -183,9 +189,18 @@ export function LayerManager({
   onOpenChange,
   legendFilters,
   legendAsOf,
+  legendCoverageMetric,
 }: LayerManagerProps) {
   const filters = useMapUiFilters()
   const { asOf } = useMapUiSelection()
+  const { coverageMetric } = useMapUiNetworkView()
+  const effectiveCoverageMetric = legendCoverageMetric ?? coverageMetric ?? undefined
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const catalog = useMemo(
+    () => visibleLayerCatalog(experimentalMapLayers),
+    [experimentalMapLayers],
+  )
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<LayerCategory['id']>>(
     () => new Set(),
@@ -195,11 +210,9 @@ export function LayerManager({
   const filteredLayers = useMemo(
     () =>
       foldedQuery
-        ? LAYER_CATALOG.filter((layer) =>
-            layerMatchesQuery(layer, foldedQuery),
-          )
-        : LAYER_CATALOG,
-    [foldedQuery],
+        ? catalog.filter((layer) => layerMatchesQuery(layer, foldedQuery))
+        : catalog,
+    [catalog, foldedQuery],
   )
 
   const visibleCategories = LAYER_CATEGORIES.map((category) => ({
@@ -209,8 +222,13 @@ export function LayerManager({
     ),
   })).filter((entry) => entry.layers.length > 0)
 
-  const activeLayerCount = layersFromFilters(filters).length
-  const effectiveLegendFilters = legendFilters ?? filters
+  const activeLayerCount = layersFromFilters(filters).filter(
+    (key) => experimentalMapLayers || !isExperimentalLayer(key),
+  ).length
+  const effectiveLegendFilters = filterExperimentalLayers(
+    legendFilters ?? filters,
+    experimentalMapLayers,
+  )
   const effectiveLegendAsOf = legendAsOf === undefined ? asOf : legendAsOf
   const legendsVisible = hasActiveLegends(
     effectiveLegendFilters,
@@ -303,14 +321,14 @@ export function LayerManager({
                   layers={layers}
                   filters={filters}
                   activeCount={
-                    LAYER_CATALOG.filter(
+                    catalog.filter(
                       (layer) =>
                         layer.category === category.id &&
                         filters[layer.filter] === true,
                     ).length
                   }
                   totalCount={
-                    LAYER_CATALOG.filter(
+                    catalog.filter(
                       (layer) => layer.category === category.id,
                     ).length
                   }
@@ -335,6 +353,7 @@ export function LayerManager({
                 <MapLegends
                   filters={effectiveLegendFilters}
                   asOf={effectiveLegendAsOf}
+                  coverageMetric={effectiveCoverageMetric}
                 />
               </div>
             </details>
@@ -348,6 +367,7 @@ export function LayerManager({
 export interface MapLayersButtonProps {
   legendFilters?: MapFilters
   legendAsOf?: string | null
+  legendCoverageMetric?: CoverageMetric
   className?: string
 }
 
@@ -358,12 +378,17 @@ export interface MapLayersButtonProps {
 export function MapLayersButton({
   legendFilters,
   legendAsOf,
+  legendCoverageMetric,
   className,
 }: MapLayersButtonProps) {
   const layersOpen = useMapUiLayersOpen()
   const filters = useMapUiFilters()
   const { setLayersOpen } = useMapUiActions()
-  const activeLayerCount = layersFromFilters(filters).length
+  const { config } = useAppConfig()
+  const experimentalMapLayers = config.features.experimental_map_layers
+  const activeLayerCount = layersFromFilters(filters).filter(
+    (key) => experimentalMapLayers || !isExperimentalLayer(key),
+  ).length
 
   return (
     <>
@@ -381,7 +406,7 @@ export function MapLayersButton({
         onClick={() => setLayersOpen(!layersOpen)}
       >
         <Layers aria-hidden="true" />
-        <span>Warstwy</span>
+        <span className="sr-only sm:not-sr-only">Warstwy</span>
         <span
           data-testid="active-layer-count"
           aria-hidden="true"
@@ -397,6 +422,7 @@ export function MapLayersButton({
         onOpenChange={setLayersOpen}
         legendFilters={legendFilters}
         legendAsOf={legendAsOf}
+        legendCoverageMetric={legendCoverageMetric}
       />
     </>
   )

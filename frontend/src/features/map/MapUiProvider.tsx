@@ -1,11 +1,15 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useReducer,
+  useRef,
   type ReactNode,
 } from 'react'
+import { toast } from 'sonner'
 
+import { haversineMeters } from '@/lib/geo'
 import type { GeoPoint } from '@/types/api'
 
 import {
@@ -13,10 +17,12 @@ import {
   filtersFromLayers,
   type MapSearch,
 } from './mapSearch'
+import type { CoverageMetric } from './mapConfig'
 import {
   createDefaultMapFilters,
   createDefaultMapUiState,
   DEFAULT_MAP_VIEW,
+  MAX_COMPARE_STATIONS,
   type LiveSelection,
   type LosLine,
   type MapFilters,
@@ -24,6 +30,8 @@ import {
   type MapUiState,
   type MapView,
   type MapViewRequest,
+  type MeasureMode,
+  type MeasureState,
   type PanelTab,
 } from './mapUiState'
 
@@ -35,12 +43,15 @@ export type {
   MapUiState,
   MapView,
   MapViewRequest,
+  MeasureMode,
+  MeasureState,
   PanelTab,
 } from './mapUiState'
 export {
   createDefaultMapFilters,
   createDefaultMapUiState,
   DEFAULT_MAP_VIEW,
+  MAX_COMPARE_STATIONS,
   sameLiveSelection,
 } from './mapUiState'
 
@@ -63,10 +74,16 @@ export interface MapUiActions {
   setLosStationId: (stationId: string | null) => void
   setLosChannelKey: (channelKey: string | null) => void
   setLosLine: (line: LosLine | null) => void
+  startMeasure: (mode: MeasureMode) => void
+  addMeasurePoint: (point: GeoPoint) => void
+  setMeasureRadiusKm: (radiusKm: number) => void
+  clearMeasure: () => void
   setMapTool: (tool: MapTool) => void
   requestSearchFocus: () => void
   setLayersOpen: (open: boolean) => void
   toggleLayers: () => void
+  toggleCompareStation: (stationId: string, label?: string) => void
+  clearCompareStations: () => void
   /**
    * Apply the durable fields parsed from the map URL. Used by MapPage when
    * the router URL is the source of truth (deep links, back/forward).
@@ -99,6 +116,21 @@ export type MapUiLosForm = Pick<
   'losTarget' | 'losStationId' | 'losChannelKey'
 >
 
+/** Ephemeral station comparison selection and its display labels. */
+export type MapUiCompare = {
+  ids: string[]
+  labels: Record<string, string>
+}
+
+/** URL-owned network view parameters shared with MapView/path fetching. */
+export interface MapUiNetworkView {
+  coverageMetric: CoverageMetric | null
+  pathFrom: number | null
+  pathTo: number | null
+  pathMaxHops: number | null
+  pathIndex: number | null
+}
+
 /** Short-lived interaction state (scan/LOS/tool/drawer/search focus). */
 export type MapUiEphemeral = Pick<
   MapUiState,
@@ -108,6 +140,7 @@ export type MapUiEphemeral = Pick<
   | 'losStationId'
   | 'losChannelKey'
   | 'losLine'
+  | 'measure'
   | 'mapTool'
   | 'searchFocusNonce'
   | 'layersOpen'
@@ -146,10 +179,16 @@ type MapUiAction =
   | { type: 'setLosStationId'; stationId: string | null }
   | { type: 'setLosChannelKey'; channelKey: string | null }
   | { type: 'setLosLine'; line: LosLine | null }
+  | { type: 'startMeasure'; mode: MeasureMode }
+  | { type: 'addMeasurePoint'; point: GeoPoint }
+  | { type: 'setMeasureRadiusKm'; radiusKm: number }
+  | { type: 'clearMeasure' }
   | { type: 'setMapTool'; tool: MapTool }
   | { type: 'requestSearchFocus' }
   | { type: 'setLayersOpen'; open: boolean }
   | { type: 'toggleLayers' }
+  | { type: 'toggleCompareStation'; stationId: string; label?: string }
+  | { type: 'clearCompareStations' }
   | {
       type: 'applyUrl'
       value: MapSearch
@@ -233,6 +272,11 @@ export function applyMapSearchState(
     ...state,
     filters: nextFilters,
     asOf: value.asOf,
+    coverageMetric: value.coverageMetric,
+    pathFrom: value.pathFrom,
+    pathTo: value.pathTo,
+    pathMaxHops: value.pathMaxHops,
+    pathIndex: value.pathIndex,
     selectedStationId,
     liveSelection,
     selectedBtsSiteKey,
@@ -289,6 +333,19 @@ function createInternalInitialState(
       : {}),
   }
 
+  const compareStationIds = initial?.compareStationIds
+    ? Array.from(new Set(initial.compareStationIds)).slice(
+        0,
+        MAX_COMPARE_STATIONS,
+      )
+    : defaults.compareStationIds
+  const compareStationLabels = Object.fromEntries(
+    compareStationIds.map((id) => [
+      id,
+      initial?.compareStationLabels?.[id]?.trim() || id,
+    ]),
+  )
+
   return {
     ...defaults,
     ...initial,
@@ -299,6 +356,11 @@ function createInternalInitialState(
     mapViewRequest: initial?.mapViewRequest
       ? { ...initial.mapViewRequest }
       : null,
+    measure: initial?.measure
+      ? { ...initial.measure, points: [...initial.measure.points] }
+      : defaults.measure,
+    compareStationIds,
+    compareStationLabels,
     viewRequestSeq: initial?.mapViewRequest?.seq ?? 0,
   }
 }
@@ -327,6 +389,14 @@ function mapUiReducer(
           action.asOf === null ? state.selectedBtsSiteKey : null,
       }
     case 'setPanel':
+      if (state.mapTool === 'measure' || state.measure !== null) {
+        return {
+          ...state,
+          panel: action.panel,
+          measure: null,
+          mapTool: state.mapTool === 'measure' ? 'none' : state.mapTool,
+        }
+      }
       return { ...state, panel: action.panel }
     case 'setPanelOpen':
       return { ...state, panelOpen: action.open }
@@ -386,8 +456,87 @@ function mapUiReducer(
       return { ...state, losChannelKey: action.channelKey }
     case 'setLosLine':
       return { ...state, losLine: action.line }
+    case 'startMeasure':
+      return {
+        ...state,
+        mapTool: 'measure',
+        measure: { mode: action.mode, points: [], radiusKm: null },
+      }
+    case 'addMeasurePoint': {
+      const current = state.measure
+      if (!current) {
+        return state
+      }
+
+      if (current.mode === 'distance') {
+        if (current.points.length === 0) {
+          return {
+            ...state,
+            measure: { ...current, points: [action.point] },
+          }
+        }
+        if (current.points.length === 1) {
+          return {
+            ...state,
+            measure: {
+              ...current,
+              points: [current.points[0]!, action.point],
+            },
+          }
+        }
+        // A third click starts a fresh A–B measurement.
+        return {
+          ...state,
+          measure: { ...current, points: [action.point], radiusKm: null },
+        }
+      }
+
+      if (current.points.length === 0 || current.radiusKm !== null) {
+        // First click (or a click after a completed circle) picks the centre.
+        return {
+          ...state,
+          measure: { ...current, points: [action.point], radiusKm: null },
+        }
+      }
+
+      const centre = current.points[0]!
+      return {
+        ...state,
+        measure: {
+          ...current,
+          points: [centre],
+          radiusKm: haversineMeters(centre, action.point) / 1000,
+        },
+      }
+    }
+    case 'setMeasureRadiusKm':
+      if (
+        !state.measure ||
+        state.measure.mode !== 'radius' ||
+        !Number.isFinite(action.radiusKm) ||
+        action.radiusKm < 0
+      ) {
+        return state
+      }
+      return {
+        ...state,
+        measure: { ...state.measure, radiusKm: action.radiusKm },
+      }
+    case 'clearMeasure':
+      return {
+        ...state,
+        measure: null,
+        mapTool: state.mapTool === 'measure' ? 'none' : state.mapTool,
+      }
     case 'setMapTool':
-      return { ...state, mapTool: action.tool }
+      if (action.tool === 'measure') {
+        return {
+          ...state,
+          mapTool: 'measure',
+          measure: { mode: 'distance', points: [], radiusKm: null },
+        }
+      }
+      return { ...state, mapTool: action.tool, measure: null }
     case 'requestSearchFocus':
       return {
         ...state,
@@ -397,6 +546,41 @@ function mapUiReducer(
       return { ...state, layersOpen: action.open }
     case 'toggleLayers':
       return { ...state, layersOpen: !state.layersOpen }
+    case 'toggleCompareStation': {
+      if (state.compareStationIds.includes(action.stationId)) {
+        const nextLabels = { ...state.compareStationLabels }
+        delete nextLabels[action.stationId]
+        return {
+          ...state,
+          compareStationIds: state.compareStationIds.filter(
+            (id) => id !== action.stationId,
+          ),
+          compareStationLabels: nextLabels,
+        }
+      }
+
+      if (state.compareStationIds.length >= MAX_COMPARE_STATIONS) {
+        return state
+      }
+
+      return {
+        ...state,
+        compareStationIds: [
+          ...state.compareStationIds,
+          action.stationId,
+        ],
+        compareStationLabels: {
+          ...state.compareStationLabels,
+          [action.stationId]: action.label?.trim() || action.stationId,
+        },
+      }
+    }
+    case 'clearCompareStations':
+      return {
+        ...state,
+        compareStationIds: [],
+        compareStationLabels: {},
+      }
     case 'applyUrl':
       return applyMapSearchState(
         state,
@@ -420,6 +604,11 @@ const MapUiToolContext = createContext<MapTool | null>(null)
 const MapUiScanContext = createContext<MapUiScan | null>(null)
 const MapUiLosFormContext = createContext<MapUiLosForm | null>(null)
 const MapUiLosLineContext = createContext<LosLine | null | undefined>(undefined)
+const MapUiMeasureContext = createContext<MeasureState | null | undefined>(
+  undefined,
+)
+const MapUiCompareContext = createContext<MapUiCompare | null>(null)
+const MapUiNetworkViewContext = createContext<MapUiNetworkView | null>(null)
 
 export interface MapUiProviderProps {
   children: ReactNode
@@ -442,6 +631,11 @@ export function MapUiProvider({
     initialState,
     createInternalInitialState,
   )
+  const stateRef = useRef(state)
+
+  useEffect(() => {
+    stateRef.current = state
+  }, [state])
 
   const actions = useMemo<MapUiActions>(
     () => ({
@@ -470,10 +664,28 @@ export function MapUiProvider({
       setLosChannelKey: (channelKey) =>
         dispatch({ type: 'setLosChannelKey', channelKey }),
       setLosLine: (line) => dispatch({ type: 'setLosLine', line }),
+      startMeasure: (mode) => dispatch({ type: 'startMeasure', mode }),
+      addMeasurePoint: (point) =>
+        dispatch({ type: 'addMeasurePoint', point }),
+      setMeasureRadiusKm: (radiusKm) =>
+        dispatch({ type: 'setMeasureRadiusKm', radiusKm }),
+      clearMeasure: () => dispatch({ type: 'clearMeasure' }),
       setMapTool: (tool) => dispatch({ type: 'setMapTool', tool }),
       requestSearchFocus: () => dispatch({ type: 'requestSearchFocus' }),
       setLayersOpen: (open) => dispatch({ type: 'setLayersOpen', open }),
       toggleLayers: () => dispatch({ type: 'toggleLayers' }),
+      toggleCompareStation: (stationId, label) => {
+        const current = stateRef.current
+        if (
+          !current.compareStationIds.includes(stationId) &&
+          current.compareStationIds.length >= MAX_COMPARE_STATIONS
+        ) {
+          toast.error('Można porównać maksymalnie 3 stacje.')
+          return
+        }
+        dispatch({ type: 'toggleCompareStation', stationId, label })
+      },
+      clearCompareStations: () => dispatch({ type: 'clearCompareStations' }),
       applyUrlSearch: (value, firstApplication) =>
         dispatch({ type: 'applyUrl', value, firstApplication }),
     }),
@@ -494,6 +706,11 @@ export function MapUiProvider({
     liveSelection,
     selectedBtsSiteKey,
     filters,
+    coverageMetric,
+    pathFrom,
+    pathTo,
+    pathMaxHops,
+    pathIndex,
     mapView,
     mapViewRequest,
     scanPoint,
@@ -502,9 +719,12 @@ export function MapUiProvider({
     losStationId,
     losChannelKey,
     losLine,
+    measure,
     mapTool,
     searchFocusNonce,
     layersOpen,
+    compareStationIds,
+    compareStationLabels,
   } = state
 
   const selectionValue = useMemo<MapUiSelection>(
@@ -541,6 +761,25 @@ export function MapUiProvider({
     [losChannelKey, losStationId, losTarget],
   )
 
+  const compareValue = useMemo<MapUiCompare>(
+    () => ({
+      ids: compareStationIds,
+      labels: compareStationLabels,
+    }),
+    [compareStationIds, compareStationLabels],
+  )
+
+  const networkViewValue = useMemo<MapUiNetworkView>(
+    () => ({
+      coverageMetric,
+      pathFrom,
+      pathTo,
+      pathMaxHops,
+      pathIndex,
+    }),
+    [coverageMetric, pathFrom, pathMaxHops, pathIndex, pathTo],
+  )
+
   return (
     <MapUiStateContext.Provider value={stateValue}>
       <MapUiActionsContext.Provider value={actions}>
@@ -554,7 +793,17 @@ export function MapUiProvider({
                       <MapUiScanContext.Provider value={scanValue}>
                         <MapUiLosFormContext.Provider value={losFormValue}>
                           <MapUiLosLineContext.Provider value={losLine}>
-                            {children}
+                            <MapUiMeasureContext.Provider value={measure}>
+                              <MapUiCompareContext.Provider
+                                value={compareValue}
+                              >
+                                <MapUiNetworkViewContext.Provider
+                                  value={networkViewValue}
+                                >
+                                  {children}
+                                </MapUiNetworkViewContext.Provider>
+                              </MapUiCompareContext.Provider>
+                            </MapUiMeasureContext.Provider>
                           </MapUiLosLineContext.Provider>
                         </MapUiLosFormContext.Provider>
                       </MapUiScanContext.Provider>
@@ -692,10 +941,31 @@ export function useMapUiLosLine(): LosLine | null {
   return losLine
 }
 
+export function useMapUiMeasure(): MeasureState | null {
+  const measure = useContext(MapUiMeasureContext)
+
+  if (measure === undefined) {
+    throw new Error('useMapUiMeasure must be used within a MapUiProvider')
+  }
+
+  return measure
+}
+
+export function useMapUiCompare(): MapUiCompare {
+  const compare = useContext(MapUiCompareContext)
+
+  if (!compare) {
+    throw new Error('useMapUiCompare must be used within a MapUiProvider')
+  }
+
+  return compare
+}
+
 export function useMapUiEphemeral(): MapUiEphemeral {
   const scan = useMapUiScan()
   const losForm = useMapUiLosForm()
   const losLine = useMapUiLosLine()
+  const measure = useMapUiMeasure()
   const mapTool = useMapUiTool()
   const searchFocusNonce = useMapUiSearchFocusNonce()
   const layersOpen = useMapUiLayersOpen()
@@ -705,6 +975,7 @@ export function useMapUiEphemeral(): MapUiEphemeral {
       ...scan,
       ...losForm,
       losLine,
+      measure,
       mapTool,
       searchFocusNonce,
       layersOpen,
@@ -714,6 +985,7 @@ export function useMapUiEphemeral(): MapUiEphemeral {
       losForm,
       losLine,
       mapTool,
+      measure,
       scan,
       searchFocusNonce,
     ],
@@ -728,3 +1000,13 @@ export function useMapUi(): MapUiContextValue {
 }
 
 export type { InternalMapUiState }
+
+export function useMapUiNetworkView(): MapUiNetworkView {
+  const networkView = useContext(MapUiNetworkViewContext)
+
+  if (!networkView) {
+    throw new Error('useMapUiNetworkView must be used within a MapUiProvider')
+  }
+
+  return networkView
+}

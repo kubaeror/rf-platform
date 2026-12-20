@@ -18,13 +18,15 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::dane::Snapshot;
+use crate::bip::{PLK_LICENSE, UKE_BIP_LICENSE};
+use crate::dane::{DANE_LICENSE, Snapshot};
 use crate::drafts::{ParsedStation, PkpGsmRRow, PkpLineRow, ReferenceChannelRow, RunCounts};
 use crate::error::Result;
 use crate::progress::{
     CHANNEL_BATCH_MAX, DEFAULT_BATCH_SIZE, HISTORY_BATCH_MAX, MAX_BATCH_SIZE, ProgressDelta,
     ProgressReporter, SOURCE_BATCH_MAX, STATION_BATCH_MAX,
 };
+use crate::sources::Source;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -34,6 +36,37 @@ type Tx<'a> = Transaction<'a, Postgres>;
 /// zero size is treated as one so this helper is safe on its own.
 fn chunks<T>(items: &[T], size: usize) -> impl Iterator<Item = &[T]> {
     items.chunks(size.max(1))
+}
+
+fn license_for_source(source: Source) -> &'static str {
+    match source {
+        Source::Airport | Source::Registry => UKE_BIP_LICENSE,
+        Source::Pkp => PLK_LICENSE,
+        _ => DANE_LICENSE,
+    }
+}
+
+fn inferred_filename(source: Source, dataset_id: &str, resource_url: &str) -> String {
+    let path = resource_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(resource_url);
+    let last = path.rsplit('/').next().unwrap_or_default();
+    if !last.is_empty() && last != "file" && last.contains('.') {
+        return last.to_string();
+    }
+    if let Some((_, rest)) = path.split_once("/resources/") {
+        let id = rest.split('/').next().unwrap_or_default();
+        if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
+            return format!("{dataset_id}-{id}.{}", source.format());
+        }
+    }
+    format!("{dataset_id}.{}", source.format())
+}
+
+fn extension_of(filename: &str) -> Option<&str> {
+    let (_, extension) = filename.rsplit_once('.')?;
+    (!extension.is_empty()).then_some(extension)
 }
 
 /// Loads the unique city centroids and their pinned metadata once per run.
@@ -205,6 +238,89 @@ impl DbWriter {
         .fetch_optional(&self.pool)
         .await?;
         Ok(id)
+    }
+
+    /// Loads the newest snapshot attempt metadata per dataset for a source.
+    ///
+    /// Every ingest attempt is included (not only `SUCCEEDED`), so a failed or
+    /// pending newer snapshot is retried after a 304 discovery response instead
+    /// of being masked by an older successful snapshot. The newest
+    /// `snapshot_date` wins before `started_at`/`id`, so a later failed
+    /// backfill of an older `--snapshot` date cannot mask the newer snapshot in
+    /// a subsequent normal run. When `snapshot_date` is provided, history for
+    /// that exact date is searched so `--snapshot` and `--force --snapshot`
+    /// backfills still work after 304.
+    ///
+    /// `ingest_runs` does not store the discovery metadata (`title`, original
+    /// `filename`), so reconstructed snapshots synthesize those fields:
+    /// `filename` is inferred from the resource URL path (falling back to
+    /// `{dataset_id}.{source.format()}`), `format` comes from the inferred
+    /// extension or source default, `title` is `dataset_id`, and `license` is
+    /// the deterministic source licence. `source`, `dataset_id`, `snapshot_date`
+    /// and `resource_url` are preserved exactly; only download/archive labels
+    /// may differ from a fresh discovery.
+    pub async fn latest_snapshot_candidates(
+        &self,
+        source_type: &str,
+        snapshot_date: Option<NaiveDate>,
+    ) -> Result<Vec<Snapshot>> {
+        let Some(source) = Source::all()
+            .iter()
+            .copied()
+            .find(|source| source.as_str() == source_type)
+        else {
+            return Ok(Vec::new());
+        };
+
+        let rows: Vec<(String, NaiveDate, String)> = sqlx::query_as(
+            "SELECT DISTINCT ON (dataset_id) dataset_id, snapshot_date, resource_url \
+             FROM ingest_runs \
+             WHERE source_type = $1 \
+               AND (status = 'SUCCEEDED' OR status = 'FAILED' OR status = 'RUNNING') \
+               AND ($2::date IS NULL OR snapshot_date = $2) \
+               AND dataset_id IS NOT NULL \
+               AND snapshot_date IS NOT NULL \
+               AND resource_url IS NOT NULL \
+             ORDER BY dataset_id, snapshot_date DESC, started_at DESC, id DESC",
+        )
+        .bind(source_type)
+        .bind(snapshot_date)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(dataset_id, snapshot_date, resource_url)| {
+                let filename = inferred_filename(source, &dataset_id, &resource_url);
+                let format = extension_of(&filename)
+                    .unwrap_or_else(|| source.format())
+                    .to_string();
+                Snapshot {
+                    source,
+                    dataset_id: dataset_id.clone(),
+                    snapshot_date,
+                    resource_url,
+                    filename,
+                    format,
+                    title: dataset_id,
+                    license: license_for_source(source).to_string(),
+                }
+            })
+            .collect())
+    }
+
+    /// Reports whether this source already has any successful ingest run.
+    pub async fn has_successful_snapshot(&self, source_type: &str) -> Result<bool> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM ingest_runs \
+                 WHERE source_type = $1 AND status = 'SUCCEEDED' \
+             )",
+        )
+        .bind(source_type)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists)
     }
 
     /// Writes station drafts, their channels, and their source records.

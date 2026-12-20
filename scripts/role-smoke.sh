@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Start the API against the least-privilege rf_api role and prove that the
-# authenticated read paths work: login, /auth/me, a station MVT tile, the
-# scanner, and the live summary.
+# authenticated read and write paths work: login, /auth/me, a station MVT tile,
+# the scanner, the live summary, and the watchdog create/test-alert flow
+# (including CSRF cookie + header) through the SECURITY DEFINER test-alert
+# helper that rf_api needs because it has no INSERT on alert_events.
 #
 # Connection strings are supplied through child-process environments; psql uses
 # scoped PG* variables and the login JSON is written to a mode-0600 file, so no
@@ -130,6 +132,11 @@ delete_admin() {
     -c "DELETE FROM users WHERE username = '$admin_username'" >/dev/null 2>&1
 }
 
+delete_watchdogs() {
+  run_api_psql -v ON_ERROR_STOP=1 -q \
+    -c "DELETE FROM watchdogs WHERE name = 'role-smoke-watchdog' AND user_id = (SELECT id FROM users WHERE username = '$admin_username')" >/dev/null 2>&1
+}
+
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
@@ -140,6 +147,7 @@ cleanup() {
   fi
 
   if [[ "$admin_created" == "1" ]]; then
+    delete_watchdogs || true
     delete_admin || true
   fi
 
@@ -159,7 +167,8 @@ curl_http() {
   curl -sS --max-time 10 "$@"
 }
 
-# Remove a stale admin from a previous interrupted run.
+# Remove a stale admin/watchdog from a previous interrupted run.
+delete_watchdogs || true
 delete_admin || true
 
 password="$(openssl rand -hex 24)"
@@ -251,6 +260,7 @@ assert_status() {
   printf ' %s %s -> %s\n' "$label" "$url" "$code"
 }
 
+assert_status "config" 200 "http://$bind/api/v1/config"
 assert_status "auth/me" 200 "http://$bind/api/v1/auth/me"
 grep -Fq "$admin_username" "$body_file" || {
   echo "auth/me did not return $admin_username" >&2
@@ -263,5 +273,107 @@ assert_status "station tile" 200 \
 assert_status "scan" 200 \
   "http://$bind/api/v1/scan?lat=52.2297&lon=21.0122&radius_km=10"
 assert_status "live summary" 200 "http://$bind/api/v1/live/summary"
+
+# State-changing routes require the rf_csrf cookie echoed in the
+# x-csrf-token header (crate::auth::csrf).
+csrf_token="$(awk -F '\t' '$6 == "rf_csrf" { print $7 }' "$cookie_jar" \
+  | tail -n 1 | tr -d '\r\n')"
+if [[ -z "$csrf_token" ]]; then
+  echo "login did not set the rf_csrf cookie" >&2
+  exit 1
+fi
+
+watchdog_body="$tmp_dir/watchdog.json"
+cat >"$watchdog_body" <<'JSON'
+{
+  "name": "role-smoke-watchdog",
+  "channel_type": "DISCORD_WEBHOOK",
+  "target_endpoint": "https://discord.com/api/webhooks/123456789012345678/role_smoke_token",
+  "center": {"lat": 52.2297, "lon": 21.0122},
+  "radius_meters": 50000,
+  "event_types": ["STATION_NEW"],
+  "is_active": true
+}
+JSON
+
+create_code="$(curl_http -o "$body_file" -w '%{http_code}' \
+  -b "$cookie_jar" \
+  -H 'content-type: application/json' \
+  -H "x-csrf-token: $csrf_token" \
+  --data-binary "@$watchdog_body" \
+  "http://$bind/api/v1/watchdogs")" || {
+  echo "watchdog create request failed" >&2
+  exit 1
+}
+if [[ "$create_code" != "201" ]]; then
+  echo "watchdog create failed: HTTP $create_code (expected 201)" >&2
+  cat "$body_file" >&2 || true
+  exit 1
+fi
+printf ' watchdog create %s -> %s\n' "http://$bind/api/v1/watchdogs" "$create_code"
+
+watchdog_id="$(python3 - "$body_file" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    body = json.load(handle)
+watchdog_id = body.get("id", "")
+if not isinstance(watchdog_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", watchdog_id):
+    raise SystemExit("watchdog create response has no valid id")
+print(watchdog_id)
+PY
+)" || {
+  echo "could not read the created watchdog id" >&2
+  cat "$body_file" >&2 || true
+  exit 1
+}
+
+test_code="$(curl_http -o "$body_file" -w '%{http_code}' \
+  -X POST \
+  -b "$cookie_jar" \
+  -H "x-csrf-token: $csrf_token" \
+  "http://$bind/api/v1/watchdogs/$watchdog_id/test")" || {
+  echo "watchdog test-alert request failed" >&2
+  exit 1
+}
+if [[ "$test_code" != "202" ]]; then
+  echo "watchdog test alert failed: HTTP $test_code (expected 202)" >&2
+  cat "$body_file" >&2 || true
+  exit 1
+fi
+grep -Fq '"queued":true' "$body_file" || {
+  echo "watchdog test alert response did not confirm queuing" >&2
+  cat "$body_file" >&2 || true
+  exit 1
+}
+alert_shape="$(run_api_psql -qAt -v ON_ERROR_STOP=1 -c \
+  "SELECT event_type || '|' || entity_type || '|' || status FROM alert_events WHERE watchdog_id = '$watchdog_id' ORDER BY created_at DESC, id DESC LIMIT 1")" || {
+  echo "could not read the queued watchdog test alert as rf_api" >&2
+  exit 1
+}
+if [[ "$alert_shape" != "TEST|TEST|PENDING" ]]; then
+  echo "queued watchdog test alert has unexpected shape: $alert_shape" >&2
+  exit 1
+fi
+printf ' watchdog test %s -> %s (%s)\n' \
+  "http://$bind/api/v1/watchdogs/$watchdog_id/test" "$test_code" "$alert_shape"
+
+delete_code="$(curl_http -o "$body_file" -w '%{http_code}' \
+  -X DELETE \
+  -b "$cookie_jar" \
+  -H "x-csrf-token: $csrf_token" \
+  "http://$bind/api/v1/watchdogs/$watchdog_id")" || {
+  echo "watchdog delete request failed" >&2
+  exit 1
+}
+if [[ "$delete_code" != "204" ]]; then
+  echo "watchdog delete failed: HTTP $delete_code (expected 204)" >&2
+  cat "$body_file" >&2 || true
+  exit 1
+fi
+printf ' watchdog delete %s -> %s\n' \
+  "http://$bind/api/v1/watchdogs/$watchdog_id" "$delete_code"
 
 echo "role smoke passed"

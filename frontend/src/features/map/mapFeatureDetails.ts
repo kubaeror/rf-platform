@@ -28,7 +28,46 @@ import {
   maritimeStatusLabel,
 } from '@/features/maritime/maritime'
 import { drapDetailRows } from '@/features/propagation/drapLayer'
+import {
+  contextLinksForPoint,
+  type ContextLink,
+} from '@/features/linkouts/contextLinks'
 import { satellitePositionDetailRows } from '@/features/satellites/satellitePositions'
+import {
+  APPROXIMATE_ROUTE_WARNING,
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  COVERAGE_AGGREGATE_NOTE,
+  COVERAGE_ATTRIBUTION,
+  DECLARED_IXP_CAPACITY_NOTE,
+  DECLARED_IXP_METRIC_NOTE,
+  LANDING_PRECISION_NOTE,
+  MEASURED_PERF_METRIC_NOTE,
+  NETWORK_ATTRIBUTION,
+  PATH_APPROXIMATE_WARNING,
+  PATH_COMPLETE_CAPACITY_NOTE,
+  PATH_INCOMPLETE_CAPACITY_NOTE,
+  PATH_SOURCE_LABELS,
+  ROUTE_CAPACITY_NOTE,
+  bandwidthSourceLabel,
+  boundaryTypeLabel,
+  facilityStatusLabel,
+  facilityTypeLabel,
+  formatAsn,
+  formatCapacityGbps,
+  formatCoverageValue,
+  formatDeclaredGbps,
+  formatKnownLengthKm,
+  geometryKindLabel,
+  landingPrecisionLabel,
+  networkLocationPrecisionLabel,
+  outageScopeLabel,
+  outageSeverityLabel,
+  outageSourceLabel,
+  pathSourceLabel,
+  routeConfidenceLabel,
+  routeStatusLabel,
+  routeTypeLabel,
+} from '@/features/network/network'
 import {
   EMPTY_VALUE,
   formatBearing,
@@ -53,6 +92,12 @@ import {
 
 import { layerLabelForStyleLayer } from './layerCatalog'
 import { LAYER_IDS } from './mapLayers'
+import {
+  ASN_PRESENCE_LOGICAL_NOTE,
+  EXTERNAL_LANDING_LABEL,
+  NETWORK_CITY_LOCATION_WARNING,
+  PATH_HIGHLIGHT_NOTICE,
+} from './networkLayers'
 
 /** One translated label/value row in a map feature popup or details panel. */
 export interface FeatureDetail {
@@ -71,6 +116,9 @@ export interface FeaturePopupOptions {
   warnings?: readonly string[]
   source?: string
   link?: { href: string; label: string }
+  /** Point context (e.g. a station/detail popup) for external context links. */
+  point?: { lat: number; lon: number } | null
+  zoom?: number
 }
 
 /** Stable summary used by the accessible feature list and details panel. */
@@ -90,6 +138,71 @@ const LORAWAN_LOCATION_WARNING =
   'Lokalizacja publiczna opublikowana przez operatora sieci. Brak danych właściciela lub kontaktu.'
 const MESH_ATTRIBUTION_WARNING =
   'Dane: Meshtastic MQTT via MeshMap.net; MeshCore Map. Niepowiązane z projektami Meshtastic/MeshCore.'
+
+const NETWORK_CITY_LAYERS = new Set<string>([
+  LAYER_IDS.networkCityCircles,
+  LAYER_IDS.networkCityLabels,
+])
+const NETWORK_BOUNDARY_LAYERS = new Set<string>([
+  LAYER_IDS.networkCityBoundaryFill,
+  LAYER_IDS.networkCityBoundaryLines,
+])
+const NETWORK_FACILITY_LAYERS = new Set<string>([
+  LAYER_IDS.networkFacilityCircles,
+])
+const NETWORK_IXP_LAYERS = new Set<string>([LAYER_IDS.networkIxpCircles])
+const ROUTE_LAYERS = new Set<string>([
+  LAYER_IDS.fiberRouteLines,
+  LAYER_IDS.fiberRouteApproxLines,
+  LAYER_IDS.submarineCableLines,
+  LAYER_IDS.submarineCableApproxLines,
+])
+const LANDING_LAYERS = new Set<string>([LAYER_IDS.submarineLandingCircles])
+const NETWORK_PERFORMANCE_LAYERS = new Set<string>([
+  LAYER_IDS.networkPerformanceDeclared,
+  LAYER_IDS.networkPerformanceMeasured,
+])
+const NETWORK_COVERAGE_LAYERS = new Set<string>([
+  LAYER_IDS.networkCoverageFill,
+])
+const NETWORK_ASN_PRESENCE_LAYERS = new Set<string>([
+  LAYER_IDS.networkAsnPresenceCircles,
+])
+const NETWORK_OUTAGE_EVENT_LAYERS = new Set<string>([
+  LAYER_IDS.networkOutageEventsCircles,
+])
+const PATH_HIGHLIGHT_LAYERS = new Set<string>([
+  LAYER_IDS.pathHighlightLines,
+  LAYER_IDS.pathHighlightApproxLines,
+  LAYER_IDS.pathHighlightEndpoints,
+])
+
+/** Whether a style layer is a fiber route or submarine cable line. */
+export function isRouteLayer(layerId: string): boolean {
+  return ROUTE_LAYERS.has(layerId)
+}
+
+/** Whether a style layer is a submarine landing point. */
+export function isLandingLayer(layerId: string): boolean {
+  return LANDING_LAYERS.has(layerId)
+}
+
+/** Whether a style layer belongs to the Europe network layer family. */
+export function isNetworkLayer(layerId: string): boolean {
+  return (
+    NETWORK_CITY_LAYERS.has(layerId) ||
+    NETWORK_BOUNDARY_LAYERS.has(layerId) ||
+    NETWORK_FACILITY_LAYERS.has(layerId) ||
+    NETWORK_IXP_LAYERS.has(layerId) ||
+    ROUTE_LAYERS.has(layerId) ||
+    LANDING_LAYERS.has(layerId) ||
+    NETWORK_PERFORMANCE_LAYERS.has(layerId) ||
+    NETWORK_COVERAGE_LAYERS.has(layerId) ||
+    NETWORK_ASN_PRESENCE_LAYERS.has(layerId) ||
+    NETWORK_OUTAGE_EVENT_LAYERS.has(layerId) ||
+    PATH_HIGHLIGHT_LAYERS.has(layerId)
+  )
+}
 
 const NETWORK_SITE_LAYERS = new Set<string>([LAYER_IDS.networkSiteCircles])
 const HOTSPOT_LAYERS = new Set<string>([LAYER_IDS.externalSiteCircles])
@@ -129,6 +242,11 @@ const LINK_LAYERS = new Set<string>([
 const BTS_SITE_LAYERS = new Set<string>([
   LAYER_IDS.btsSiteCircles,
   LAYER_IDS.btsSiteLabels,
+  LAYER_IDS.btsHeatmap,
+])
+const BTS_CLUSTER_LAYERS = new Set<string>([
+  LAYER_IDS.btsClusterCircles,
+  LAYER_IDS.btsClusterLabels,
 ])
 const LIVE_REPEATER_LAYERS = new Set<string>([
   LAYER_IDS.liveRepeaterCircles,
@@ -192,6 +310,11 @@ const OVERLAY_LAYERS = new Set<string>([
   LAYER_IDS.sondeHalo,
   LAYER_IDS.losLine,
   LAYER_IDS.losTarget,
+  LAYER_IDS.measureLine,
+  LAYER_IDS.measureCircle,
+  LAYER_IDS.measurePoints,
+  LAYER_IDS.maidenheadGridLines,
+  LAYER_IDS.maidenheadGridLabels,
 ])
 
 const OSM_CATEGORY_LABELS: Record<string, string> = {
@@ -354,6 +477,440 @@ function valueOrEmpty(value: unknown): string {
   return textValue(value) ?? EMPTY_VALUE
 }
 
+function countValue(value: unknown): string {
+  const count = numericValue(value)
+  if (count === null || count < 0) {
+    return EMPTY_VALUE
+  }
+
+  return formatCount(Math.trunc(count))
+}
+
+/**
+ * Render the self-reported PeeringDB IXP capacity and optional port counts.
+ * The caveat is always attached so the value is never read as measured
+ * traffic or backbone capacity.
+ */
+function declaredCapacityLabel(
+  speedMbps: unknown,
+  portCount?: unknown,
+  operationalSpeedMbps?: unknown,
+  operationalPortCount?: unknown,
+): string {
+  const parts: string[] = []
+  const speed = numericValue(speedMbps)
+  if (speed !== null) {
+    parts.push(formatDeclaredGbps(speed))
+  }
+
+  const ports = numericValue(portCount)
+  if (ports !== null) {
+    const operationalPorts = numericValue(operationalPortCount)
+    const portSuffix =
+      operationalPorts === null
+        ? ''
+        : ` (operacyjne: ${formatCount(operationalPorts)})`
+    parts.push(`porty: ${formatCount(ports)}${portSuffix}`)
+  }
+
+  const operationalSpeed = numericValue(operationalSpeedMbps)
+  if (operationalSpeed !== null) {
+    parts.push(`operacyjna: ${formatDeclaredGbps(operationalSpeed)}`)
+  }
+
+  const value = parts.length > 0 ? parts.join(' · ') : EMPTY_VALUE
+  return `${value} — ${DECLARED_IXP_CAPACITY_NOTE}`
+}
+
+/**
+ * Normalize an MVT boolean flag for approximate geometry. Vector tiles may
+ * encode booleans as `true`, `1` or `"true"`.
+ */
+function readBooleanFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === 'true'
+}
+
+export function isApproximateFlag(value: unknown): boolean {
+  return readBooleanFlag(value)
+}
+
+function routeOwnersValue(value: unknown): string {
+  if (Array.isArray(value)) {
+    const owners = value
+      .map((entry) => textValue(entry))
+      .filter((entry): entry is string => entry !== null)
+    return owners.length > 0 ? owners.join(', ') : 'Brak danych'
+  }
+
+  return textValue(value) ?? 'Brak danych'
+}
+
+function routeFiberPairsValue(value: unknown): string {
+  const pairs = numericValue(value)
+  if (pairs === null || pairs < 0) {
+    return 'Brak danych'
+  }
+
+  return formatCount(Math.trunc(pairs))
+}
+
+function landingCountryValue(
+  properties: Record<string, unknown>,
+): unknown {
+  const external =
+    textValue(properties.scope)?.toUpperCase() === 'EXTERNAL'
+  if (external) {
+    return properties.external_country_code
+  }
+
+  return properties.country_code ?? properties.external_country_code
+}
+
+/** Curated route popup rows; owners are business names, never contacts/raw. */
+export function routeDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  return [
+    { label: 'Typ', value: routeTypeLabel(properties.route_type) },
+    { label: 'Status', value: routeStatusLabel(properties.status) },
+    { label: 'Właściciele', value: routeOwnersValue(properties.owners) },
+    {
+      label: 'Deklarowana przepustowość (dane źródłowe)',
+      value: `${formatCapacityGbps(numericValue(properties.capacity_gbps))} — ${ROUTE_CAPACITY_NOTE}`,
+    },
+    { label: 'Włókna', value: routeFiberPairsValue(properties.fiber_pairs) },
+    { label: 'Przebieg', value: geometryKindLabel(properties.geometry_kind) },
+    { label: 'Transgraniczna', value: booleanLabel(properties.cross_border) },
+    { label: 'Dokładność', value: routeConfidenceLabel(properties.confidence) },
+  ]
+}
+
+/** Curated landing point popup rows; EXTERNAL points use their country code. */
+export function landingDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  const rows: FeatureDetail[] = [
+    { label: 'Miasto', value: valueOrEmpty(properties.city_name) },
+    { label: 'Kraj', value: valueOrEmpty(landingCountryValue(properties)) },
+    {
+      label: 'Precyzja lokalizacji',
+      value: landingPrecisionLabel(properties.location_precision),
+    },
+    { label: 'Status', value: routeStatusLabel(properties.status) },
+  ]
+  if (textValue(properties.scope)?.toUpperCase() === 'EXTERNAL') {
+    rows.push({
+      label: 'Punkt zewnętrzny',
+      value: EXTERNAL_LANDING_LABEL,
+    })
+  }
+  return rows
+}
+
+const METRIC_NUMBER_FORMAT = new Intl.NumberFormat('pl-PL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
+function dataValue(value: unknown): string {
+  return textValue(value) ?? 'Brak danych'
+}
+
+function countOrMissing(value: unknown): string {
+  const count = numericValue(value)
+  if (count === null || count < 0) {
+    return 'Brak danych'
+  }
+  return formatCount(Math.trunc(count))
+}
+
+function formatMbpsOrMissing(value: unknown): string {
+  const numeric = numericValue(value)
+  if (numeric === null || numeric < 0) {
+    return 'Brak danych'
+  }
+  return `${METRIC_NUMBER_FORMAT.format(numeric)} Mbps`
+}
+
+function formatMsOrMissing(value: unknown): string {
+  const numeric = numericValue(value)
+  if (numeric === null || numeric < 0) {
+    return 'Brak danych'
+  }
+  return `${METRIC_NUMBER_FORMAT.format(numeric)} ms`
+}
+
+function formatDateOrMissing(value: unknown): string {
+  const raw = textValue(value)
+  if (raw === null) {
+    return 'Brak danych'
+  }
+  const formatted = formatDate(raw)
+  return formatted === EMPTY_VALUE ? 'Brak danych' : formatted
+}
+
+function formatUtcTimestamp(value: unknown): string {
+  const raw = textValue(value)
+  if (raw === null) {
+    return 'Brak danych'
+  }
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) {
+    return 'Brak danych'
+  }
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return (
+    `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`
+  )
+}
+
+function normalizedList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((entry) => textValue(entry)).filter((entry): entry is string => entry !== null)
+  }
+  const raw = textValue(value)
+  if (raw === null) {
+    return []
+  }
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Performance popup rows: declared IXP capacity (Gb/s) and measured
+ * last-mile/ISP performance (Mbps/ms) are always rendered separately with
+ * their own units and notes, never on a shared scale.
+ */
+export function performanceDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  const declaredParts: string[] = []
+  const speed = numericValue(properties.declared_ixp_speed_mbps)
+  if (speed !== null && speed >= 0) {
+    declaredParts.push(formatDeclaredGbps(speed))
+  }
+  const ports = numericValue(properties.declared_ixp_port_count)
+  if (ports !== null && ports >= 0) {
+    declaredParts.push(`porty: ${formatCount(Math.trunc(ports))}`)
+  }
+  const declaredValue =
+    declaredParts.length > 0 ? declaredParts.join(' · ') : 'Brak danych'
+  const sourceLabels = [
+    ...new Set(
+      normalizedList(properties.source_keys)
+        .map((key) => bandwidthSourceLabel(key))
+        .filter(
+          (label) =>
+            label !== EMPTY_VALUE &&
+            label !== 'Brak danych' &&
+            label !== UNKNOWN_LABEL,
+        ),
+    ),
+  ]
+  return [
+    { label: 'Miasto', value: dataValue(properties.name) },
+    { label: 'Kraj', value: dataValue(properties.country_code) },
+    {
+      label: 'Deklarowana pojemność IXP (Gb/s)',
+      value: `${declaredValue} — ${DECLARED_IXP_METRIC_NOTE}`,
+    },
+    {
+      label: 'Zmierzona przepustowość pobierania (Mbps)',
+      value: formatMbpsOrMissing(properties.measured_median_download_mbps),
+    },
+    {
+      label: 'Zmierzona przepustowość wysyłania (Mbps)',
+      value: formatMbpsOrMissing(properties.measured_median_upload_mbps),
+    },
+    {
+      label: 'Opóźnienie pomiaru (ms)',
+      value: formatMsOrMissing(properties.measured_median_latency_ms),
+    },
+    {
+      label: 'Liczba próbek pomiaru',
+      value: countOrMissing(properties.measured_sample_count),
+    },
+    {
+      label: 'Okres pomiaru',
+      value: formatDateOrMissing(properties.measured_period_end),
+    },
+    { label: 'Nota pomiarowa', value: MEASURED_PERF_METRIC_NOTE },
+    {
+      label: 'Źródła',
+      value: sourceLabels.length > 0 ? sourceLabels.join(', ') : 'Brak danych',
+    },
+  ]
+}
+
+/** Coverage popup rows; every technology percentage is explicit and missing is neutral. */
+export function coverageDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  const unit = textValue(properties.unit_code) ?? textValue(properties.unit_id)
+  const percent = (value: unknown) =>
+    formatCoverageValue(numericValue(value), 'percent')
+  return [
+    { label: 'Jednostka', value: unit ?? 'Brak danych' },
+    { label: 'Kraj', value: dataValue(properties.country_code) },
+    { label: 'Okres', value: formatDateOrMissing(properties.period_date) },
+    { label: 'Gigabit (≥1 Gb/s)', value: percent(properties.gigabit_pct) },
+    { label: 'Światłowód FTTH', value: percent(properties.ftth_pct) },
+    { label: '5G', value: percent(properties['5g_pct']) },
+    { label: 'FWA (dostęp bezprzewodowy)', value: percent(properties.fwa_pct) },
+    { label: 'Nota agregacji', value: COVERAGE_AGGREGATE_NOTE },
+    { label: 'Źródła', value: COVERAGE_ATTRIBUTION },
+  ]
+}
+
+function prefixCountLabel(properties: Record<string, unknown>): string {
+  const count = numericValue(properties.prefix_count)
+  if (count === null || count < 0) {
+    return 'Brak danych'
+  }
+  const kind = textValue(properties.prefix_count_kind)?.toUpperCase()
+  const kindLabel =
+    kind === 'OBSERVED'
+      ? 'obserwowane'
+      : kind === 'DECLARED'
+        ? 'deklarowane'
+        : 'Brak danych'
+  return `${formatCount(Math.trunc(count))} (${kindLabel})`
+}
+
+/** Logical ASN presence rows; no BGP edges or fabricated zero prefix counts. */
+export function asnPresenceDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  return [
+    { label: 'ASN', value: formatAsn(numericValue(properties.asn) ?? undefined) },
+    { label: 'Operator', value: dataValue(properties.name) },
+    { label: 'Miasto', value: dataValue(properties.city_name) },
+    { label: 'Kraj', value: dataValue(properties.country_code) },
+    { label: 'Liczba IXP', value: countOrMissing(properties.ixp_count) },
+    { label: 'Liczba prefiksów', value: prefixCountLabel(properties) },
+    {
+      label: 'Precyzja lokalizacji',
+      value: networkLocationPrecisionLabel(properties.location_precision),
+    },
+    { label: 'Uwaga', value: ASN_PRESENCE_LOGICAL_NOTE },
+  ]
+}
+
+/** Outage event rows with sanitized title, scope/time/source and sample note. */
+export function outageEventDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  return [
+    { label: 'Tytuł', value: dataValue(properties.title) },
+    { label: 'Zakres', value: outageScopeLabel(properties.scope) },
+    { label: 'Kraj', value: dataValue(properties.country_code) },
+    { label: 'ASN', value: formatAsn(numericValue(properties.asn) ?? undefined) },
+    { label: 'Ważność', value: outageSeverityLabel(properties.severity) },
+    { label: 'Wykryto (UTC)', value: formatUtcTimestamp(properties.detected_at) },
+    { label: 'Źródło', value: outageSourceLabel(properties.source_key) },
+    { label: 'Nota próbki', value: CLOUDFLARE_RADAR_SAMPLE_NOTE },
+  ]
+}
+
+const PATH_SOURCE_LABEL_BY_LOWER = new Map(
+  Object.values(PATH_SOURCE_LABELS).map((label) => [label.toLowerCase(), label]),
+)
+
+/**
+ * Normalize path sources whether they come as raw allowlisted API keys or as
+ * already-humanized labels from `pathHighlightFeatureCollection`. Unknown raw
+ * keys are dropped and never leak into popup text.
+ */
+function pathSourceDisplayLabels(value: unknown): string[] {
+  const labels: string[] = []
+  for (const entry of normalizedList(value)) {
+    const mapped = pathSourceLabel(entry)
+    if (mapped !== 'Brak danych' && mapped !== 'Nieznane źródło') {
+      labels.push(mapped)
+      continue
+    }
+    const byLabel = PATH_SOURCE_LABEL_BY_LOWER.get(entry.toLowerCase())
+    if (byLabel) {
+      labels.push(byLabel)
+    }
+  }
+  return [...new Set(labels)]
+}
+
+function isPathApproximate(properties: Record<string, unknown>): boolean {
+  return (
+    isApproximateFlag(properties.is_approximate) ||
+    isApproximateFlag(properties.has_approximate_segment)
+  )
+}
+
+/** Analytical path-highlight popup rows with strict no-route-plan wording. */
+export function pathHighlightDetailRows(
+  properties: Record<string, unknown>,
+): FeatureDetail[] {
+  const rows: FeatureDetail[] = []
+  const kind = textValue(properties.kind)
+  if (kind === 'endpoint') {
+    rows.push({
+      label: 'Punkt końcowy',
+      value:
+        textValue(properties.endpoint_label) ??
+        (textValue(properties.endpoint) === 'to'
+          ? 'Koniec ścieżki'
+          : 'Początek ścieżki'),
+    })
+    rows.push({ label: 'Miasto / punkt', value: dataValue(properties.name) })
+    rows.push({ label: 'Kraj', value: dataValue(properties.country_code) })
+  } else {
+    rows.push({ label: 'Trasa', value: dataValue(properties.route_name) })
+    rows.push({ label: 'Typ trasy', value: routeTypeLabel(properties.route_type) })
+    const from = textValue(properties.from_name)
+    const to = textValue(properties.to_name)
+    rows.push({
+      label: 'Odcinek',
+      value: from && to ? `${from} → ${to}` : from ?? to ?? 'Brak danych',
+    })
+  }
+  const hops = numericValue(properties.hops)
+  const complete = readBooleanFlag(properties.complete_capacity)
+  const sources = pathSourceDisplayLabels(properties.source_keys)
+  rows.push({ label: 'Uwaga', value: PATH_HIGHLIGHT_NOTICE })
+  rows.push({
+    label: 'Przeskoki',
+    value: hops !== null && hops >= 0 ? formatCount(Math.trunc(hops)) : 'Brak danych',
+  })
+  rows.push({
+    label: 'Długość',
+    value: formatKnownLengthKm(numericValue(properties.total_length_km)),
+  })
+  rows.push({
+    label: 'Bottleneck pojemności',
+    value: formatCapacityGbps(
+      numericValue(properties.bottleneck_capacity_gbps),
+    ),
+  })
+  rows.push({
+    label: 'Pełna pojemność',
+    value: complete
+      ? PATH_COMPLETE_CAPACITY_NOTE
+      : PATH_INCOMPLETE_CAPACITY_NOTE,
+  })
+  if (kind === 'segment') {
+    rows.push({
+      label: 'Odcinek przybliżony',
+      value: booleanLabel(properties.is_approximate),
+    })
+  }
+  rows.push({
+    label: 'Źródła',
+    value: sources.length > 0 ? sources.join(', ') : 'Brak danych',
+  })
+  return rows
+}
+
 function enumValue(
   value: unknown,
   labels: Record<string, string>,
@@ -465,6 +1022,137 @@ function rowsForLayer(
   layerId: string,
   properties: Record<string, unknown>,
 ): FeatureDetail[] | null {
+  if (ROUTE_LAYERS.has(layerId)) {
+    return routeDetailRows(properties)
+  }
+
+  if (LANDING_LAYERS.has(layerId)) {
+    return landingDetailRows(properties)
+  }
+
+  if (NETWORK_PERFORMANCE_LAYERS.has(layerId)) {
+    return performanceDetailRows(properties)
+  }
+
+  if (NETWORK_COVERAGE_LAYERS.has(layerId)) {
+    return coverageDetailRows(properties)
+  }
+
+  if (NETWORK_ASN_PRESENCE_LAYERS.has(layerId)) {
+    return asnPresenceDetailRows(properties)
+  }
+
+  if (NETWORK_OUTAGE_EVENT_LAYERS.has(layerId)) {
+    return outageEventDetailRows(properties)
+  }
+
+  if (PATH_HIGHLIGHT_LAYERS.has(layerId)) {
+    return pathHighlightDetailRows(properties)
+  }
+
+  if (NETWORK_CITY_LAYERS.has(layerId)) {
+    return [
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Populacja', value: countValue(properties.population) },
+      { label: 'Obiekty', value: countValue(properties.facility_count) },
+      { label: 'IXP', value: countValue(properties.ixp_count) },
+      {
+        label: 'Deklarowana pojemność IXP',
+        value: declaredCapacityLabel(
+          properties.declared_ixp_speed_mbps,
+          properties.declared_ixp_port_count,
+        ),
+      },
+      { label: 'Źródła', value: NETWORK_ATTRIBUTION },
+    ]
+  }
+
+  if (NETWORK_BOUNDARY_LAYERS.has(layerId)) {
+    const code = firstText(properties, [
+      'admin_code',
+      'nuts_code',
+      'lau_code',
+      'teryt_code',
+      'boundary_id',
+      'city_id',
+    ])
+    return [
+      {
+        label: 'Typ granicy',
+        value: boundaryTypeLabel(properties.boundary_type),
+      },
+      { label: 'Kod', value: code ?? EMPTY_VALUE },
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Źródło', value: valueOrEmpty(properties.source_key) },
+    ]
+  }
+
+  if (NETWORK_FACILITY_LAYERS.has(layerId)) {
+    return [
+      {
+        label: 'Operator',
+        value: valueOrEmpty(
+          properties.operator_name ?? properties.operator,
+        ),
+      },
+      { label: 'Miasto', value: valueOrEmpty(properties.city_name) },
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Typ', value: facilityTypeLabel(properties.facility_type) },
+      { label: 'Status', value: facilityStatusLabel(properties.status) },
+      {
+        label: 'Lokalizacja',
+        value: networkLocationPrecisionLabel(
+          properties.location_precision,
+        ),
+      },
+      {
+        label: 'Sieci/IXP/Carrierzy',
+        value:
+          `Sieci: ${countValue(properties.net_count)} · ` +
+          `IXP: ${countValue(properties.ix_count)} · ` +
+          `Carrierzy: ${countValue(properties.carrier_count)}`,
+      },
+      {
+        label: 'Deklarowana pojemność IXP',
+        value: declaredCapacityLabel(
+          properties.declared_ixp_speed_mbps,
+          properties.declared_ixp_port_count,
+        ),
+      },
+    ]
+  }
+
+  if (NETWORK_IXP_LAYERS.has(layerId)) {
+    return [
+      {
+        label: 'Operator',
+        value: valueOrEmpty(
+          properties.operator_name ?? properties.operator,
+        ),
+      },
+      { label: 'Miasto', value: valueOrEmpty(properties.city_name) },
+      { label: 'Kraj', value: valueOrEmpty(properties.country_code) },
+      { label: 'Status', value: facilityStatusLabel(properties.status) },
+      {
+        label: 'Lokalizacja',
+        value: networkLocationPrecisionLabel(
+          properties.location_precision,
+        ),
+      },
+      { label: 'Sieci', value: countValue(properties.net_count) },
+      { label: 'Obiekty', value: countValue(properties.fac_count) },
+      {
+        label: 'Deklarowana pojemność portów IXP',
+        value: declaredCapacityLabel(
+          properties.declared_speed_mbps,
+          properties.declared_port_count,
+          properties.operational_speed_mbps,
+          properties.operational_port_count,
+        ),
+      },
+    ]
+  }
+
   if (NETWORK_SITE_LAYERS.has(layerId)) {
     return [
       { label: 'Kategoria', value: valueOrEmpty(properties.site_category) },
@@ -668,6 +1356,16 @@ function rowsForLayer(
       {
         label: 'Źródło',
         value: translated('sourceType', properties.source_type),
+      },
+    ]
+  }
+
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    const count = numericValue(properties.count)
+    return [
+      {
+        label: 'Liczba stacji',
+        value: formatCount(count !== null && count >= 0 ? Math.floor(count) : 0),
       },
     ]
   }
@@ -1000,14 +1698,118 @@ export function renderFeaturePopupHtml(
     }
   }
 
+  const contextLinks = contextLinksForPoint(
+    options.point ? { ...options.point, zoom: options.zoom } : null,
+  )
+  if (contextLinks.length > 0) {
+    parts.push(renderContextLinksHtml(contextLinks))
+  }
+
   return `<div class="rf-popup">${parts.join('')}</div>`
+}
+
+function renderContextLinksHtml(
+  links: readonly ContextLink[],
+): string {
+  const items = links
+    .flatMap((link) => {
+      const href = safeExternalUrl(link.url)
+      if (!href || !href.startsWith('https://')) {
+        return []
+      }
+
+      const label = escapeHtml(link.label)
+      return [
+        `<li><a href="${escapeHtml(href)}" target="_blank" ` +
+          `rel="noopener noreferrer" ` +
+          `aria-label="${escapeHtml(`${link.label} (otwiera nową kartę)`)}">` +
+          `<span>${label}</span>` +
+          '<svg class="rf-popup__link-icon" aria-hidden="true" ' +
+          'focusable="false" width="12" height="12" viewBox="0 0 24 24" ' +
+          'fill="none" stroke="currentColor" stroke-width="2" ' +
+          'stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M15 3h6v6"></path>' +
+          '<path d="M10 14 21 3"></path>' +
+          '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>' +
+          '</svg></a></li>',
+      ]
+    })
+    .join('')
+
+  if (!items) {
+    return ''
+  }
+
+  return (
+    '<section class="rf-popup__links" data-popup-context-links="true" ' +
+    'aria-label="Linki zewnętrzne">' +
+    '<h3 class="rf-popup__links-title">Linki zewnętrzne</h3>' +
+    `<ul>${items}</ul>` +
+    '</section>'
+  )
+}
+
+/**
+ * Append the external context-link section to any popup builder's HTML that
+ * does not already contain one (e.g. specialized popups). The click point is
+ * used as fallback when the caller did not pass a feature point.
+ */
+export function withPopupContextLinks(
+  html: string,
+  options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
+): string {
+  if (html.includes('data-popup-context-links="true"')) {
+    return html
+  }
+
+  const links = contextLinksForPoint(
+    options.point ? { ...options.point, zoom: options.zoom } : null,
+  )
+  if (links.length === 0) {
+    return html
+  }
+
+  const section = renderContextLinksHtml(links)
+  if (!section || !html.endsWith('</div>')) {
+    return html
+  }
+
+  return `${html.slice(0, -'</div>'.length)}${section}</div>`
+}
+
+/** Data attribute attached to the cluster popup "Przybliż" action button. */
+export const BTS_CLUSTER_ZOOM_ACTION_ATTR = 'data-bts-cluster-zoom'
+
+/** Popup for a low-zoom BTS cluster: count plus a "Przybliż" action. */
+export function buildBtsClusterPopupHtml(
+  properties: Record<string, unknown>,
+): string {
+  const count = numericValue(properties.count)
+  const countLabel = formatCount(
+    count !== null && count >= 0 ? Math.floor(count) : 0,
+  )
+  const title = `Klaster BTS: ${countLabel} stacji — przybliż`
+
+  return (
+    '<div class="rf-popup rf-popup--cluster">' +
+    `<p class="rf-popup__title">${escapeHtml(title)}</p>` +
+    `<dl><dt>Liczba stacji</dt><dd>${escapeHtml(countLabel)}</dd></dl>` +
+    `<p class="rf-popup__link"><button type="button" class="rf-popup__action" ` +
+    `${BTS_CLUSTER_ZOOM_ACTION_ATTR}="true">Przybliż</button></p>` +
+    '</div>'
+  )
 }
 
 /** Build the complete popup HTML for a MapView feature click. */
 export function buildFeaturePopupHtml(
   layerId: string,
   properties: Record<string, unknown>,
+  options: { point?: { lat: number; lon: number } | null; zoom?: number } = {},
 ): string {
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    return buildBtsClusterPopupHtml(properties)
+  }
+
   const details = buildFeatureDetail(layerId, properties)
   const warnings: string[] = []
 
@@ -1021,7 +1823,55 @@ export function buildFeaturePopupHtml(
     warnings.push(MESH_ATTRIBUTION_WARNING)
   }
 
-  return renderFeaturePopupHtml(details, { warnings })
+  if (
+    (NETWORK_FACILITY_LAYERS.has(layerId) ||
+      NETWORK_IXP_LAYERS.has(layerId)) &&
+    textValue(properties.location_precision)?.toUpperCase() === 'CITY'
+  ) {
+    warnings.push(NETWORK_CITY_LOCATION_WARNING)
+  }
+
+  if (
+    ROUTE_LAYERS.has(layerId) &&
+    isApproximateFlag(properties.is_approximate)
+  ) {
+    warnings.push(APPROXIMATE_ROUTE_WARNING)
+  }
+
+  if (
+    LANDING_LAYERS.has(layerId) &&
+    textValue(properties.location_precision)?.toUpperCase() !== 'EXACT_PUBLIC'
+  ) {
+    warnings.push(LANDING_PRECISION_NOTE)
+  }
+
+  if (NETWORK_ASN_PRESENCE_LAYERS.has(layerId)) {
+    warnings.push(ASN_PRESENCE_LOGICAL_NOTE)
+  }
+
+  if (PATH_HIGHLIGHT_LAYERS.has(layerId) && isPathApproximate(properties)) {
+    warnings.push(PATH_APPROXIMATE_WARNING)
+  }
+
+  const networkName = isNetworkLayer(layerId)
+    ? textValue(properties.name)
+    : null
+  const title = NETWORK_CITY_LAYERS.has(layerId)
+    ? 'Miasto — sieć'
+    : NETWORK_COVERAGE_LAYERS.has(layerId)
+      ? textValue(properties.unit_code) ?? 'Pokrycie krajowe'
+      : NETWORK_OUTAGE_EVENT_LAYERS.has(layerId)
+        ? textValue(properties.title) ?? 'Awaria/ruch'
+        : PATH_HIGHLIGHT_LAYERS.has(layerId)
+          ? networkName ?? 'Podświetlenie ścieżki'
+          : networkName ?? undefined
+
+  return renderFeaturePopupHtml(details, {
+    ...(title === undefined ? {} : { title }),
+    warnings,
+    point: options.point ?? null,
+    zoom: options.zoom,
+  })
 }
 
 const LAYER_TITLES: Record<string, string> = {
@@ -1032,6 +1882,9 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.networkSiteCircles]: 'BTS UKE',
   [LAYER_IDS.btsSiteCircles]: 'BTS',
   [LAYER_IDS.btsSiteLabels]: 'BTS',
+  [LAYER_IDS.btsClusterCircles]: 'Klaster BTS',
+  [LAYER_IDS.btsClusterLabels]: 'Klaster BTS',
+  [LAYER_IDS.btsHeatmap]: 'BTS — zagęszczenie',
   [LAYER_IDS.externalSiteCircles]: 'Hotspot JST',
   [LAYER_IDS.osmSiteCircles]: 'Obiekt OSM',
   [LAYER_IDS.broadbandSiteCircles]: 'SIIS 2020',
@@ -1049,6 +1902,25 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.broadcastDvbSiteCircles]: 'Stacja DVB-T',
   [LAYER_IDS.amateurNodeCircles]: 'Przemiennik PZK',
   [LAYER_IDS.atlasProbeCircles]: 'Sonda RIPE Atlas',
+  [LAYER_IDS.networkCityCircles]: 'Miasto — sieć',
+  [LAYER_IDS.networkCityLabels]: 'Miasto — sieć',
+  [LAYER_IDS.networkCityBoundaryFill]: 'Granica miasta',
+  [LAYER_IDS.networkCityBoundaryLines]: 'Granica miasta',
+  [LAYER_IDS.networkFacilityCircles]: 'Obiekt sieciowy',
+  [LAYER_IDS.networkIxpCircles]: 'Punkt wymiany (IXP)',
+  [LAYER_IDS.fiberRouteLines]: 'Światłowód lądowy',
+  [LAYER_IDS.fiberRouteApproxLines]: 'Światłowód lądowy (przybliżony)',
+  [LAYER_IDS.submarineCableLines]: 'Kabel podmorski',
+  [LAYER_IDS.submarineCableApproxLines]: 'Kabel podmorski (przybliżony)',
+  [LAYER_IDS.submarineLandingCircles]: 'Punkt lądowania kabla',
+  [LAYER_IDS.networkPerformanceDeclared]: 'Wydajność i pojemność IXP',
+  [LAYER_IDS.networkPerformanceMeasured]: 'Wydajność i pojemność IXP',
+  [LAYER_IDS.networkCoverageFill]: 'Pokrycie krajowe',
+  [LAYER_IDS.networkAsnPresenceCircles]: 'Obecność ASN (logiczna)',
+  [LAYER_IDS.networkOutageEventsCircles]: 'Awarie/ruch',
+  [LAYER_IDS.pathHighlightLines]: 'Ścieżka analityczna',
+  [LAYER_IDS.pathHighlightApproxLines]: 'Ścieżka analityczna (przybliżona)',
+  [LAYER_IDS.pathHighlightEndpoints]: 'Punkt końcowy ścieżki',
   [LAYER_IDS.cellSiteCircles]: 'Stacja bazowa OpenCelliD',
   [LAYER_IDS.satellitePositionCircles]: 'Satelita',
   [LAYER_IDS.liveRepeaterCircles]: 'Przemiennik',
@@ -1087,6 +1959,8 @@ const LAYER_TITLES: Record<string, string> = {
   [LAYER_IDS.scanCircle]: 'Obszar skanu',
   [LAYER_IDS.losLine]: 'Linia LOS',
   [LAYER_IDS.losTarget]: 'Cel LOS',
+  [LAYER_IDS.maidenheadGridLines]: 'Siatka Maidenhead',
+  [LAYER_IDS.maidenheadGridLabels]: 'Siatka Maidenhead',
 }
 
 const TITLE_KEYS = [
@@ -1135,6 +2009,12 @@ function subtitleForLayer(
 ): string | undefined {
   const status = textValue(properties.status)
   if (status !== null) {
+    if (NETWORK_FACILITY_LAYERS.has(layerId) || NETWORK_IXP_LAYERS.has(layerId)) {
+      return facilityStatusLabel(status)
+    }
+    if (ROUTE_LAYERS.has(layerId) || LANDING_LAYERS.has(layerId)) {
+      return routeStatusLabel(status)
+    }
     if (STATUS_GROUPS[layerId]) {
       return translated(STATUS_GROUPS[layerId]!, status)
     }
@@ -1160,6 +2040,13 @@ function subtitleForLayer(
       return translated('meshRole', properties.role)
     }
     return translated('liveStatus', status)
+  }
+
+  if (BTS_CLUSTER_LAYERS.has(layerId)) {
+    const count = numericValue(properties.count)
+    if (count !== null && count >= 0) {
+      return `${formatCount(Math.floor(count))} stacji`
+    }
   }
 
   if (AIR_QUALITY_LAYERS.has(layerId)) {
@@ -1192,6 +2079,13 @@ function subtitleForLayer(
     }
   }
 
+  if (NETWORK_BOUNDARY_LAYERS.has(layerId)) {
+    const boundaryType = textValue(properties.boundary_type)
+    if (boundaryType !== null) {
+      return boundaryTypeLabel(boundaryType)
+    }
+  }
+
   if (MESH_LAYERS.has(layerId)) {
     const role = textValue(properties.role)
     if (role !== null) {
@@ -1219,9 +2113,13 @@ export function buildFeatureSummary(
   const id =
     firstText(properties, [
       'id',
+      'segment_id',
+      'route_id',
+      'landing_id',
       'site_key',
       'site_id',
       'node_id',
+      'event_id',
       'external_id',
       'gateway_id',
       'serial',

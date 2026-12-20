@@ -25,9 +25,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use reqwest::header::{
-    ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, RETRY_AFTER, USER_AGENT,
-};
+use reqwest::header::{ETAG, LAST_MODIFIED, RETRY_AFTER, USER_AGENT};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::Postgres;
@@ -35,8 +33,12 @@ use sqlx::{PgPool, QueryBuilder};
 
 use crate::heartbeat::RunStats;
 use crate::run::SourcePolicy;
+use crate::sources::http_cache;
 
 const SOURCE: &str = "NOAA_SWPC";
+
+/// Explicit per-run request cap (17 products, no retries).
+pub const MAX_REQUESTS_PER_RUN: usize = 17;
 pub const DEFAULT_ENDPOINT: &str = "https://services.swpc.noaa.gov/";
 pub const ATTRIBUTION: &str =
     "Space weather data: NOAA Space Weather Prediction Center (SWPC), public domain.";
@@ -1194,7 +1196,7 @@ async fn cache_next_allowed(pool: &PgPool, url: &str) -> Result<Option<DateTime<
 
 async fn due_products(
     pool: &PgPool,
-    base_url: &str,
+    _base_url: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<&'static ProductSpec>> {
     #[derive(sqlx::FromRow)]
@@ -1227,13 +1229,12 @@ async fn due_products(
     Ok(PRODUCTS
         .iter()
         .filter(|spec| {
-            let url = product_url(base_url, spec.path);
             let (last_success_at, retrying) =
                 feed_state.get(spec.name).copied().unwrap_or((None, false));
             is_due(
                 last_success_at,
                 retrying,
-                next_allowed.get(&url).copied().flatten(),
+                next_allowed.get(&cache_key(spec)).copied().flatten(),
                 spec.group.expected_interval_secs(),
                 now,
             )
@@ -1270,6 +1271,10 @@ impl std::error::Error for SourceBackoff {}
 
 fn source_backoff(message: String) -> anyhow::Error {
     anyhow::Error::new(SourceBackoff { message })
+}
+
+fn cache_key(spec: &ProductSpec) -> String {
+    http_cache::redacted_key("noaa_swpc", &[spec.name])
 }
 
 fn product_url(base: &str, path: &str) -> String {
@@ -1310,14 +1315,14 @@ async fn read_body(response: reqwest::Response) -> Result<Vec<u8>> {
 
 async fn record_permanent_error(
     pool: &PgPool,
-    url: &str,
+    request_key: &str,
     now: DateTime<Utc>,
     message: &str,
 ) -> Result<()> {
-    fetch_runtime::record_error(
+    http_cache::record_error(
         pool,
         SOURCE,
-        url,
+        request_key,
         now,
         fetch_runtime::ErrorStatus::Error,
         message,
@@ -1332,7 +1337,7 @@ async fn record_permanent_error(
          WHERE source_key = $1 AND request_key = $2",
     )
     .bind(SOURCE)
-    .bind(url)
+    .bind(request_key)
     .bind(now + chrono::Duration::seconds(PERMANENT_RETRY_SECS))
     .execute(pool)
     .await?;
@@ -1343,17 +1348,18 @@ async fn fetch_product(
     pool: &PgPool,
     client: &reqwest::Client,
     url: &str,
+    request_key: &str,
     product: &str,
     now: DateTime<Utc>,
+    cap: &http_cache::RequestCap,
 ) -> Result<Option<FetchedBody>> {
-    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, url).await?;
-    let mut request = client.get(url).header(USER_AGENT, USER_AGENT_VALUE);
-    if let Some(etag) = conditional.etag.as_deref() {
-        request = request.header(IF_NONE_MATCH, etag);
-    }
-    if let Some(last_modified) = conditional.last_modified.as_deref() {
-        request = request.header(IF_MODIFIED_SINCE, last_modified);
-    }
+    http_cache::acquire_request_slot(cap, pool, SOURCE, request_key, now).await?;
+    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, request_key).await?;
+    let conditional = fetch_runtime::conditional_headers(pool, SOURCE, request_key).await?;
+    let request = http_cache::apply_conditionals(
+        client.get(url).header(USER_AGENT, USER_AGENT_VALUE),
+        &conditional,
+    );
 
     let response = match request.send().await {
         Ok(response) => response,
@@ -1362,10 +1368,10 @@ async fn fetch_product(
                 "NOAA SWPC {product} request failed: {}",
                 error.without_url()
             );
-            fetch_runtime::record_error(
+            http_cache::record_error(
                 pool,
                 SOURCE,
-                url,
+                request_key,
                 now,
                 fetch_runtime::ErrorStatus::Error,
                 &message,
@@ -1381,7 +1387,7 @@ async fn fetch_product(
     let last_modified = header_string(&response, LAST_MODIFIED);
 
     if status == reqwest::StatusCode::NOT_MODIFIED {
-        fetch_runtime::record_not_modified(pool, SOURCE, url, now).await?;
+        fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
         return Ok(None);
     }
     if status.is_success() {
@@ -1389,11 +1395,15 @@ async fn fetch_product(
             Ok(bytes) => bytes,
             Err(error) => {
                 let message = format!("NOAA SWPC {product} body rejected: {error}");
-                record_permanent_error(pool, url, now, &message).await?;
+                record_permanent_error(pool, request_key, now, &message).await?;
                 bail!("{message}");
             }
         };
         let sha256 = hex::encode(Sha256::digest(&bytes));
+        if previous_hash.as_deref() == Some(sha256.as_str()) {
+            fetch_runtime::record_not_modified(pool, SOURCE, request_key, now).await?;
+            return Ok(None);
+        }
         return Ok(Some(FetchedBody {
             body: bytes,
             etag,
@@ -1409,10 +1419,10 @@ async fn fetch_product(
         let next = fetch_runtime::policy::parse_retry_after(retry_after, now)
             .or(Some(now + chrono::Duration::seconds(60)));
         let message = format!("NOAA SWPC {product} rate limited: HTTP {status}");
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::RateLimited,
             &message,
@@ -1423,10 +1433,10 @@ async fn fetch_product(
     }
     if status.is_server_error() {
         let message = format!("NOAA SWPC {product} unavailable: HTTP {status}");
-        fetch_runtime::record_error(
+        http_cache::record_error(
             pool,
             SOURCE,
-            url,
+            request_key,
             now,
             fetch_runtime::ErrorStatus::Error,
             &message,
@@ -1437,7 +1447,7 @@ async fn fetch_product(
     }
 
     let message = format!("NOAA SWPC {product} fetch failed: HTTP {status}");
-    record_permanent_error(pool, url, now, &message).await?;
+    record_permanent_error(pool, request_key, now, &message).await?;
     bail!("{message}");
 }
 
@@ -1845,14 +1855,18 @@ async fn sync_parsed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_product(
     pool: &PgPool,
     client: &reqwest::Client,
     url: &str,
+    request_key: &str,
     spec: &ProductSpec,
     now: DateTime<Utc>,
+    cap: &http_cache::RequestCap,
 ) -> Result<Option<ProductSync>> {
-    let Some(fetched) = fetch_product(pool, client, url, spec.name, now).await? else {
+    let Some(fetched) = fetch_product(pool, client, url, request_key, spec.name, now, cap).await?
+    else {
         return Ok(None);
     };
     let result = sync_parsed(pool, spec.kind, &fetched.body, now).await;
@@ -1860,14 +1874,14 @@ async fn sync_product(
         Ok(sync) => sync,
         Err(error) => {
             let message = format!("NOAA SWPC {} schema/parse failure: {error}", spec.name);
-            record_permanent_error(pool, url, now, &message).await?;
+            record_permanent_error(pool, request_key, now, &message).await?;
             return Err(anyhow!(message));
         }
     };
     fetch_runtime::record_success(
         pool,
         SOURCE,
-        url,
+        request_key,
         now,
         fetched.etag.as_deref(),
         fetched.last_modified.as_deref(),
@@ -1905,18 +1919,15 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
         tracing::info!("NOAA SWPC has no products due");
         return Ok(Some(RunStats::default()));
     }
-
-    let budget = fetch_runtime::reserve_budget(pool, SOURCE, now).await?;
-    if !budget.allowed {
-        tracing::info!(
-            next_allowed_at = ?budget.next_allowed_at,
-            "NOAA SWPC budget exhausted; skipping run"
-        );
+    if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+        tracing::info!("NOAA SWPC budget exhausted; skipping run");
         return Ok(Some(RunStats {
             skipped: true,
             ..RunStats::default()
         }));
     }
+    let previous_last_success = http_cache::last_success_at(pool, SOURCE).await?;
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
 
     let client = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
@@ -1929,7 +1940,8 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     let mut failures: Vec<String> = Vec::new();
     for spec in due {
         let url = product_url(base_url, spec.path);
-        if let Some(next) = cache_next_allowed(pool, &url).await?
+        let request_key = cache_key(spec);
+        if let Some(next) = cache_next_allowed(pool, &request_key).await?
             && next > now
         {
             tracing::info!(
@@ -1940,7 +1952,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             continue;
         }
         mark_feed_attempt(pool, spec, now).await?;
-        match sync_product(pool, &client, &url, spec, now).await {
+        match sync_product(pool, &client, &url, &request_key, spec, now, &cap).await {
             Ok(Some(sync)) => {
                 stats.seen += sync.seen;
                 stats.changed += sync.changed;
@@ -1961,7 +1973,8 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 );
             }
             Err(error) => {
-                let source_backoff = error.downcast_ref::<SourceBackoff>().is_some();
+                let source_backoff = error.downcast_ref::<SourceBackoff>().is_some()
+                    || http_cache::is_request_cap_exceeded(&error).is_some();
                 let message = error.to_string();
                 mark_feed_failure(pool, spec, now, &message).await?;
                 tracing::error!(product = spec.name, %error, "NOAA SWPC product failed");
@@ -1978,6 +1991,7 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
     if failures.is_empty() {
         Ok(Some(stats))
     } else {
+        let _ = http_cache::restore_last_success(pool, SOURCE, previous_last_success).await;
         bail!(
             "NOAA SWPC {} product(s) failed: {}",
             failures.len(),

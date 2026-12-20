@@ -7,6 +7,7 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
+use std::sync::Once;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -43,6 +44,13 @@ pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 30;
 pub const DEFAULT_BRANDMEISTER_INTERVAL_SECS: u64 = 900;
 /// Default `LIVE_FM_POLAND_INTERVAL_SECS`.
 pub const DEFAULT_FM_POLAND_INTERVAL_SECS: u64 = 600;
+/// Default BrandMeister device endpoint (`LIVE_BRANDMEISTER_URL`).
+pub const DEFAULT_BRANDMEISTER_URL: &str =
+    "https://api.brandmeister.network/v2/device?repeater=true";
+/// Default FM Poland node endpoint (`LIVE_FM_POLAND_URL`), HTTPS first.
+pub const DEFAULT_FM_POLAND_URL: &str = "https://reflector.fm-poland.pl/api/";
+/// Default SondeHub presigned endpoint (`SONDEHUB_PRESIGNED_URL`).
+pub const DEFAULT_SONDEHUB_PRESIGNED_URL: &str = "https://api.v2.sondehub.org/sondes/websocket";
 /// Default `LIVE_WEBSDR_INTERVAL_SECS`.
 pub const DEFAULT_WEBSDR_INTERVAL_SECS: u64 = 300;
 /// Default `LIVE_WEBSDR_TIMEOUT_SECS`.
@@ -224,8 +232,15 @@ pub struct Config {
     pub http_timeout: Duration,
     /// BrandMeister poll interval (`LIVE_BRANDMEISTER_INTERVAL_SECS`).
     pub brandmeister_interval: Duration,
+    /// BrandMeister device endpoint (`LIVE_BRANDMEISTER_URL`).
+    pub brandmeister_url: String,
     /// FM Poland poll interval (`LIVE_FM_POLAND_INTERVAL_SECS`).
     pub fm_poland_interval: Duration,
+    /// FM Poland node endpoint (`LIVE_FM_POLAND_URL`), HTTPS by default.
+    pub fm_poland_url: String,
+    /// Explicit opt-in for an `http://` FM Poland endpoint
+    /// (`FM_POLAND_ALLOW_INSECURE_HTTP`, default false).
+    pub fm_poland_allow_insecure_http: bool,
     /// WebSDR health-check interval (`LIVE_WEBSDR_INTERVAL_SECS`).
     pub web_sdr_interval: Duration,
     /// Per-receiver WebSDR timeout (`LIVE_WEBSDR_TIMEOUT_SECS`).
@@ -244,6 +259,8 @@ pub struct Config {
     pub sondehub_max_reconnect: Duration,
     /// How long `--once` streams from SondeHub (`SONDEHUB_ONCE_SECS`).
     pub sondehub_once: Duration,
+    /// SondeHub presigned endpoint (`SONDEHUB_PRESIGNED_URL`); never cached.
+    pub sondehub_presigned_url: String,
     /// Enable the APRS-IS stream (`APRS_ENABLED`, default false).
     pub aprs_enabled: bool,
     /// APRS-IS server host (`APRS_SERVER`).
@@ -315,7 +332,19 @@ impl fmt::Debug for Config {
             .field("user_agent", &self.user_agent)
             .field("http_timeout", &self.http_timeout)
             .field("brandmeister_interval", &self.brandmeister_interval)
+            .field(
+                "brandmeister_url",
+                &crate::redact::redacted_url(&self.brandmeister_url),
+            )
             .field("fm_poland_interval", &self.fm_poland_interval)
+            .field(
+                "fm_poland_url",
+                &crate::redact::redacted_url(&self.fm_poland_url),
+            )
+            .field(
+                "fm_poland_allow_insecure_http",
+                &self.fm_poland_allow_insecure_http,
+            )
             .field("web_sdr_interval", &self.web_sdr_interval)
             .field("web_sdr_timeout", &self.web_sdr_timeout)
             .field("websdr_allow_private", &self.websdr_allow_private)
@@ -325,6 +354,10 @@ impl fmt::Debug for Config {
             .field("sondehub_topic", &self.sondehub_topic)
             .field("sondehub_max_reconnect", &self.sondehub_max_reconnect)
             .field("sondehub_once", &self.sondehub_once)
+            .field(
+                "sondehub_presigned_url",
+                &crate::redact::redacted_url(&self.sondehub_presigned_url),
+            )
             .field("aprs_enabled", &self.aprs_enabled)
             .field("aprs_server", &self.aprs_server)
             .field("aprs_fallback_server", &self.aprs_fallback_server)
@@ -348,11 +381,17 @@ impl fmt::Debug for Config {
             .field("meshtastic_enabled", &self.meshtastic_enabled)
             .field("meshtastic_interval", &self.meshtastic_interval)
             .field("meshtastic_max_bytes", &self.meshtastic_max_bytes)
-            .field("meshtastic_url", &self.meshtastic_url)
+            .field(
+                "meshtastic_url",
+                &crate::redact::redacted_url(&self.meshtastic_url),
+            )
             .field("meshcore_enabled", &self.meshcore_enabled)
             .field("meshcore_interval", &self.meshcore_interval)
             .field("meshcore_max_bytes", &self.meshcore_max_bytes)
-            .field("meshcore_url", &self.meshcore_url)
+            .field(
+                "meshcore_url",
+                &crate::redact::redacted_url(&self.meshcore_url),
+            )
             .field(
                 "mesh_position_retention_days",
                 &self.mesh_position_retention_days,
@@ -396,12 +435,23 @@ impl Config {
             DEFAULT_BRANDMEISTER_INTERVAL_SECS,
             DEFAULT_BRANDMEISTER_INTERVAL_SECS,
         )?;
+        let brandmeister_url = non_empty(lookup("LIVE_BRANDMEISTER_URL"))
+            .unwrap_or_else(|| DEFAULT_BRANDMEISTER_URL.to_string());
+        validate_http_url(&brandmeister_url, "LIVE_BRANDMEISTER_URL")?;
         let fm_poland_interval = parse_duration(
             lookup("LIVE_FM_POLAND_INTERVAL_SECS"),
             "LIVE_FM_POLAND_INTERVAL_SECS",
             DEFAULT_FM_POLAND_INTERVAL_SECS,
             DEFAULT_FM_POLAND_INTERVAL_SECS,
         )?;
+        let fm_poland_url = non_empty(lookup("LIVE_FM_POLAND_URL"))
+            .unwrap_or_else(|| DEFAULT_FM_POLAND_URL.to_string());
+        let fm_poland_allow_insecure_http = parse_bool(
+            lookup("FM_POLAND_ALLOW_INSECURE_HTTP"),
+            "FM_POLAND_ALLOW_INSECURE_HTTP",
+        )?
+        .unwrap_or(false);
+        validate_fm_poland_url(&fm_poland_url, fm_poland_allow_insecure_http)?;
         let web_sdr_interval = parse_duration(
             lookup("LIVE_WEBSDR_INTERVAL_SECS"),
             "LIVE_WEBSDR_INTERVAL_SECS",
@@ -440,6 +490,9 @@ impl Config {
             DEFAULT_SONDEHUB_ONCE_SECS,
             1,
         )?;
+        let sondehub_presigned_url = non_empty(lookup("SONDEHUB_PRESIGNED_URL"))
+            .unwrap_or_else(|| DEFAULT_SONDEHUB_PRESIGNED_URL.to_string());
+        validate_http_url(&sondehub_presigned_url, "SONDEHUB_PRESIGNED_URL")?;
         let aprs_enabled = parse_bool(lookup("APRS_ENABLED"), "APRS_ENABLED")?.unwrap_or(false);
         let aprs_server =
             non_empty(lookup("APRS_SERVER")).unwrap_or_else(|| DEFAULT_APRS_SERVER.to_string());
@@ -566,7 +619,10 @@ impl Config {
             user_agent,
             http_timeout,
             brandmeister_interval,
+            brandmeister_url,
             fm_poland_interval,
+            fm_poland_url,
+            fm_poland_allow_insecure_http,
             web_sdr_interval,
             web_sdr_timeout,
             websdr_allow_private,
@@ -576,6 +632,7 @@ impl Config {
             sondehub_topic,
             sondehub_max_reconnect,
             sondehub_once,
+            sondehub_presigned_url,
             aprs_enabled,
             aprs_server,
             aprs_fallback_server,
@@ -664,6 +721,49 @@ impl Config {
 fn non_empty(raw: Option<String>) -> Option<String> {
     raw.map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Validate an HTTP(S) endpoint configured by the operator without echoing
+/// credentials or query strings in errors.
+fn validate_http_url(raw: &str, key: &str) -> anyhow::Result<()> {
+    let parsed = url::Url::parse(raw.trim())
+        .with_context(|| format!("{key} must be a valid http:// or https:// URL"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("{key} must not include a username or password");
+    }
+    match parsed.scheme() {
+        "http" | "https" => Ok(()),
+        _ => bail!("{key} must use http:// or https://"),
+    }
+}
+
+/// Require HTTPS for FM Poland unless the operator explicitly opts into plain
+/// HTTP for an upstream that does not serve TLS. The explicit opt-in logs one
+/// warning per process so every poll does not repeat the startup diagnostic.
+pub fn validate_fm_poland_url(raw: &str, allow_insecure_http: bool) -> anyhow::Result<()> {
+    static INSECURE_HTTP_WARNING: Once = Once::new();
+    let parsed = url::Url::parse(raw.trim())
+        .with_context(|| "LIVE_FM_POLAND_URL must be a valid http:// or https:// URL")?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("LIVE_FM_POLAND_URL must not include a username or password");
+    }
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if allow_insecure_http => {
+            INSECURE_HTTP_WARNING.call_once(|| {
+                tracing::warn!(
+                    url = %crate::redact::redacted_url(raw.trim()),
+                    "FM_POLAND_ALLOW_INSECURE_HTTP=true: polling FM Poland over plain HTTP"
+                );
+            });
+            Ok(())
+        }
+        "http" => bail!(
+            "LIVE_FM_POLAND_URL uses http://; prefer https:// or set \
+             FM_POLAND_ALLOW_INSECURE_HTTP=true only if upstream does not support HTTPS"
+        ),
+        _ => bail!("LIVE_FM_POLAND_URL must use http:// or https://"),
+    }
 }
 
 fn parse_env<T>(raw: Option<String>, key: &str) -> anyhow::Result<Option<T>>
@@ -826,6 +926,54 @@ mod tests {
     }
 
     #[test]
+    fn fm_poland_prefers_https_and_requires_explicit_http_opt_in() {
+        let default = Config::from_lookup(|_| None).expect("default config");
+        assert!(
+            default.fm_poland_url.starts_with("https://"),
+            "FM Poland must prefer HTTPS by default: {}",
+            default.fm_poland_url
+        );
+        assert!(!default.fm_poland_allow_insecure_http);
+
+        let error = Config::from_lookup(lookup_from(&[(
+            "LIVE_FM_POLAND_URL",
+            "http://reflector.fm-poland.pl/api/",
+        )]))
+        .expect_err("plain http:// must be rejected unless explicitly opted in");
+        assert!(
+            error.to_string().contains("FM_POLAND_ALLOW_INSECURE_HTTP"),
+            "unexpected error: {error}"
+        );
+
+        let opted_in = Config::from_lookup(lookup_from(&[
+            ("LIVE_FM_POLAND_URL", "http://reflector.fm-poland.pl/api/"),
+            ("FM_POLAND_ALLOW_INSECURE_HTTP", "true"),
+        ]))
+        .expect("explicit http opt-in");
+        assert!(opted_in.fm_poland_allow_insecure_http);
+        assert_eq!(opted_in.fm_poland_url, "http://reflector.fm-poland.pl/api/");
+
+        let https = Config::from_lookup(lookup_from(&[(
+            "LIVE_FM_POLAND_URL",
+            "https://reflector.fm-poland.pl/api/",
+        )]))
+        .expect("https endpoint");
+        assert_eq!(https.fm_poland_url, "https://reflector.fm-poland.pl/api/");
+
+        let invalid = Config::from_lookup(lookup_from(&[
+            ("LIVE_FM_POLAND_URL", "http://reflector.fm-poland.pl/api/"),
+            ("FM_POLAND_ALLOW_INSECURE_HTTP", "maybe"),
+        ]))
+        .expect_err("invalid opt-in boolean");
+        assert!(
+            invalid
+                .to_string()
+                .contains("FM_POLAND_ALLOW_INSECURE_HTTP"),
+            "unexpected error: {invalid}"
+        );
+    }
+
+    #[test]
     fn default_user_agent_is_contactable() {
         let config = Config::from_lookup(|_| None).expect("defaults");
         assert_eq!(
@@ -974,6 +1122,48 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("db-password"));
+    }
+
+    #[test]
+    fn debug_redacts_endpoint_urls_and_query_tokens() {
+        let config = Config::from_lookup(lookup_from(&[
+            (
+                "LIVE_BRANDMEISTER_URL",
+                "https://api.brandmeister.example/v2/device?repeater=true&token=bm-secret",
+            ),
+            (
+                "LIVE_FM_POLAND_URL",
+                "https://reflector.fm-poland.example/api/?token=fm-secret",
+            ),
+            (
+                "SONDEHUB_PRESIGNED_URL",
+                "https://api.sondehub.example/sondes/websocket?token=sh-secret",
+            ),
+        ]))
+        .expect("config");
+
+        let debug = format!("{config:?}");
+        for secret in [
+            "bm-secret",
+            "fm-secret",
+            "sh-secret",
+            "repeater=true",
+            "token=",
+        ] {
+            assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
+        }
+        assert!(
+            debug.contains("https://api.brandmeister.example/v2/device"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("https://reflector.fm-poland.example/api/"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("https://api.sondehub.example/sondes/websocket"),
+            "{debug}"
+        );
     }
 
     #[test]

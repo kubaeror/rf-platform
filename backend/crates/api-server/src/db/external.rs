@@ -9,7 +9,7 @@ use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 use uuid::Uuid;
 
-use super::{like_pattern, query_error};
+use super::{like_pattern, push_search_contains, push_search_rank_order, query_error};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
 use crate::models::{
@@ -26,6 +26,10 @@ pub const NUMBERING_CATEGORIES: [&str; 14] = [
 
 /// Operator statuses written by the telecom-register worker.
 pub const OPERATOR_STATUSES: [&str; 2] = ["active", "removed"];
+
+/// Source-catalog keys for the UKE open-data registers.
+pub const TELECOM_OPERATORS_SOURCE: &str = "UKE_TELECOM_OPERATORS";
+pub const EQUIPMENT_SOURCE: &str = "UKE_UNLICENSED_EQUIPMENT";
 
 /// A detail response never returns more than this many station conditions.
 const EQUIPMENT_STATION_LIMIT: i64 = 500;
@@ -49,6 +53,13 @@ const EQUIPMENT_COLUMNS: &str = "\
            planned_use_start_date, station_count, license, attribution, \
            confidence, fetched_at \
     FROM external_equipment";
+
+/// Exact expressions of `external_operators_search_trgm_idx` and
+/// `external_equipment_search_trgm_idx` (migration 0056).
+const OPERATOR_SEARCH_EXPR: &str =
+    "rf_unaccent(lower(coalesce(name,'') || ' ' || coalesce(nip,'')))";
+const EQUIPMENT_SEARCH_EXPR: &str =
+    "rf_unaccent(lower(coalesce(entity_name,'') || ' ' || coalesce(external_id,'')))";
 
 const EQUIPMENT_STATION_COLUMNS: &str = "\
     SELECT id, station_id, station_name, city, street, house_no, system_type, \
@@ -90,6 +101,13 @@ pub struct ExternalOperatorFilters {
     pub status: Option<String>,
     pub q: Option<String>,
     pub nip: Option<String>,
+    /// When true, only rows whose `source_catalog` entry is enabled and
+    /// licence-approved are returned. Opt-in for unified search; the existing
+    /// list route keeps its legacy behavior.
+    pub source_gated: bool,
+    /// When true and `q` is set, unified search orders by prefix match,
+    /// trigram similarity, then name/entity name and id.
+    pub rank_by_relevance: bool,
 }
 
 /// Filters for the unlicensed-equipment list.
@@ -98,6 +116,13 @@ pub struct EquipmentFilters {
     pub source: Option<String>,
     pub status: Option<String>,
     pub q: Option<String>,
+    /// When true, only rows whose `source_catalog` entry is enabled and
+    /// licence-approved are returned. Opt-in for unified search; the existing
+    /// list route keeps its legacy behavior.
+    pub source_gated: bool,
+    /// When true and `q` is set, unified search orders by prefix match,
+    /// trigram similarity, then name/entity name and id.
+    pub rank_by_relevance: bool,
 }
 
 /// Filters for the broadband-archive list.
@@ -453,7 +478,16 @@ pub async fn list_external_operators(
     let mut query = QueryBuilder::<Postgres>::new(OPERATOR_COLUMNS);
     query.push(" WHERE TRUE");
     push_operator_filters(&mut query, filters);
-    query.push(" ORDER BY id ASC LIMIT ");
+    if filters.rank_by_relevance {
+        if let Some(q) = filters.q.as_deref() {
+            push_search_rank_order(&mut query, OPERATOR_SEARCH_EXPR, q, "name", "id");
+        } else {
+            query.push(" ORDER BY id ASC");
+        }
+    } else {
+        query.push(" ORDER BY id ASC");
+    }
+    query.push(" LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
@@ -504,7 +538,16 @@ pub async fn list_equipment(
     let mut query = QueryBuilder::<Postgres>::new(EQUIPMENT_COLUMNS);
     query.push(" WHERE TRUE");
     push_equipment_filters(&mut query, filters);
-    query.push(" ORDER BY id ASC LIMIT ");
+    if filters.rank_by_relevance {
+        if let Some(q) = filters.q.as_deref() {
+            push_search_rank_order(&mut query, EQUIPMENT_SEARCH_EXPR, q, "entity_name", "id");
+        } else {
+            query.push(" ORDER BY id ASC");
+        }
+    } else {
+        query.push(" ORDER BY id ASC");
+    }
+    query.push(" LIMIT ");
     query.push_bind(page.limit);
     query.push(" OFFSET ");
     query.push_bind(page.offset);
@@ -719,6 +762,14 @@ fn push_site_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalSiteF
 }
 
 fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalOperatorFilters) {
+    if filters.source_gated {
+        query.push(
+            " AND EXISTS ( \
+                 SELECT 1 FROM source_catalog sc \
+                 WHERE sc.key = source AND sc.enabled AND sc.license_status = 'approved' \
+             )",
+        );
+    }
     if let Some(source) = &filters.source {
         query.push(" AND source = ");
         query.push_bind(source);
@@ -731,16 +782,21 @@ fn push_operator_filters(query: &mut QueryBuilder<Postgres>, filters: &ExternalO
         query.push(" AND nip = ");
         query.push_bind(nip);
     }
-    if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
-        query.push(" AND (name ILIKE ");
-        query.push_bind(pattern.clone());
-        query.push(" ESCAPE '\\' OR nip ILIKE ");
-        query.push_bind(pattern);
-        query.push(" ESCAPE '\\')");
+    if let Some(q) = filters.q.as_deref() {
+        query.push(" AND ");
+        push_search_contains(query, OPERATOR_SEARCH_EXPR, q);
     }
 }
 
 fn push_equipment_filters(query: &mut QueryBuilder<Postgres>, filters: &EquipmentFilters) {
+    if filters.source_gated {
+        query.push(
+            " AND EXISTS ( \
+                 SELECT 1 FROM source_catalog sc \
+                 WHERE sc.key = source AND sc.enabled AND sc.license_status = 'approved' \
+             )",
+        );
+    }
     if let Some(source) = &filters.source {
         query.push(" AND source = ");
         query.push_bind(source);
@@ -749,10 +805,9 @@ fn push_equipment_filters(query: &mut QueryBuilder<Postgres>, filters: &Equipmen
         query.push(" AND status = ");
         query.push_bind(status);
     }
-    if let Some(pattern) = filters.q.as_deref().map(like_pattern) {
-        query.push(" AND entity_name ILIKE ");
-        query.push_bind(pattern);
-        query.push(" ESCAPE '\\'");
+    if let Some(q) = filters.q.as_deref() {
+        query.push(" AND ");
+        push_search_contains(query, EQUIPMENT_SEARCH_EXPR, q);
     }
 }
 

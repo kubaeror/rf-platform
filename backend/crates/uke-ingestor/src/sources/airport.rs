@@ -26,7 +26,7 @@ use core_models::models::{ChannelDraft, SourceDraft, StationDraft};
 
 use crate::archive::{RawArchive, RawFile};
 use crate::bip::UkeBipClient;
-use crate::dane::Snapshot;
+use crate::dane::{DiscoveryOutcome, Snapshot};
 use crate::drafts::{ParseContext, ParseIssue, ParseResult, ParsedData, ParsedStation};
 use crate::error::{IngestError, Result};
 use crate::pdf;
@@ -67,13 +67,34 @@ const STATION_TYPES: [&str; 21] = [
 ];
 
 /// Discovers the UKE BIP airport snapshot (`BIP_AIRPORT`).
-pub async fn discover(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
-    Ok(UkeBipClient::new()
-        .discover(&ctx.http)
+pub async fn discover(ctx: &IngestContext) -> Result<DiscoveryOutcome> {
+    let client = bip_client(ctx);
+    match client.discover_cached(&ctx.http, true).await? {
+        DiscoveryOutcome::Snapshots(snapshots) => Ok(DiscoveryOutcome::Snapshots(
+            snapshots
+                .into_iter()
+                .filter(|snapshot| snapshot.dataset_id == "BIP_AIRPORT")
+                .collect(),
+        )),
+        DiscoveryOutcome::NotModified => Ok(DiscoveryOutcome::NotModified),
+    }
+}
+
+/// Unconditional discovery fallback after an unmapped 304.
+pub async fn discover_fresh(ctx: &IngestContext) -> Result<Vec<Snapshot>> {
+    Ok(bip_client(ctx)
+        .discover_fresh(&ctx.http)
         .await?
         .into_iter()
         .filter(|snapshot| snapshot.dataset_id == "BIP_AIRPORT")
         .collect())
+}
+
+fn bip_client(ctx: &IngestContext) -> UkeBipClient {
+    match &ctx.config.uke_bip_page_url {
+        Some(url) => UkeBipClient::with_page_url(url.clone()),
+        None => UkeBipClient::new(),
+    }
 }
 
 /// Parses the airport PDF (or text) entry in a snapshot archive.

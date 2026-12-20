@@ -4,6 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 
 import { ApiError, apiFetch, UNAUTHORIZED_EVENT } from '@/lib/api'
+import { APP_CONFIG_QUERY_KEY } from '@/features/config/useAppConfig'
+import { unsubscribeFromPush } from '@/features/push/push'
 import { stripMapSessionParams } from '@/features/map/mapSearch'
 import type { AuthUser, LoginResponse, MeResponse } from '@/types/api'
 
@@ -24,6 +26,19 @@ export interface AuthContextValue {
 
 function isUnauthorizedError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401
+}
+
+/**
+ * Clear the app-level offline API cache without pulling IndexedDB code into the
+ * entry bundle. Failures are best-effort and never block session cleanup.
+ */
+async function clearOfflineCacheBestEffort(): Promise<void> {
+  try {
+    const { clearOfflineCache } = await import('@/lib/offlineCache')
+    await clearOfflineCache()
+  } catch {
+    // Best effort; session cleanup must still proceed.
+  }
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null)
@@ -53,18 +68,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isRetrying, setIsRetrying] = useState(false)
 
   /**
-   * Drop every cached payload from the previous session while keeping the
-   * `me` query itself so the auth state can settle to "logged out" without a
-   * refetch. Without this, a new login could briefly paint the old user's
-   * stations, scans, or admin rows. Map UI state is scoped to the `/map`
-   * provider mount and therefore disappears when logout redirects away from
-   * the map; the router URL cleanup below removes any durable session params.
+   * Drop every cached payload from the previous session while keeping only the
+   * root `me` auth query itself so auth state can settle to "logged out"
+   * without a refetch. Personal `['me', ...]` subtrees (map views, favorites,
+   * preferences) are cleared too because they belong to the previous user.
+   * Without this, a new login could briefly paint the old user's stations,
+   * scans, saved views, favorites, or admin rows. Map UI state is scoped to
+   * the `/map` provider mount and therefore disappears when logout redirects
+   * away from the map; the router URL cleanup below removes any durable
+   * session params.
    */
   const resetSessionCache = useCallback(
     (clearDeepLink = true) => {
-      void queryClient.cancelQueries()
+      // Public runtime config is not personal data: keep it (and its in-flight
+      // request) so logout/401 during maintenance still has flags for the
+      // maintenance screen and banners.
+      const isSessionQuery = (query: { queryKey: readonly unknown[] }) =>
+        query.queryKey[0] !== ME_QUERY_KEY[0] &&
+        query.queryKey[0] !== APP_CONFIG_QUERY_KEY[0]
+      void queryClient.cancelQueries({ predicate: isSessionQuery })
       queryClient.removeQueries({
-        predicate: (query) => query.queryKey[0] !== ME_QUERY_KEY[0],
+        predicate: (query) =>
+          isSessionQuery(query) || query.queryKey.length > 1,
       })
       if (clearDeepLink) {
         setSessionEnded(true)
@@ -95,6 +120,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      // Invalidate the browser push endpoint locally; the server removes the
+      // stale registration after a 410 from the push service. Never delete the
+      // server row here because the session is already gone (no CSRF/session).
+      try {
+        void Promise.resolve(
+          unsubscribeFromPush({ deleteServer: false }),
+        ).catch(() => {})
+      } catch {
+        // Best effort; session cleanup must still proceed.
+      }
+      void clearOfflineCacheBestEffort()
+
       // An initial 401 is an anonymous visit, not an expired session: keeping
       // the deep link in `returnTo` lets the user land on it after login. A
       // 401 while a user was signed in is a real session end and must not
@@ -126,12 +163,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(async () => {
+    // Remove the browser subscription and its server row while the session and
+    // CSRF token are still valid. Cleanup failure must never block logout.
+    try {
+      await Promise.resolve(
+        unsubscribeFromPush({ deleteServer: true }),
+      ).catch(() => {})
+    } catch {
+      // Best effort; continue with the logout request.
+    }
+
     try {
       await apiFetch<void>('/api/v1/auth/logout', { method: 'POST' })
     } catch {
       // An expired session still logs the user out locally.
     } finally {
       resetSessionCache()
+      void clearOfflineCacheBestEffort()
     }
   }, [resetSessionCache])
 

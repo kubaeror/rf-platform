@@ -1,0 +1,42 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": {
+    "annotations": [
+      {
+        "id": "cf:outage:pl",
+        "title": "<b>Major</b> outage &amp; disruption in Poland",
+        "description": "Synthetic <i>fiber</i> disruption near Warszawa",
+        "scope": "COUNTRY",
+        "country_code": "PL",
+        "city_code": "geonames:756135",
+        "ixp_code": "ix:pl-waw",
+        "severity": "HIGH",
+        "started_at": "2026-12-18T10:00:00Z",
+        "ended_at": null,
+        "detected_at": "2026-12-18T10:05:00Z",
+        "source_url": "https://radar.cloudflare.com/outages/cf-outage-pl",
+        "ignored_extra": "not-stored"
+      },
+      {
+        "id": "cf:outage:asn",
+        "description": "Synthetic ASN outage",
+        "scope": "ASN",
+        "asn": 64500,
+        "country_code": "DE",
+        "severity": "MEDIUM",
+        "started_at": "2026-12-17T07:30:00Z",
+        "ended_at": "2026-12-17T09:00:00Z",
+        "detected_at": "2026-12-17T08:00:00Z"
+      },
+      {
+        "id": "cf:outage:us",
+        "title": "Out of scope outage",
+        "scope": "COUNTRY",
+        "country_code": "US",
+        "detected_at": "2026-12-16T08:00:00Z"
+      }
+    ]
+  }
+}

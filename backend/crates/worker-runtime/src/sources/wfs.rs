@@ -14,11 +14,14 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use reqwest::header::{ACCEPT, RETRY_AFTER, USER_AGENT};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+
+use crate::sources::http_cache;
 
 /// WFS 2.0 page size used by the maritime workers.
 pub const PAGE_SIZE: usize = 500;
@@ -52,6 +55,21 @@ pub struct FeatureCollection {
     /// SHA-256 of every response body in the paginated snapshot.
     #[serde(skip)]
     pub sha256: String,
+    /// True when every page was 304 or returned a previously cached hash.
+    #[serde(skip)]
+    pub unchanged: bool,
+    /// Per-page cache keys touched by this fetch.
+    #[serde(skip)]
+    pub request_keys: Vec<String>,
+}
+
+/// Per-run cache context for one WFS layer fetch.
+pub struct WfsCache<'a> {
+    pub pool: &'a PgPool,
+    pub source_key: &'a str,
+    pub key_prefix: &'a str,
+    pub now: DateTime<Utc>,
+    pub cap: &'a http_cache::RequestCap,
 }
 
 /// One GeoJSON feature. Unknown members (for example `geometry_name`) and
@@ -151,6 +169,8 @@ pub fn parse_page(body: &[u8]) -> Result<FeatureCollection> {
         number_matched,
         number_returned,
         sha256: hex::encode(Sha256::digest(body)),
+        unchanged: false,
+        request_keys: Vec::new(),
     })
 }
 
@@ -159,27 +179,182 @@ pub fn parse_page(body: &[u8]) -> Result<FeatureCollection> {
 /// `url` is the first page URL (normally built by [`layer_url`]). All other
 /// query parameters are preserved while `startIndex` advances. A page that
 /// fails, changes `numberMatched`, or stalls before `numberMatched` aborts the
-/// whole layer, so the caller never receives a partial snapshot.
+/// whole layer, so the caller never receives a partial snapshot. Cache success
+/// writes are deferred until every page of the layer succeeded.
 pub async fn fetch_features(
     client: &reqwest::Client,
     url: &str,
     user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
 ) -> Result<FeatureCollection> {
+    let (collection, pending) = fetch_features_deferred(client, url, user_agent, cache).await?;
+    if let Some(cache) = cache {
+        pending.commit(cache).await?;
+    }
+    Ok(collection)
+}
+
+/// Fetches every page without writing cache success/not-modified rows, so a
+/// caller can commit those writes only after its domain upsert succeeds.
+pub async fn fetch_features_deferred(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
+) -> Result<(FeatureCollection, PendingWrites)> {
+    fetch_features_cached(client, url, user_agent, cache).await
+}
+
+async fn fetch_features_cached(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
+) -> Result<(FeatureCollection, PendingWrites)> {
+    let Some(cache) = cache else {
+        let (collection, _) = fetch_features_unconditional(client, url, user_agent, None).await?;
+        return Ok((collection, PendingWrites { writes: Vec::new() }));
+    };
+    let known_starts = previous_page_starts(cache).await?;
     let first_start = url_start_index(url);
     let mut start_index = first_start;
     let mut next_url = url.to_string();
     let mut features: Vec<Feature> = Vec::new();
     let mut number_matched: Option<u64> = None;
     let mut hasher = Sha256::new();
+    let mut unchanged = true;
+    let mut request_keys = Vec::new();
+    let mut pending: Vec<PendingWrite> = Vec::new();
 
     for page_index in 0..MAX_PAGES {
-        let page = fetch_page(client, &next_url, user_agent)
-            .await
-            .with_context(|| format!("WFS page {page_index} at startIndex {start_index} failed"))?;
+        let key = http_cache::redacted_key(cache.key_prefix, &["page", &start_index.to_string()]);
+        request_keys.push(key.clone());
+        let fetched =
+            match fetch_page(client, &next_url, user_agent, Some(cache), &key, false).await {
+                Ok(fetched) => fetched,
+                Err(error) if http_cache::is_request_cap_exceeded(&error).is_some() => {
+                    return Err(error);
+                }
+                Err(error) => {
+                    return Err(error.context(format!(
+                        "WFS page {page_index} at startIndex {start_index} failed"
+                    )));
+                }
+            };
+        let page = match fetched {
+            PageOutcome::Backoff => {
+                bail!("WFS page {page_index} at startIndex {start_index} is in cache backoff")
+            }
+            PageOutcome::NotModified { previous_sha256 } => {
+                if page_index == 0 {
+                    let Some(previous_sha256) = previous_sha256 else {
+                        bail!(
+                            "WFS 304 response has no cached content hash at startIndex \
+                             {start_index}; refusing to treat an unverified page as unchanged"
+                        );
+                    };
+                    let remaining: Vec<usize> = known_starts
+                        .iter()
+                        .copied()
+                        .filter(|start| *start > start_index)
+                        .collect();
+                    if remaining.is_empty() {
+                        pending.push(PendingWrite::NotModified { key: key.clone() });
+                        return Ok((
+                            FeatureCollection {
+                                features: Vec::new(),
+                                number_matched: 0,
+                                number_returned: 0,
+                                sha256: previous_sha256,
+                                unchanged: true,
+                                request_keys,
+                            },
+                            PendingWrites { writes: pending },
+                        ));
+                    }
+                    pending.push(PendingWrite::NotModified { key: key.clone() });
+                    let mut changed = false;
+                    for start in remaining {
+                        let probe_key = http_cache::redacted_key(
+                            cache.key_prefix,
+                            &["page", &start.to_string()],
+                        );
+                        request_keys.push(probe_key.clone());
+                        let probe_url = with_start_index(url, start)?;
+                        match fetch_page(
+                            client,
+                            &probe_url,
+                            user_agent,
+                            Some(cache),
+                            &probe_key,
+                            false,
+                        )
+                        .await?
+                        {
+                            PageOutcome::NotModified { previous_sha256 } => {
+                                if previous_sha256.is_none() {
+                                    bail!(
+                                        "WFS 304 response has no cached content hash at \
+                                         startIndex {start}; refusing to treat an unverified \
+                                         page as unchanged"
+                                    );
+                                }
+                                pending.push(PendingWrite::NotModified { key: probe_key });
+                            }
+                            PageOutcome::Fetched { .. } => {
+                                changed = true;
+                                break;
+                            }
+                            PageOutcome::Backoff => {
+                                bail!("WFS page at startIndex {start} is in cache backoff")
+                            }
+                        }
+                    }
+                    if !changed {
+                        return Ok((
+                            FeatureCollection {
+                                features: Vec::new(),
+                                number_matched: 0,
+                                number_returned: 0,
+                                sha256: previous_sha256,
+                                unchanged: true,
+                                request_keys,
+                            },
+                            PendingWrites { writes: pending },
+                        ));
+                    }
+                    return fetch_features_unconditional(client, url, user_agent, Some(cache))
+                        .await;
+                }
+                return fetch_features_unconditional(client, url, user_agent, Some(cache)).await;
+            }
+            PageOutcome::Fetched {
+                page,
+                previous_sha256,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                if previous_sha256.as_deref() != Some(sha256.as_str()) {
+                    unchanged = false;
+                }
+                pending.push(PendingWrite::Success {
+                    key: key.clone(),
+                    etag,
+                    last_modified,
+                    sha256,
+                });
+                page
+            }
+        };
         let page_matched = page.collection.number_matched;
         match number_matched {
             Some(matched) if matched != page_matched => {
-                bail!("WFS numberMatched changed during pagination ({matched} -> {page_matched})");
+                let message = format!(
+                    "WFS numberMatched changed during pagination ({matched} -> {page_matched})"
+                );
+                record_validation_error(cache, &key, &message).await;
+                bail!("{message}");
             }
             None => number_matched = Some(page_matched),
             _ => {}
@@ -193,48 +368,415 @@ pub async fn fetch_features(
             break;
         }
         if returned == 0 {
-            bail!("WFS pagination returned no features before numberMatched ({page_matched})");
+            let message = format!(
+                "WFS pagination returned no features before numberMatched ({page_matched})"
+            );
+            record_validation_error(cache, &key, &message).await;
+            bail!("{message}");
         }
         start_index = start_index.saturating_add(returned);
-        next_url = with_start_index(url, start_index)?;
+        next_url = match with_start_index(url, start_index) {
+            Ok(next) => next,
+            Err(error) => {
+                record_validation_error(cache, &key, &error.to_string()).await;
+                return Err(error);
+            }
+        };
         if page_index + 1 == MAX_PAGES {
-            bail!("WFS pagination exceeded {MAX_PAGES} pages");
+            let message = format!("WFS pagination exceeded {MAX_PAGES} pages");
+            record_validation_error(cache, &key, &message).await;
+            bail!("{message}");
         }
     }
 
-    Ok(FeatureCollection {
-        number_matched: number_matched.unwrap_or(features.len() as u64),
-        number_returned: features.len() as u64,
-        features,
-        sha256: hex::encode(hasher.finalize()),
-    })
+    Ok((
+        FeatureCollection {
+            number_matched: number_matched.unwrap_or(features.len() as u64),
+            number_returned: features.len() as u64,
+            features,
+            sha256: hex::encode(hasher.finalize()),
+            unchanged,
+            request_keys,
+        },
+        PendingWrites { writes: pending },
+    ))
+}
+
+async fn fetch_features_unconditional(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
+) -> Result<(FeatureCollection, PendingWrites)> {
+    let first_start = url_start_index(url);
+    let mut start_index = first_start;
+    let mut next_url = url.to_string();
+    let mut features: Vec<Feature> = Vec::new();
+    let mut number_matched: Option<u64> = None;
+    let mut hasher = Sha256::new();
+    let mut unchanged = true;
+    let mut request_keys = Vec::new();
+    let mut pending: Vec<PendingWrite> = Vec::new();
+
+    for page_index in 0..MAX_PAGES {
+        let key = cache.map(|cache| {
+            http_cache::redacted_key(cache.key_prefix, &["page", &start_index.to_string()])
+        });
+        if let Some(key) = key.as_deref() {
+            request_keys.push(key.to_string());
+        }
+        let fetched = match fetch_page(
+            client,
+            &next_url,
+            user_agent,
+            cache,
+            key.as_deref().unwrap_or(""),
+            true,
+        )
+        .await
+        {
+            Ok(fetched) => fetched,
+            Err(error) if http_cache::is_request_cap_exceeded(&error).is_some() => {
+                return Err(error);
+            }
+            Err(error) => {
+                return Err(error.context(format!(
+                    "WFS page {page_index} at startIndex {start_index} failed"
+                )));
+            }
+        };
+        let page = match fetched {
+            PageOutcome::Fetched {
+                page,
+                previous_sha256,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                if previous_sha256.as_deref() != Some(sha256.as_str()) {
+                    unchanged = false;
+                }
+                if let (Some(key), Some(_)) = (key.clone(), cache) {
+                    pending.push(PendingWrite::Success {
+                        key,
+                        etag,
+                        last_modified,
+                        sha256,
+                    });
+                }
+                page
+            }
+            PageOutcome::NotModified { .. } | PageOutcome::Backoff => {
+                bail!("WFS unconditional fetch did not return page data")
+            }
+        };
+        let page_matched = page.collection.number_matched;
+        match number_matched {
+            Some(matched) if matched != page_matched => {
+                if let (Some(cache), Some(key)) = (cache, key.as_deref()) {
+                    record_validation_error(
+                        cache,
+                        key,
+                        &format!(
+                            "WFS numberMatched changed during pagination ({matched} -> {page_matched})"
+                        ),
+                    )
+                    .await;
+                }
+                bail!("WFS numberMatched changed during pagination ({matched} -> {page_matched})");
+            }
+            None => number_matched = Some(page_matched),
+            _ => {}
+        }
+        let returned = page.collection.features.len();
+        hasher.update(&page.body);
+        features.extend(page.collection.features);
+        if features.len() as u64 >= page_matched {
+            break;
+        }
+        if returned == 0 {
+            let message = format!(
+                "WFS pagination returned no features before numberMatched ({page_matched})"
+            );
+            if let (Some(cache), Some(key)) = (cache, key.as_deref()) {
+                record_validation_error(cache, key, &message).await;
+            }
+            bail!("{message}");
+        }
+        start_index = start_index.saturating_add(returned);
+        next_url = match with_start_index(url, start_index) {
+            Ok(next) => next,
+            Err(error) => {
+                if let (Some(cache), Some(key)) = (cache, key.as_deref()) {
+                    record_validation_error(cache, key, &error.to_string()).await;
+                }
+                return Err(error);
+            }
+        };
+        if page_index + 1 == MAX_PAGES {
+            let message = format!("WFS pagination exceeded {MAX_PAGES} pages");
+            if let (Some(cache), Some(key)) = (cache, key.as_deref()) {
+                record_validation_error(cache, key, &message).await;
+            }
+            bail!("{message}");
+        }
+    }
+
+    Ok((
+        FeatureCollection {
+            number_matched: number_matched.unwrap_or(features.len() as u64),
+            number_returned: features.len() as u64,
+            features,
+            sha256: hex::encode(hasher.finalize()),
+            unchanged,
+            request_keys,
+        },
+        PendingWrites { writes: pending },
+    ))
+}
+
+/// Deferred WFS page cache writes. Commit only after the layer snapshot is
+/// committed to its domain tables.
+pub struct PendingWrites {
+    writes: Vec<PendingWrite>,
+}
+
+impl PendingWrites {
+    pub async fn commit(self, cache: &WfsCache<'_>) -> Result<()> {
+        apply_pending_writes(cache, self.writes).await
+    }
+}
+
+enum PendingWrite {
+    Success {
+        key: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        sha256: String,
+    },
+    NotModified {
+        key: String,
+    },
+}
+
+async fn apply_pending_writes(cache: &WfsCache<'_>, pending: Vec<PendingWrite>) -> Result<()> {
+    for write in pending {
+        match write {
+            PendingWrite::Success {
+                key,
+                etag,
+                last_modified,
+                sha256,
+            } => {
+                http_cache::record_success(
+                    cache.pool,
+                    cache.source_key,
+                    &key,
+                    cache.now,
+                    etag.as_deref(),
+                    last_modified.as_deref(),
+                    &sha256,
+                )
+                .await?;
+            }
+            PendingWrite::NotModified { key } => {
+                http_cache::record_not_modified(cache.pool, cache.source_key, &key, cache.now)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn record_validation_error(cache: &WfsCache<'_>, key: &str, message: &str) {
+    http_cache::log_record_error(
+        cache.pool,
+        cache.source_key,
+        key,
+        cache.now,
+        http_cache::ErrorStatus::Error,
+        message,
+        Some(cache.now + chrono::Duration::seconds(300)),
+    )
+    .await;
+}
+
+async fn previous_page_starts(cache: &WfsCache<'_>) -> Result<Vec<usize>> {
+    let prefix = format!("{}:page:", cache.key_prefix);
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT request_key FROM fetch_cache
+         WHERE source_key = $1 AND left(request_key, length($2)) = $2",
+    )
+    .bind(cache.source_key)
+    .bind(&prefix)
+    .fetch_all(cache.pool)
+    .await?;
+    let mut starts: Vec<usize> = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(&prefix)?.parse::<usize>().ok())
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    Ok(starts)
+}
+
+enum PageOutcome {
+    Backoff,
+    NotModified {
+        previous_sha256: Option<String>,
+    },
+    Fetched {
+        page: FetchedPage,
+        previous_sha256: Option<String>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        sha256: String,
+    },
 }
 
 enum FetchFailure {
     Retryable {
         message: String,
         retry_after: Option<Duration>,
+        rate_limited: bool,
     },
     Fatal(String),
 }
 
-async fn fetch_page(client: &reqwest::Client, url: &str, user_agent: &str) -> Result<FetchedPage> {
+enum PageResponse {
+    NotModified,
+    Fetched {
+        collection: FeatureCollection,
+        body: Vec<u8>,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+async fn fetch_page(
+    client: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    cache: Option<&WfsCache<'_>>,
+    request_key: &str,
+    unconditional: bool,
+) -> Result<PageOutcome> {
+    let mut conditional = fetch_runtime::ConditionalHeaders {
+        etag: None,
+        last_modified: None,
+    };
+    let mut previous_sha256 = None;
+    if let Some(cache) = cache
+        && !request_key.is_empty()
+    {
+        if !unconditional
+            && http_cache::cache_backoff_active(
+                cache.pool,
+                cache.source_key,
+                request_key,
+                cache.now,
+            )
+            .await?
+        {
+            return Ok(PageOutcome::Backoff);
+        }
+        if !unconditional {
+            conditional =
+                http_cache::conditional_headers(cache.pool, cache.source_key, request_key).await?;
+        }
+        previous_sha256 =
+            http_cache::cached_content_sha256(cache.pool, cache.source_key, request_key).await?;
+    }
+
     let mut last_error = String::new();
+    let mut last_retry_after: Option<Duration> = None;
+    let mut last_rate_limited = false;
 
     for attempt in 0..MAX_ATTEMPTS {
-        match fetch_page_once(client, url, user_agent).await {
-            Ok(page) => return Ok(page),
-            Err(FetchFailure::Fatal(message)) => return Err(anyhow!("{message}")),
+        if let Some(cache) = cache
+            && !request_key.is_empty()
+        {
+            http_cache::acquire_request_slot(
+                cache.cap,
+                cache.pool,
+                cache.source_key,
+                request_key,
+                cache.now,
+            )
+            .await?;
+        }
+        match fetch_page_once(client, url, user_agent, &conditional).await {
+            Ok(PageResponse::NotModified) => {
+                return Ok(PageOutcome::NotModified { previous_sha256 });
+            }
+            Ok(PageResponse::Fetched {
+                collection,
+                body,
+                etag,
+                last_modified,
+            }) => {
+                let sha256 = http_cache::sha256_hex(&body);
+                return Ok(PageOutcome::Fetched {
+                    page: FetchedPage { collection, body },
+                    previous_sha256,
+                    etag,
+                    last_modified,
+                    sha256,
+                });
+            }
+            Err(FetchFailure::Fatal(message)) => {
+                if let Some(cache) = cache
+                    && !request_key.is_empty()
+                {
+                    http_cache::log_record_error(
+                        cache.pool,
+                        cache.source_key,
+                        request_key,
+                        cache.now,
+                        http_cache::ErrorStatus::Error,
+                        &message,
+                        Some(cache.now + chrono::Duration::seconds(300)),
+                    )
+                    .await;
+                }
+                return Err(anyhow!("{message}"));
+            }
             Err(FetchFailure::Retryable {
                 message,
                 retry_after,
+                rate_limited,
             }) => {
                 last_error = message;
+                last_retry_after = retry_after;
+                last_rate_limited = rate_limited;
                 if attempt + 1 >= MAX_ATTEMPTS {
                     break;
                 }
                 let delay = if let Some(retry_after) = retry_after {
                     if retry_after > MAX_RETRY_AFTER_SLEEP {
+                        let next = cache.map(|cache| {
+                            cache.now
+                                + chrono::Duration::from_std(retry_after)
+                                    .unwrap_or_else(|_| chrono::Duration::seconds(60))
+                        });
+                        if let Some(cache) = cache
+                            && !request_key.is_empty()
+                        {
+                            http_cache::log_record_error(
+                                cache.pool,
+                                cache.source_key,
+                                request_key,
+                                cache.now,
+                                if rate_limited {
+                                    http_cache::ErrorStatus::RateLimited
+                                } else {
+                                    http_cache::ErrorStatus::Error
+                                },
+                                &last_error,
+                                next,
+                            )
+                            .await;
+                        }
                         return Err(anyhow!(
                             "{last_error} (retry after {}s; worker retries hourly)",
                             retry_after.as_secs()
@@ -251,28 +793,67 @@ async fn fetch_page(client: &reqwest::Client, url: &str, user_agent: &str) -> Re
         }
     }
 
-    Err(anyhow!(
-        "WFS request failed after {MAX_ATTEMPTS} attempts: {last_error}"
-    ))
+    let message = format!("WFS request failed after {MAX_ATTEMPTS} attempts: {last_error}");
+    if let Some(cache) = cache
+        && !request_key.is_empty()
+    {
+        let next = cache.now
+            + last_retry_after
+                .and_then(|delay| chrono::Duration::from_std(delay).ok())
+                .unwrap_or_else(|| {
+                    if last_rate_limited {
+                        chrono::Duration::seconds(60)
+                    } else {
+                        chrono::Duration::seconds(300)
+                    }
+                });
+        http_cache::log_record_error(
+            cache.pool,
+            cache.source_key,
+            request_key,
+            cache.now,
+            if last_rate_limited {
+                http_cache::ErrorStatus::RateLimited
+            } else {
+                http_cache::ErrorStatus::Error
+            },
+            &message,
+            Some(next),
+        )
+        .await;
+    }
+    Err(anyhow!("{message}"))
 }
 
 async fn fetch_page_once(
     client: &reqwest::Client,
     url: &str,
     user_agent: &str,
-) -> std::result::Result<FetchedPage, FetchFailure> {
-    let response = client
-        .get(url)
-        .header(ACCEPT, "application/json")
-        .header(USER_AGENT, user_agent)
+    conditional: &fetch_runtime::ConditionalHeaders,
+) -> std::result::Result<PageResponse, FetchFailure> {
+    let request = http_cache::apply_conditionals(
+        client
+            .get(url)
+            .header(ACCEPT, "application/json")
+            .header(USER_AGENT, user_agent),
+        conditional,
+    );
+    let response = request
         .send()
         .await
         .map_err(|error| FetchFailure::Retryable {
-            message: format!("WFS request failed: {}", error_chain(&error)),
+            message: format!(
+                "WFS request failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            ),
             retry_after: None,
+            rate_limited: false,
         })?;
 
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(PageResponse::NotModified);
+    }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let retry_after = response
             .headers()
@@ -283,12 +864,14 @@ async fn fetch_page_once(
         return Err(FetchFailure::Retryable {
             message: format!("WFS rate limited: HTTP {status}"),
             retry_after,
+            rate_limited: true,
         });
     }
     if status.is_server_error() {
         return Err(FetchFailure::Retryable {
             message: format!("WFS request failed: HTTP {status}"),
             retry_after: None,
+            rate_limited: false,
         });
     }
     if !status.is_success() {
@@ -296,6 +879,7 @@ async fn fetch_page_once(
             "WFS request failed: HTTP {status}"
         )));
     }
+    let (etag, last_modified) = http_cache::response_validators(&response);
     if response
         .content_length()
         .is_some_and(|length| length > MAX_BODY_BYTES)
@@ -308,8 +892,12 @@ async fn fetch_page_once(
         .bytes()
         .await
         .map_err(|error| FetchFailure::Retryable {
-            message: format!("WFS body read failed: {}", error.without_url()),
+            message: format!(
+                "WFS body read failed: {}",
+                http_cache::without_url_message(&anyhow::Error::new(error))
+            ),
             retry_after: None,
+            rate_limited: false,
         })?;
     if bytes.len() as u64 > MAX_BODY_BYTES {
         return Err(FetchFailure::Fatal(
@@ -318,7 +906,12 @@ async fn fetch_page_once(
     }
     let body = bytes.to_vec();
     let collection = parse_page(&body).map_err(|error| FetchFailure::Fatal(error.to_string()))?;
-    Ok(FetchedPage { collection, body })
+    Ok(PageResponse::Fetched {
+        collection,
+        body,
+        etag,
+        last_modified,
+    })
 }
 
 fn retry_delay(url: &str, attempt: u32) -> Duration {
@@ -341,17 +934,6 @@ fn is_loopback_endpoint(url: &str) -> bool {
         return false;
     };
     rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn error_chain(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    message
 }
 
 fn url_start_index(url: &str) -> usize {

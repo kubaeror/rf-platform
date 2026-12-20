@@ -1,0 +1,44 @@
+{
+  "data": [
+    {
+      "id": 20,
+      "org_id": 1,
+      "name": "TEST-IX-A",
+      "city": "Warszawa",
+      "country": "PL",
+      "net_count": 1,
+      "fac_count": 1,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test",
+      "notes": "private",
+      "raw": "raw-secret"
+    },
+    {
+      "id": 21,
+      "org_id": 2,
+      "name": "TEST-IX-DE",
+      "city": "Berlin",
+      "country": "DE",
+      "net_count": 1,
+      "fac_count": 1,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z",
+      "tech_email": "secret@example.test"
+    },
+    {
+      "id": 22,
+      "org_id": 3,
+      "name": "US IX",
+      "city": "New York",
+      "country": "US",
+      "net_count": 1,
+      "fac_count": 0,
+      "status": "ok",
+      "updated": "2026-12-18T00:00:00Z"
+    }
+  ],
+  "meta": {
+    "generated": 1766000000
+  }
+}

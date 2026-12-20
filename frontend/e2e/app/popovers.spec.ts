@@ -3,6 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   expectNoHorizontalOverflow,
   gotoFixture,
+  openComparePanel,
   prepareFixturePage,
   waitForRouteReady,
   watchPageIssues,
@@ -58,6 +59,15 @@ async function visibleBox(locator: Locator): Promise<Rect | null> {
   }
 
   return locator.boundingBox()
+}
+
+async function requiredBox(
+  locator: Locator,
+  label: string,
+): Promise<Rect> {
+  const box = await visibleBox(locator)
+  expect(box, `${label} bounding box`).not.toBeNull()
+  return box as Rect
 }
 
 async function expectTopmostInsideDialog(locator: Locator): Promise<void> {
@@ -268,6 +278,101 @@ test.describe('map attribution panel geometry', () => {
   })
 })
 
+test.describe('map chrome geometry', () => {
+  test('top-left controls stay clear of the header and search pill across viewports', async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name
+    const viewports =
+      project === 'app-mobile'
+        ? [
+            { width: 360, height: 800 },
+            { width: 390, height: 844 },
+          ]
+        : project === 'app-tablet'
+          ? [{ width: 768, height: 1024 }]
+          : project === 'app-desktop'
+            ? [
+                { width: 1024, height: 768 },
+                { width: 1440, height: 900 },
+              ]
+            : []
+    test.skip(
+      viewports.length === 0,
+      'Runs in the responsive fixture projects.',
+    )
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    for (const viewport of viewports) {
+      await page.setViewportSize(viewport)
+      await gotoFixture(page, '/map')
+      await waitForRouteReady(page, { region: 'Mapa stacji' })
+
+      const label = `${viewport.width}x${viewport.height}`
+      const headerBox = await requiredBox(
+        page.getByRole('banner'),
+        `${label} header`,
+      )
+      const topLeftBox = await requiredBox(
+        page.getByTestId('map-top-left-controls'),
+        `${label} top-left controls`,
+      )
+      const searchBox = await requiredBox(
+        page.getByTestId('map-search-controls'),
+        `${label} search controls`,
+      )
+
+      expect(
+        intersects(topLeftBox, headerBox),
+        `${label} top-left controls overlap header`,
+      ).toBe(false)
+      expect(
+        intersects(topLeftBox, searchBox),
+        `${label} top-left controls overlap search controls`,
+      ).toBe(false)
+      expect(
+        intersects(headerBox, searchBox),
+        `${label} header overlaps search controls`,
+      ).toBe(false)
+
+      if (project === 'app-mobile' || project === 'app-tablet') {
+        const targets = [
+          page.getByTestId('map-top-left-controls').getByRole('button'),
+          page.getByRole('banner').getByRole('button'),
+          page.getByRole('button', { name: 'Szukaj i filtruj' }),
+        ]
+        for (const group of targets) {
+          const count = await group.count()
+          for (let index = 0; index < count; index += 1) {
+            const target = group.nth(index)
+            if (!(await target.isVisible())) {
+              continue
+            }
+            const box = await requiredBox(
+              target,
+              `${label} coarse target ${index}`,
+            )
+            expect(
+              box.width,
+              `${label} coarse target ${index} width`,
+            ).toBeGreaterThanOrEqual(44)
+            expect(
+              box.height,
+              `${label} coarse target ${index} height`,
+            ).toBeGreaterThanOrEqual(44)
+          }
+        }
+      }
+
+      await expectNoHorizontalOverflow(page)
+    }
+
+    issues.expectClean()
+  })
+})
+
 test.describe('map popover safe regions', () => {
   test('BTS and live popovers stay clear of map chrome on 390x844 and 390x640', async ({
     page,
@@ -326,6 +431,86 @@ test.describe('map popover safe regions', () => {
     for (const target of TARGETS) {
       await checkPopover(page, target)
     }
+
+    issues.expectClean()
+  })
+})
+
+test.describe('map measure with active compare', () => {
+  test('compare bar yields to the measure panel and returns after clearing at 360, 768 and 1024', async ({
+    page,
+  }, testInfo) => {
+    const project = testInfo.project.name
+    const viewports: Record<string, { width: number; height: number }> = {
+      'app-mobile': { width: 360, height: 800 },
+      'app-tablet': { width: 768, height: 1024 },
+      'app-desktop': { width: 1024, height: 768 },
+    }
+    const viewport = viewports[project]
+    test.skip(!viewport, 'Runs in the 360, 768 and 1024 fixture projects.')
+
+    await page.setViewportSize(viewport)
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    const dialog = await openComparePanel(page)
+    await dialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(dialog).toHaveCount(0)
+
+    const compareBar = page.getByTestId('compare-bar')
+    await expect(compareBar).toBeVisible()
+
+    await page.getByRole('button', { name: 'Pomiar' }).click()
+    const panel = page.getByTestId('measure-panel')
+    await expect(panel).toBeVisible()
+    await expect(compareBar).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+
+    const panelBox = await panel.boundingBox()
+    expect(panelBox).not.toBeNull()
+    expect(panelBox!.x).toBeGreaterThanOrEqual(-0.5)
+    expect(panelBox!.y).toBeGreaterThanOrEqual(-0.5)
+    expect(panelBox!.x + panelBox!.width).toBeLessThanOrEqual(
+      viewport.width + 0.5,
+    )
+    expect(panelBox!.y + panelBox!.height).toBeLessThanOrEqual(
+      viewport.height + 0.5,
+    )
+
+    const blockers: [string, Locator][] = [
+      ['header', page.getByRole('banner')],
+      ['top-left controls', page.getByTestId('map-top-left-controls')],
+      ['search controls', page.getByTestId('map-search-controls')],
+      ['time travel', page.getByTestId('time-travel-control')],
+      [
+        'bottom nav',
+        page.getByRole('navigation', { name: 'Nawigacja mobilna' }),
+      ],
+    ]
+
+    for (const [name, locator] of blockers) {
+      const blockerBox = await visibleBox(locator)
+      if (blockerBox) {
+        expect(
+          intersects(panelBox!, blockerBox),
+          `measure panel overlaps ${name} at ${viewport.width}x${viewport.height}`,
+        ).toBe(false)
+      }
+    }
+
+    await panel.getByRole('button', { name: 'Wyczyść' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect(compareBar).toBeVisible()
+    await expect(compareBar).toContainText('Warszawa RRL')
+    await expectNoHorizontalOverflow(page)
+
+    await compareBar.getByRole('button', { name: 'Porównaj (2)' }).click()
+    const compareDialog = page.getByRole('dialog', {
+      name: 'Porównanie stacji',
+    })
+    await expect(compareDialog).toBeVisible()
+    await compareDialog.getByRole('button', { name: 'Zamknij' }).click()
+    await expect(compareDialog).toHaveCount(0)
 
     issues.expectClean()
   })

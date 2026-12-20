@@ -12,6 +12,24 @@ import {
   TILE_SIZE,
 } from './mapConfig'
 import {
+  BTS_CLUSTERS_MAX_ZOOM,
+  BTS_CLUSTERS_MIN_ZOOM,
+} from './btsDensity'
+import {
+  NETWORK_ASN_PRESENCE_MIN_ZOOM,
+  NETWORK_CITIES_MIN_ZOOM,
+  NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+  NETWORK_COVERAGE_MIN_ZOOM,
+  NETWORK_FACILITIES_MIN_ZOOM,
+  NETWORK_IXPS_MIN_ZOOM,
+  NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+  NETWORK_PERFORMANCE_MIN_ZOOM,
+} from './networkLayers'
+import {
+  NETWORK_LANDING_POINTS_MIN_ZOOM,
+  NETWORK_ROUTES_MIN_ZOOM,
+} from './routeLayers'
+import {
   addLayerForTileLayer,
   applyFilters,
   applyVisibility,
@@ -50,7 +68,18 @@ export type CurrentTileLayer =
   | 'atlas_probes'
   | 'cell_sites'
   | 'bts_sites'
+  | 'bts_clusters'
   | 'satellite_positions'
+  | 'network_cities'
+  | 'network_city_boundaries'
+  | 'network_facilities'
+  | 'network_ixps'
+  | 'network_routes'
+  | 'network_landing_points'
+  | 'network_performance'
+  | 'network_coverage'
+  | 'network_asn_presence'
+  | 'network_outage_events'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -92,7 +121,18 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'atlas_probes',
   'cell_sites',
   'bts_sites',
+  'bts_clusters',
   'satellite_positions',
+  'network_cities',
+  'network_city_boundaries',
+  'network_facilities',
+  'network_ixps',
+  'network_routes',
+  'network_landing_points',
+  'network_performance',
+  'network_coverage',
+  'network_asn_presence',
+  'network_outage_events',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -124,7 +164,18 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   atlas_probes: SOURCE_IDS.atlasProbes,
   cell_sites: SOURCE_IDS.cellSites,
   bts_sites: SOURCE_IDS.btsSites,
+  bts_clusters: SOURCE_IDS.btsClusters,
   satellite_positions: SOURCE_IDS.satellitePositions,
+  network_cities: SOURCE_IDS.networkCities,
+  network_city_boundaries: SOURCE_IDS.networkCityBoundaries,
+  network_facilities: SOURCE_IDS.networkFacilities,
+  network_ixps: SOURCE_IDS.networkIxps,
+  network_routes: SOURCE_IDS.networkRoutes,
+  network_landing_points: SOURCE_IDS.networkLandingPoints,
+  network_performance: SOURCE_IDS.networkPerformance,
+  network_coverage: SOURCE_IDS.networkCoverage,
+  network_asn_presence: SOURCE_IDS.networkAsnPresence,
+  network_outage_events: SOURCE_IDS.networkOutageEvents,
 }
 
 /**
@@ -166,7 +217,11 @@ export function buildCurrentTileUrl(layer: CurrentTileLayer): string {
   return path
 }
 
-function vectorSourceSpecification(url: string, minzoom?: number): {
+function vectorSourceSpecification(
+  url: string,
+  minzoom?: number,
+  maxzoom: number = MAX_ZOOM,
+): {
   type: 'vector'
   tiles: string[]
   tileSize: number
@@ -177,7 +232,7 @@ function vectorSourceSpecification(url: string, minzoom?: number): {
     type: 'vector',
     tiles: [url],
     tileSize: TILE_SIZE,
-    maxzoom: MAX_ZOOM,
+    maxzoom,
     ...(minzoom === undefined ? {} : { minzoom }),
   }
 }
@@ -208,17 +263,52 @@ export function addDataSources(
   for (const layer of CURRENT_TILE_LAYERS) {
     map.addSource(
       CURRENT_SOURCE_IDS[layer],
-      vectorSourceSpecification(
-        buildCurrentTileUrl(layer),
-        layer === 'cell_sites'
-          ? CELLS_LAYER_MIN_ZOOM
-          : layer === 'bts_sites'
-            ? BTS_SITES_LAYER_MIN_ZOOM
-            : layer === 'satellite_positions'
-              ? SATELLITE_POSITIONS_MIN_ZOOM
-              : undefined,
-      ),
+      layer === 'bts_clusters'
+        ? vectorSourceSpecification(
+            buildCurrentTileUrl(layer),
+            BTS_CLUSTERS_MIN_ZOOM,
+            BTS_CLUSTERS_MAX_ZOOM,
+          )
+        : vectorSourceSpecification(
+            buildCurrentTileUrl(layer),
+            currentTileMinZoom(layer),
+          ),
     )
+  }
+}
+
+function currentTileMinZoom(
+  layer: CurrentTileLayer,
+): number | undefined {
+  switch (layer) {
+    case 'cell_sites':
+      return CELLS_LAYER_MIN_ZOOM
+    case 'bts_sites':
+      return BTS_SITES_LAYER_MIN_ZOOM
+    case 'satellite_positions':
+      return SATELLITE_POSITIONS_MIN_ZOOM
+    case 'network_cities':
+      return NETWORK_CITIES_MIN_ZOOM
+    case 'network_city_boundaries':
+      return NETWORK_CITY_BOUNDARIES_MIN_ZOOM
+    case 'network_facilities':
+      return NETWORK_FACILITIES_MIN_ZOOM
+    case 'network_ixps':
+      return NETWORK_IXPS_MIN_ZOOM
+    case 'network_routes':
+      return NETWORK_ROUTES_MIN_ZOOM
+    case 'network_landing_points':
+      return NETWORK_LANDING_POINTS_MIN_ZOOM
+    case 'network_performance':
+      return NETWORK_PERFORMANCE_MIN_ZOOM
+    case 'network_coverage':
+      return NETWORK_COVERAGE_MIN_ZOOM
+    case 'network_asn_presence':
+      return NETWORK_ASN_PRESENCE_MIN_ZOOM
+    case 'network_outage_events':
+      return NETWORK_OUTAGE_EVENTS_MIN_ZOOM
+    default:
+      return undefined
   }
 }
 

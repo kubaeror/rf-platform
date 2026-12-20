@@ -38,6 +38,8 @@ pub async fn list_stations(
         bbox: parse_bbox(query.bbox.as_deref())?,
         sort: parse_sort(query.sort.as_deref())?,
         as_of: parse_as_of(query.as_of.as_deref())?,
+        extended_q: false,
+        rank_by_relevance: false,
     };
     let page = pagination(query.limit, query.offset);
 
@@ -82,7 +84,7 @@ fn parse_sort(value: Option<&str>) -> Result<StationSort, ApiError> {
     })
 }
 
-fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {
+pub(crate) fn parse_as_of(value: Option<&str>) -> Result<Option<NaiveDate>, ApiError> {
     let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };

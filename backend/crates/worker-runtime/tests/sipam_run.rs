@@ -555,8 +555,14 @@ async fn full_run_upserts_all_fourteen_layers_with_factual_attributes(pool: PgPo
     .await
     .unwrap();
     assert_eq!(cache.len(), 14);
-    assert!(cache.contains(&"wfs:a_view_eez:4326".to_string()));
-    assert!(cache.contains(&"wfs:Morskie_farmy_wiatrowe:4326".to_string()));
+    assert!(cache.contains(&"sipam:a_view_eez:4326:page:0".to_string()));
+    assert!(cache.contains(&"sipam:Morskie_farmy_wiatrowe:4326:page:0".to_string()));
+    assert!(
+        cache
+            .iter()
+            .all(|key| !key.contains("http") && !key.contains('?')),
+        "cache keys stay redacted: {cache:?}"
+    );
     let short_hashes: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM fetch_cache
          WHERE source_key = 'SIPAM' AND length(content_sha256) = 64",
@@ -1062,6 +1068,22 @@ async fn html_alias_and_projected_crs_fail_closed(pool: PgPool) {
         .unwrap();
     assert_eq!(rows, 0);
 
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET next_allowed_at = now() - interval '1 second',
+             last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'SIPAM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'SIPAM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut layers = default_layers();
     for reply in layers.values_mut() {
         reply.crs = Some("urn:ogc:def:crs:EPSG::2180");
@@ -1297,6 +1319,13 @@ async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_mon
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE fetch_cache SET next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'SIPAM'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     mock.set_layer(
         "a_view_port",
         default_layers().remove("a_view_port").unwrap(),
@@ -1315,12 +1344,12 @@ async fn failed_run_can_retry_after_one_hour_while_the_worker_schedule_stays_mon
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(used_today, 2, "both runs fit in the daily budget");
+    assert_eq!(used_today, 2, "one run-level reservation per run");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
+async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) {
     let mock = MockSipam::start(default_layers()).await;
     configure_source(&pool, &mock.base_url, 3_600).await;
 
@@ -1346,7 +1375,7 @@ async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
     .unwrap();
     assert_eq!(
         used_today, 1,
-        "one reservation covers the whole 14-layer sync"
+        "one run-level reservation covers 14 requests"
     );
     assert_eq!(limit, Some(30));
     assert_eq!(heartbeat, "DEGRADED");

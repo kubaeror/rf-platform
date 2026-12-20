@@ -358,6 +358,92 @@
   word-break: break-word;
 }
 
+.rf-popup__links {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+}
+
+.rf-popup__links-title {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.rf-popup__links ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rf-popup__links li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rf-popup__link-icon {
+  flex-shrink: 0;
+}
+
+.rf-popup__links a {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.6);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .rf-popup__links a {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+
+.rf-popup__action {
+  display: inline-flex;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.8);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.rf-popup__action:hover {
+  background-color: color-mix(in oklch, var(--primary) 85%, var(--foreground));
+}
+
+.rf-popup__action:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+@media (pointer: coarse) {
+  .rf-popup__action {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 .rf-popup__aqi {
   font-size: 0.9375rem;
   font-weight: 700;
@@ -401,5 +487,76 @@
   .maplibregl-map .maplibregl-ctrl .maplibregl-ctrl-attrib-button {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+/* Printable station/BTS reports: keep token colours and table content intact. */
+.rf-print-page {
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto;
+  }
+
+  body {
+    background: white;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .rf-print-controls {
+    display: none !important;
+  }
+
+  .rf-print-page {
+    max-width: none !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: black !important;
+  }
+
+  .rf-print-page .rf-report-table-wrapper {
+    overflow: visible !important;
+    border-color: #000;
+  }
+
+  .rf-print-page .rf-report-table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed;
+    font-size: 9pt;
+  }
+
+  .rf-print-page .rf-report-table th,
+  .rf-print-page .rf-report-table td {
+    padding: 4px 6px;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .rf-print-page .rf-report-table thead {
+    display: table-header-group;
+  }
+
+  .rf-print-page .rf-report-table tr,
+  .rf-print-page .rf-print-break-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .rf-print-page a {
+    color: inherit;
+    text-decoration: underline;
   }
 }

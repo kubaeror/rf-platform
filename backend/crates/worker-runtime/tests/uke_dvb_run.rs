@@ -482,7 +482,10 @@ async fn run_imports_the_full_snapshot_and_is_idempotent(pool: PgPool) {
     assert!(requests[1].contains("/dvb.zip"));
 
     let second = run_fixed(&pool, &store).await.unwrap().unwrap();
-    assert_eq!(second.seen, 731);
+    assert_eq!(
+        second.seen, 0,
+        "an unchanged ZIP hash skips parsing and reports no newly seen rows"
+    );
     assert_eq!(second.changed, 0, "a repeated snapshot changes no row hash");
     let after = counts(&pool).await;
     assert_eq!(after.networks, first.networks);

@@ -17,13 +17,19 @@ use serde_json::Value;
 
 use crate::RunStats;
 use crate::context::WorkerContext;
-use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash, upsert_repeaters};
+use crate::db::{GeoPoint, RepeaterDraft, repeater_row_hash};
+
+use super::run_repeater_poll;
 
 /// BrandMeister public device endpoint for repeaters.
-pub const DEVICE_URL: &str = "https://api.brandmeister.network/v2/device?repeater=true";
+pub const DEVICE_URL: &str = crate::config::DEFAULT_BRANDMEISTER_URL;
 
-/// `source_type` used in `live_repeaters`.
+/// `source_type` used in `live_repeaters` and `source_catalog`.
 pub const SOURCE_TYPE: &str = "BRANDMEISTER";
+
+/// Stable, redacted `fetch_cache.request_key` alias. No query string or token
+/// ever appears in the cache key.
+pub const REQUEST_KEY: &str = "brandmeister:device:v2";
 
 /// Devices not seen for this long are `OFFLINE`.
 const ONLINE_WINDOW_SECS: i64 = 24 * 60 * 60;
@@ -41,28 +47,22 @@ const POLISH_PREFIXES: [&str; 6] = ["SP", "SQ", "SO", "SN", "HF", "3Z"];
 
 /// Fetch the device list, parse it, and upsert it.
 pub async fn run_once(ctx: &WorkerContext) -> anyhow::Result<RunStats> {
-    let body = fetch_devices(ctx).await?;
-    let drafts = parse_devices(&body)?;
-    upsert_repeaters(&ctx.pool, SOURCE_TYPE, &drafts, true).await
+    let url = ctx.config.brandmeister_url.clone();
+    run_once_with_url(ctx, &url).await
 }
 
-async fn fetch_devices(ctx: &WorkerContext) -> anyhow::Result<String> {
-    fetch_body(&ctx.http, DEVICE_URL)
-        .await
-        .with_context(|| format!("fetching {DEVICE_URL}"))
-}
-
-/// Fetch a source body with status checking. Split out so the HTTP failure path
-/// is testable without reaching the real API.
-async fn fetch_body(client: &reqwest::Client, url: &str) -> anyhow::Result<String> {
-    let response = client
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await?
-        .error_for_status()?;
-
-    Ok(response.text().await?)
+/// Fetch from an explicit endpoint URL. Exposed for mock-HTTP tests; the
+/// production path always uses [`DEVICE_URL`] from the validated config.
+pub async fn run_once_with_url(ctx: &WorkerContext, url: &str) -> anyhow::Result<RunStats> {
+    run_repeater_poll(
+        ctx,
+        SOURCE_TYPE,
+        REQUEST_KEY,
+        "BrandMeister",
+        url,
+        parse_devices,
+    )
+    .await
 }
 
 /// Parse a BrandMeister device array into Polish repeater drafts.
@@ -261,10 +261,6 @@ fn status_for(last_seen_at: Option<DateTime<Utc>>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-
     use chrono::{Duration, Utc};
     use serde_json::{Value, json};
 
@@ -619,41 +615,11 @@ mod tests {
         assert_eq!(mhz_to_hz(f64::MAX), None);
     }
 
-    fn spawn_http_server(status: &'static str, body: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-        let address = listener.local_addr().expect("mock server address");
-
-        thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut request = [0_u8; 1024];
-            let _ = stream.read(&mut request);
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
-        });
-
-        format!("http://{address}")
-    }
-
-    #[tokio::test]
-    async fn fetch_body_reports_http_errors() {
-        let client = reqwest::Client::new();
-
-        let ok = spawn_http_server("200 OK", "[]");
-        assert_eq!(fetch_body(&client, &ok).await.expect("200 body"), "[]");
-
-        let error = spawn_http_server("503 Service Unavailable", "down");
-        let error = fetch_body(&client, &error)
-            .await
-            .expect_err("503 must be an error");
-        assert!(
-            format!("{error:#}").contains("503"),
-            "unexpected error: {error:#}"
-        );
+    #[test]
+    fn cache_key_is_a_stable_redacted_alias() {
+        assert_eq!(REQUEST_KEY, "brandmeister:device:v2");
+        assert!(!REQUEST_KEY.contains("://"));
+        assert!(!REQUEST_KEY.contains('?'));
+        assert!(!REQUEST_KEY.contains("repeater=true"));
     }
 }

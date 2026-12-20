@@ -7,6 +7,7 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use chrono::{DateTime, Utc};
 use core_models::coords::Coordinate;
 use core_models::geo::haversine_km;
 use serde_json::Value;
@@ -31,6 +32,7 @@ pub enum EventKind {
     BtsChanged,
     BtsMatchChanged,
     BtsExpired,
+    SatellitePass,
     Test,
 }
 
@@ -51,6 +53,7 @@ impl EventKind {
             Self::BtsChanged => "BTS_CHANGED",
             Self::BtsMatchChanged => "BTS_MATCH_CHANGED",
             Self::BtsExpired => "BTS_EXPIRED",
+            Self::SatellitePass => "SATELLITE_PASS",
             Self::Test => "TEST",
         }
     }
@@ -96,6 +99,7 @@ impl EventKind {
             "BTS_CHANGED" => Some(Self::BtsChanged),
             "BTS_MATCH_CHANGED" => Some(Self::BtsMatchChanged),
             "BTS_EXPIRED" => Some(Self::BtsExpired),
+            "SATELLITE_PASS" => Some(Self::SatellitePass),
             "TEST" => Some(Self::Test),
             _ => None,
         }
@@ -126,10 +130,19 @@ pub struct WatchdogRow {
     pub center: Option<GeoPoint>,
     pub radius_meters: Option<i32>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
+    pub bts_site_key: Option<String>,
+    pub satellite_norad_id: Option<i64>,
     pub freq_min_hz: Option<i64>,
     pub freq_max_hz: Option<i64>,
     pub event_types: Vec<String>,
     pub is_active: bool,
+    pub quiet_hours_start_min: Option<i16>,
+    pub quiet_hours_end_min: Option<i16>,
+    pub quiet_hours_timezone: String,
+    pub digest_enabled: bool,
+    pub digest_hour: i16,
+    pub last_digest_at: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for WatchdogRow {
@@ -144,10 +157,19 @@ impl std::fmt::Debug for WatchdogRow {
             .field("center", &self.center)
             .field("radius_meters", &self.radius_meters)
             .field("teryt_code", &self.teryt_code)
+            .field("station_id", &self.station_id)
+            .field("bts_site_key", &self.bts_site_key)
+            .field("satellite_norad_id", &self.satellite_norad_id)
             .field("freq_min_hz", &self.freq_min_hz)
             .field("freq_max_hz", &self.freq_max_hz)
             .field("event_types", &self.event_types)
             .field("is_active", &self.is_active)
+            .field("quiet_hours_start_min", &self.quiet_hours_start_min)
+            .field("quiet_hours_end_min", &self.quiet_hours_end_min)
+            .field("quiet_hours_timezone", &self.quiet_hours_timezone)
+            .field("digest_enabled", &self.digest_enabled)
+            .field("digest_hour", &self.digest_hour)
+            .field("last_digest_at", &self.last_digest_at)
             .finish()
     }
 }
@@ -163,6 +185,7 @@ pub struct AlertCandidate {
     pub payload: Value,
     pub location: Option<GeoPoint>,
     pub teryt_code: Option<String>,
+    pub station_id: Option<Uuid>,
     pub frequencies: Vec<i64>,
     pub change_id: i64,
 }
@@ -238,10 +261,32 @@ pub fn matches(watchdog: &WatchdogRow, candidate: &AlertCandidate) -> bool {
     if !watchdog.is_active {
         return false;
     }
+    // Satellite watchdogs are handled exclusively by the pass reminder
+    // scheduler. Never let a malformed stored event_types list deliver
+    // station/channel/repeater/BTS events through the generic matcher.
+    if watchdog.satellite_norad_id.is_some() {
+        return false;
+    }
     if !watchdog
         .event_types
         .iter()
         .any(|event| event == candidate.event_kind.as_str())
+    {
+        return false;
+    }
+
+    if let Some(station_id) = watchdog.station_id
+        && candidate.station_id != Some(station_id)
+    {
+        return false;
+    }
+
+    if let Some(site_key) = watchdog
+        .bts_site_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && (candidate.entity_type != "BTS_SITE" || candidate.entity_id != site_key)
     {
         return false;
     }
@@ -297,9 +342,13 @@ pub fn station_deep_link(public_base_url: &str, station_id: Uuid) -> String {
 }
 
 /// Build the live repeater deep link used by alert bodies.
+///
+/// The colon is percent-encoded consistently with the Atom feed and WebPush
+/// deep links (`URLSearchParams` decodes `%3A` back to the `repeater:<id>`
+/// query value).
 pub fn repeater_deep_link(public_base_url: &str, repeater_id: Uuid) -> String {
     format!(
-        "{}/map?live=repeater:{repeater_id}",
+        "{}/map?live=repeater%3A{repeater_id}",
         public_base_url.trim_end_matches('/')
     )
 }
@@ -439,6 +488,10 @@ mod tests {
             EventKind::RepeaterNew,
             EventKind::RepeaterChanged,
             EventKind::RepeaterStatus,
+            EventKind::BtsNew,
+            EventKind::BtsChanged,
+            EventKind::BtsMatchChanged,
+            EventKind::BtsExpired,
         ]
         .into_iter()
         .map(|kind| kind.as_str().to_string())
@@ -461,10 +514,19 @@ mod tests {
             center,
             radius_meters,
             teryt_code: teryt_code.map(str::to_string),
+            station_id: None,
+            bts_site_key: None,
+            satellite_norad_id: None,
             freq_min_hz,
             freq_max_hz,
             event_types: all_event_types(),
             is_active: true,
+            quiet_hours_start_min: None,
+            quiet_hours_end_min: None,
+            quiet_hours_timezone: "Europe/Warsaw".to_string(),
+            digest_enabled: false,
+            digest_hour: 8,
+            last_digest_at: None,
         }
     }
 
@@ -478,6 +540,7 @@ mod tests {
             payload: json!({}),
             location: Some(location),
             teryt_code: None,
+            station_id: Some(Uuid::nil()),
             frequencies: vec![frequency],
             change_id: 1,
         }
@@ -493,6 +556,7 @@ mod tests {
             payload: json!({}),
             location: Some(warsaw()),
             teryt_code: Some(teryt.to_string()),
+            station_id: Some(Uuid::nil()),
             frequencies: vec![145_500_000],
             change_id: 1,
         }
@@ -508,9 +572,59 @@ mod tests {
             payload: json!({}),
             location: Some(warsaw()),
             teryt_code: None,
+            station_id: None,
             frequencies: vec![439_000_000],
             change_id: 1,
         }
+    }
+
+    fn bts_candidate_with_key(site_key: &str) -> AlertCandidate {
+        AlertCandidate {
+            event_kind: EventKind::BtsNew,
+            entity_type: "BTS_SITE",
+            entity_id: site_key.to_string(),
+            title: format!("Nowy BTS: {site_key}"),
+            body: "Treść".to_string(),
+            payload: json!({}),
+            location: Some(warsaw()),
+            teryt_code: None,
+            station_id: None,
+            frequencies: Vec::new(),
+            change_id: 1,
+        }
+    }
+
+    #[test]
+    fn satellite_watchdogs_are_skipped_by_the_non_satellite_matcher() {
+        let candidate = candidate_at(warsaw(), 145_500_000);
+        let mut watchdog = watchdog_with(
+            Some(warsaw()),
+            Some(50_000),
+            None,
+            Some(145_000_000),
+            Some(146_000_000),
+        );
+        watchdog.event_types = vec!["STATION_NEW".to_string(), "SATELLITE_PASS".to_string()];
+        assert!(
+            matches(&watchdog, &candidate),
+            "a non-satellite watchdog still matches its subscribed events"
+        );
+
+        watchdog.satellite_norad_id = Some(25544);
+        assert!(
+            !matches(&watchdog, &candidate),
+            "a satellite target must never receive generic matcher events"
+        );
+        assert!(!matches(
+            &watchdog,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+
+        watchdog.satellite_norad_id = None;
+        assert!(
+            matches(&watchdog, &candidate),
+            "clearing the satellite target restores normal matching"
+        );
     }
 
     #[test]
@@ -595,6 +709,119 @@ mod tests {
         let mut watchdog = watchdog_with(None, None, None, Some(145_000_000), Some(146_000_000));
         watchdog.is_active = false;
         assert!(!matches(&watchdog, &candidate_at(warsaw(), 145_500_000)));
+
+        let mut targeted = watchdog_with(None, None, None, None, None);
+        targeted.station_id = Some(Uuid::nil());
+        targeted.is_active = false;
+        assert!(!matches(&targeted, &candidate_at(warsaw(), 145_500_000)));
+
+        let mut bts_targeted = watchdog_with(None, None, None, None, None);
+        bts_targeted.bts_site_key = Some("uke:0123456789abcdef".to_string());
+        bts_targeted.is_active = false;
+        assert!(!matches(
+            &bts_targeted,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+    }
+
+    #[test]
+    fn station_target_matches_only_that_stations_events() {
+        let station_id = Uuid::from_u128(1);
+        let other_station = Uuid::from_u128(2);
+        let mut watchdog = watchdog_with(None, None, None, None, None);
+        watchdog.station_id = Some(station_id);
+
+        let mut station = candidate_at(warsaw(), 145_500_000);
+        station.station_id = Some(station_id);
+        assert!(matches(&watchdog, &station));
+
+        let mut other_station_candidate = station.clone();
+        other_station_candidate.entity_id = "other".to_string();
+        other_station_candidate.station_id = Some(other_station);
+        assert!(!matches(&watchdog, &other_station_candidate));
+
+        let mut channel = station.clone();
+        channel.event_kind = EventKind::ChannelNew;
+        channel.entity_type = "CHANNEL";
+        channel.station_id = Some(station_id);
+        assert!(
+            matches(&watchdog, &channel),
+            "a channel event belongs to its parent station target"
+        );
+
+        let mut other_channel = channel.clone();
+        other_channel.station_id = Some(other_station);
+        assert!(!matches(&watchdog, &other_channel));
+
+        let mut channel_without_station = channel.clone();
+        channel_without_station.station_id = None;
+        assert!(!matches(&watchdog, &channel_without_station));
+
+        assert!(!matches(&watchdog, &repeater_candidate_without_teryt()));
+        assert!(!matches(
+            &watchdog,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+    }
+
+    #[test]
+    fn bts_target_matches_exact_bts_site_key_only() {
+        let mut watchdog = watchdog_with(None, None, None, None, None);
+        watchdog.bts_site_key = Some("uke:0123456789abcdef".to_string());
+
+        assert!(matches(
+            &watchdog,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+        assert!(!matches(&watchdog, &bts_candidate_with_key("cell:42")));
+
+        let mut station_spoof = candidate_at(warsaw(), 145_500_000);
+        station_spoof.entity_id = "uke:0123456789abcdef".to_string();
+        assert!(
+            !matches(&watchdog, &station_spoof),
+            "a BTS target requires the BTS_SITE entity type"
+        );
+
+        let mut trimmed = watchdog.clone();
+        trimmed.bts_site_key = Some("  uke:0123456789abcdef  ".to_string());
+        assert!(matches(
+            &trimmed,
+            &bts_candidate_with_key("uke:0123456789abcdef")
+        ));
+    }
+
+    #[test]
+    fn station_target_composes_with_teryt_frequency_and_area_filters() {
+        let station_id = Uuid::from_u128(7);
+        let other_station = Uuid::from_u128(8);
+        let mut watchdog = watchdog_with(
+            Some(warsaw()),
+            Some(50_000),
+            Some("1465"),
+            Some(145_000_000),
+            Some(146_000_000),
+        );
+        watchdog.station_id = Some(station_id);
+
+        let mut matching = uke_candidate_with_teryt("146501");
+        matching.station_id = Some(station_id);
+        assert!(matches(&watchdog, &matching));
+
+        let mut wrong_teryt = matching.clone();
+        wrong_teryt.teryt_code = Some("149901".to_string());
+        assert!(!matches(&watchdog, &wrong_teryt));
+
+        let mut wrong_frequency = matching.clone();
+        wrong_frequency.frequencies = vec![430_000_000];
+        assert!(!matches(&watchdog, &wrong_frequency));
+
+        let mut wrong_station = matching.clone();
+        wrong_station.station_id = Some(other_station);
+        assert!(!matches(&watchdog, &wrong_station));
+
+        let mut wrong_area = matching.clone();
+        wrong_area.location = Some(krakow());
+        assert!(!matches(&watchdog, &wrong_area));
     }
 
     #[test]
@@ -788,7 +1015,7 @@ mod tests {
         );
         assert_eq!(
             repeater_deep_link("https://rf.example", station_id),
-            "https://rf.example/map?live=repeater:00000000-0000-0000-0000-000000000000"
+            "https://rf.example/map?live=repeater%3A00000000-0000-0000-0000-000000000000"
         );
         assert_eq!(format_frequency(145_500_000), "145.500 MHz");
         assert_eq!(status_label("ONLINE"), "Online");

@@ -218,11 +218,309 @@ GRANT SELECT ON TABLE bts_site_aliases TO rf_api;
 -- though the generic loop above grants DML on application tables.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE bts_site_events FROM rf_api;
 GRANT SELECT ON TABLE bts_site_events TO rf_api;
+-- 0061 Europe-wide geography reference tables (countries, cities, source
+-- mappings, boundaries) are owner/CLI-written. The generic rf_api DML loop
+-- above is narrowed to SELECT only; rf_backup gets SELECT; every other
+-- service role and PUBLIC are explicitly denied.
+REVOKE ALL ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM rf_api;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+TO rf_api;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+TO rf_backup;
+REVOKE ALL ON TABLE
+    geo_countries,
+    network_cities,
+    network_city_external_refs,
+    network_city_boundaries
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0062 network operators, facilities, IXPs, presence relations, and import
+-- audit runs are owner/CLI-written read-only reference tables. The generic
+-- rf_api DML loop above is narrowed to SELECT only; rf_backup gets SELECT;
+-- every other service role and PUBLIC are explicitly denied.
+REVOKE ALL ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM rf_api;
+GRANT SELECT ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+TO rf_api;
+GRANT SELECT ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+TO rf_backup;
+REVOKE ALL ON TABLE
+    network_operators,
+    network_facilities,
+    network_ixps,
+    network_facility_operators,
+    network_ixp_members,
+    network_ixp_facilities,
+    network_import_runs
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0063 consolidated network backbone tables: all 22 tables are owner/CLI
+-- written read-only reference/audit tables with rf_api + rf_backup SELECT,
+-- except the API-owned network_watchlist and network_curation_rules which
+-- keep rf_api DML for the user watchlist and admin curation routes. PUBLIC and
+-- every other service role are explicitly denied.
+REVOKE ALL ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+FROM rf_api;
+GRANT SELECT ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+TO rf_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    network_watchlist,
+    network_curation_rules
+TO rf_api;
+GRANT SELECT ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+TO rf_backup;
+REVOKE ALL ON TABLE
+    network_landing_points,
+    network_routes,
+    network_route_segments,
+    network_route_landings,
+    network_country_bandwidth,
+    network_performance_samples,
+    network_asns,
+    network_prefixes,
+    network_peering_edges,
+    network_routing_observations,
+    network_outage_events,
+    network_network_metrics,
+    network_ixp_traffic_samples,
+    network_coverage_units,
+    network_coverage_stats,
+    network_facility_energy,
+    network_facility_context,
+    network_entity_snapshots,
+    network_change_events,
+    network_trend_points,
+    network_watchlist,
+    network_curation_rules
+FROM rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- D12 admin MNC aliases are the opposite: the API owns the admin CRUD. The
 -- generic loop above already grants rf_api SELECT/INSERT/UPDATE/DELETE; the
 -- matcher only reads the table (see its grant list below). The D01 admin
 -- match overrides follow the same shape: API-owned CRUD (including the soft
 -- revoke UPDATE) with the generic-loop DML grant, matcher SELECT only.
+-- 0046 personal saved map views and user favorites are API-owned. The
+-- generic rf_api DML loop above grants SELECT/INSERT/UPDATE/DELETE on both
+-- tables and the rf_backup loop grants SELECT; every other service role is
+-- denied by its explicit list below. No new roles or sequences are needed.
+-- 0047 adds only columns and partial indexes to the existing watchdogs table;
+-- the existing watchdogs grants (rf_api/rf_watchdog DML, rf_backup SELECT)
+-- already cover them, so no additional grants are introduced. 0048 likewise
+-- only adds columns, defaults, and check constraints on watchdogs.
+-- 0049 watchdog_feed_tokens is API-owned: rf_api SELECT/INSERT/UPDATE/DELETE,
+-- rf_backup SELECT, PUBLIC and every other service role denied. The generic
+-- loops cover the same matrix; the explicit statements keep the new table's
+-- contract visible here as well. 0050 push_subscriptions is pinned below with
+-- its asymmetric watchdog grant.
+REVOKE ALL ON TABLE watchdog_feed_tokens FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE watchdog_feed_tokens TO rf_api;
+GRANT SELECT ON TABLE watchdog_feed_tokens TO rf_backup;
+REVOKE ALL ON TABLE watchdog_feed_tokens FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0050 push_subscriptions is API-owned registration data with watchdog-written
+-- delivery statistics. rf_api keeps DML; rf_watchdog may read subscriptions and
+-- record success/failure or remove a stale endpoint, but never INSERT; rf_backup
+-- gets SELECT; every other service role is denied.
+REVOKE ALL ON TABLE push_subscriptions FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_api;
+GRANT SELECT ON TABLE push_subscriptions TO rf_backup;
+GRANT SELECT, UPDATE, DELETE ON TABLE push_subscriptions TO rf_watchdog;
+REVOKE ALL ON TABLE push_subscriptions FROM
+    rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
+-- 0052 admin_audit_log is an append-only audit trail. The generic rf_api DML
+-- loop above is narrowed to SELECT/INSERT only (never UPDATE, DELETE, or
+-- TRUNCATE); rf_backup gets SELECT; every other service role and PUBLIC are
+-- denied so no runtime writer can rewrite or erase audit history. Retention is
+-- an owner-only manual cleanup (365 days), never an API operation.
+REVOKE ALL ON TABLE admin_audit_log FROM PUBLIC;
+REVOKE ALL ON TABLE admin_audit_log FROM rf_api;
+GRANT SELECT, INSERT ON TABLE admin_audit_log TO rf_api;
+GRANT SELECT ON TABLE admin_audit_log TO rf_backup;
+REVOKE ALL ON TABLE admin_audit_log FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0053 api_request_log is retention-prunable operational request history. The
+-- generic rf_api DML loop above is narrowed to SELECT/INSERT/DELETE (never
+-- UPDATE or TRUNCATE); rf_backup gets SELECT; every other service role and
+-- PUBLIC are denied on the table and sequence.
+REVOKE ALL ON TABLE api_request_log FROM PUBLIC;
+REVOKE ALL ON TABLE api_request_log FROM rf_api;
+GRANT SELECT, INSERT, DELETE ON TABLE api_request_log TO rf_api;
+GRANT SELECT ON TABLE api_request_log TO rf_backup;
+REVOKE ALL ON TABLE api_request_log FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0054 notification center: alert_events is the watchdog-owned alert outbox.
+-- rf_api may read it and update ONLY the per-user read_at/dismissed_at columns
+-- (never table-level UPDATE, INSERT, DELETE, or other columns); rf_watchdog
+-- keeps its existing DML including INSERT; rf_backup gets SELECT; all other
+-- service roles and PUBLIC are denied. user_preferences is API-owned DML with
+-- rf_backup SELECT and explicit denials for every other service role/PUBLIC.
+REVOKE ALL ON TABLE alert_events FROM PUBLIC;
+REVOKE ALL ON TABLE alert_events FROM rf_api;
+GRANT SELECT ON TABLE alert_events TO rf_api;
+GRANT UPDATE (read_at, dismissed_at) ON TABLE alert_events TO rf_api;
+REVOKE ALL ON TABLE alert_events FROM
+    rf_ingestor, rf_live, rf_maint, rf_bts_matcher;
+REVOKE ALL ON TABLE user_preferences FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE user_preferences TO rf_api;
+GRANT SELECT ON TABLE user_preferences TO rf_backup;
+REVOKE ALL ON TABLE user_preferences FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0057 backup_runs is append-only backup status history. The generic rf_api
+-- DML loop above is narrowed to SELECT only (used by /admin/slo and /metrics);
+-- rf_backup gets SELECT + INSERT with no UPDATE/DELETE/TRUNCATE and still
+-- writes no other table; every other service role and PUBLIC are denied on
+-- the table and its sequence.
+REVOKE ALL ON TABLE backup_runs FROM PUBLIC;
+REVOKE ALL ON TABLE backup_runs FROM rf_api;
+GRANT SELECT ON TABLE backup_runs TO rf_api;
+GRANT SELECT, INSERT ON TABLE backup_runs TO rf_backup;
+REVOKE ALL ON TABLE backup_runs FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0058 feature_flags is API-owned operational state: rf_api DML for the
+-- admin flags API and flag middleware/config endpoint, rf_backup SELECT,
+-- PUBLIC and every other service role denied. The generic loops cover the
+-- same matrix; the explicit statements keep the contract visible here too.
+REVOKE ALL ON TABLE feature_flags FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE feature_flags TO rf_api;
+GRANT SELECT ON TABLE feature_flags TO rf_backup;
+REVOKE ALL ON TABLE feature_flags FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
@@ -279,8 +577,10 @@ TO rf_live;
 GRANT SELECT ON TABLE worker_catalog TO rf_live;
 GRANT SELECT, INSERT, DELETE ON TABLE worker_runs TO rf_live;
 
--- rf_watchdog: owns alert state and reads the history streams and current
--- station rows it matches. Runtime only reads worker_heartbeats and history.
+-- rf_watchdog: owns alert state and reads the history streams, current
+-- station rows it matches, and satellite TLEs for pass reminders. Runtime
+-- only reads worker_heartbeats and history. Migration 0055 grants SELECT on
+-- satellites (never TLE output; the bot only predicts passes).
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     watchdogs,
     alert_events,
@@ -294,7 +594,8 @@ GRANT SELECT ON TABLE
     live_repeaters,
     ingest_runs,
     stations,
-    bts_site_events
+    bts_site_events,
+    satellites
 TO rf_watchdog;
 
 -- rf_backup: read-only access for pg_dump, including materialized views.
@@ -372,6 +673,135 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
 GRANT USAGE ON SEQUENCE
     bts_site_members_id_seq, bts_site_events_id_seq, worker_runs_id_seq
 TO rf_bts_matcher;
+-- 0052 admin audit log sequence is API-only: revoke the generic sequence
+-- grant from PUBLIC and every runtime role except rf_api (rf_backup keeps the
+-- generic dump sequence grant) so no other role can generate audit log IDs.
+REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE admin_audit_log_id_seq FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0053 request log sequence is API-only: revoke the generic sequence grant
+-- from every other runtime role so it cannot generate request log IDs.
+REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE api_request_log_id_seq FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+-- 0057 backup_runs_id_seq is only used by rf_backup's append-only status
+-- INSERT (USAGE) and pg_dump sequence-state read (SELECT). Revoke the generic
+-- sequence grant from every other service role and PUBLIC.
+REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM PUBLIC;
+REVOKE ALL ON SEQUENCE backup_runs_id_seq FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_maint, rf_bts_matcher;
+GRANT USAGE, SELECT ON SEQUENCE backup_runs_id_seq TO rf_backup;
+-- 0061/0062 network reference/audit bigserial sequences are reserved for
+-- owner/CLI writes plus the backup dump grant. Revoke the generic sequence
+-- grant and any other privileges from PUBLIC and every runtime role except
+-- rf_backup, whose USAGE/SELECT dump grant is deliberate (pg_dump sequence
+-- state; never UPDATE and no table write grant).
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM PUBLIC;
+REVOKE ALL ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
+GRANT USAGE, SELECT ON SEQUENCE
+    network_cities_id_seq,
+    network_city_boundaries_id_seq,
+    network_operators_id_seq,
+    network_facilities_id_seq,
+    network_ixps_id_seq,
+    network_import_runs_id_seq
+TO rf_backup;
+-- 0063 network bigserial sequences are reserved for owner/CLI writes plus the
+-- backup dump grant, except network_watchlist_id_seq and
+-- network_curation_rules_id_seq which additionally grant USAGE to rf_api for
+-- API inserts. Revoke the generic sequence grant and any other privileges
+-- from PUBLIC and every runtime role; rf_backup keeps USAGE/SELECT only.
+REVOKE ALL ON SEQUENCE
+    network_landing_points_id_seq,
+    network_routes_id_seq,
+    network_route_segments_id_seq,
+    network_country_bandwidth_id_seq,
+    network_performance_samples_id_seq,
+    network_asns_id_seq,
+    network_prefixes_id_seq,
+    network_peering_edges_id_seq,
+    network_routing_observations_id_seq,
+    network_outage_events_id_seq,
+    network_network_metrics_id_seq,
+    network_ixp_traffic_samples_id_seq,
+    network_coverage_units_id_seq,
+    network_coverage_stats_id_seq,
+    network_facility_energy_id_seq,
+    network_facility_context_id_seq,
+    network_entity_snapshots_id_seq,
+    network_change_events_id_seq,
+    network_trend_points_id_seq,
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+FROM PUBLIC;
+REVOKE ALL ON SEQUENCE
+    network_landing_points_id_seq,
+    network_routes_id_seq,
+    network_route_segments_id_seq,
+    network_country_bandwidth_id_seq,
+    network_performance_samples_id_seq,
+    network_asns_id_seq,
+    network_prefixes_id_seq,
+    network_peering_edges_id_seq,
+    network_routing_observations_id_seq,
+    network_outage_events_id_seq,
+    network_network_metrics_id_seq,
+    network_ixp_traffic_samples_id_seq,
+    network_coverage_units_id_seq,
+    network_coverage_stats_id_seq,
+    network_facility_energy_id_seq,
+    network_facility_context_id_seq,
+    network_entity_snapshots_id_seq,
+    network_change_events_id_seq,
+    network_trend_points_id_seq,
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+FROM
+    rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
+    rf_bts_matcher;
+GRANT USAGE ON SEQUENCE
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+TO rf_api;
+GRANT USAGE, SELECT ON SEQUENCE
+    network_landing_points_id_seq,
+    network_routes_id_seq,
+    network_route_segments_id_seq,
+    network_country_bandwidth_id_seq,
+    network_performance_samples_id_seq,
+    network_asns_id_seq,
+    network_prefixes_id_seq,
+    network_peering_edges_id_seq,
+    network_routing_observations_id_seq,
+    network_outage_events_id_seq,
+    network_network_metrics_id_seq,
+    network_ixp_traffic_samples_id_seq,
+    network_coverage_units_id_seq,
+    network_coverage_stats_id_seq,
+    network_facility_energy_id_seq,
+    network_facility_context_id_seq,
+    network_entity_snapshots_id_seq,
+    network_change_events_id_seq,
+    network_trend_points_id_seq,
+    network_watchlist_id_seq,
+    network_curation_rules_id_seq
+TO rf_backup;
 
 -- The history trigger functions stay exactly as migrations 0007 and 0011
 -- define them: SECURITY INVOKER. rf_ingestor holds INSERT on the derived
@@ -389,6 +819,51 @@ GRANT EXECUTE ON FUNCTION
     public.record_network_site_state(),
     public.record_station_source_state()
 TO rf_api, rf_ingestor;
+-- 0051 alert notify trigger: SECURITY INVOKER and only pg_notify. The API and
+-- watchdog write alert_events and need EXECUTE; PUBLIC and all other service
+-- roles stay denied so a temporary-table trigger cannot invoke it.
+REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
+REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
+    rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
+-- 0059 watchdog test alert queue: narrow SECURITY DEFINER helper so rf_api
+-- can insert the fixed TEST/TEST/PENDING alert while its alert_events table
+-- grant stays SELECT plus column-level UPDATE(read_at, dismissed_at). Only
+-- rf_api may execute it; rf_watchdog keeps table DML but not this helper.
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) TO rf_api;
+REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
+    uuid, uuid, text, text, text, text
+) FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
+-- 0056 global search: rf_unaccent(text) is the IMMUTABLE expression-index
+-- wrapper around the pinned public.unaccent dictionary. Only its callers and
+-- the writers of the indexed tables may execute it (PostgreSQL evaluates
+-- expression-index functions with the writing role's privileges on
+-- INSERT/UPDATE into stations and bts_sites); every other runtime role and
+-- PUBLIC stays denied. similarity() ranks results and unaccent() backs the
+-- wrapper; grant EXECUTE for them to the search roles explicitly.
+-- The extension functions are PUBLIC-executable by default and migration
+-- 0056 is already applied, so bootstrap converges those PUBLIC grants too:
+-- PUBLIC (and unrelated service roles) are denied EXECUTE below.
+REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.rf_unaccent(text) TO
+    rf_api, rf_ingestor, rf_bts_matcher;
+REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM
+    rf_live, rf_watchdog, rf_backup, rf_maint;
+REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.unaccent(regdictionary, text) TO
+    rf_api, rf_ingestor, rf_bts_matcher;
+REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM
+    rf_live, rf_watchdog, rf_backup, rf_maint;
+REVOKE ALL ON FUNCTION public.similarity(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO rf_api;
+REVOKE ALL ON FUNCTION public.similarity(text, text) FROM
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
 SQL
 
 echo "database roles bootstrapped"

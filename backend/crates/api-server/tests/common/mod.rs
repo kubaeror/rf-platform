@@ -14,6 +14,17 @@ pub mod cell_sites;
 pub mod infra;
 pub mod maritime;
 pub mod mvt;
+pub mod network;
+pub mod network_bandwidth;
+pub mod network_consent;
+pub mod network_coverage;
+pub mod network_curation;
+pub mod network_facility_context;
+pub mod network_graph;
+pub mod network_history;
+pub mod network_outages;
+pub mod network_routes;
+pub mod network_routing;
 
 use std::collections::BTreeMap;
 

@@ -22,7 +22,7 @@ pub fn short_error(error: &anyhow::Error) -> String {
 /// Scheme, host, port, and path of a URL, without credentials, query, or
 /// fragment.
 pub(crate) fn redacted_url(raw: &str) -> String {
-    redact_one_url(raw).unwrap_or_else(|| "<unparseable SondeHub URL>".to_string())
+    redact_one_url(raw).unwrap_or_else(|| "<unparseable URL>".to_string())
 }
 
 /// Remove credentials, query strings, fragments, and token-like path segments
@@ -147,7 +147,7 @@ mod tests {
         );
         assert_eq!(
             redacted_url("not a url?token=super-secret"),
-            "<unparseable SondeHub URL>"
+            "<unparseable URL>"
         );
     }
 

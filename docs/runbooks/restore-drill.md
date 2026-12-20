@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 44) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 62) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -235,11 +235,23 @@ UNION ALL SELECT 'external_bathymetry_contours', count(*) FROM external_bathymet
 UNION ALL SELECT 'external_seabed_habitats', count(*) FROM external_seabed_habitats
 UNION ALL SELECT 'infra_atlas_probe', count(*) FROM infra_atlas_probe
 UNION ALL SELECT 'cell_sites', count(*) FROM cell_sites
+UNION ALL SELECT 'geo_countries', count(*) FROM geo_countries
+UNION ALL SELECT 'network_cities', count(*) FROM network_cities
+UNION ALL SELECT 'network_city_external_refs', count(*) FROM network_city_external_refs
+UNION ALL SELECT 'network_city_boundaries', count(*) FROM network_city_boundaries
+UNION ALL SELECT 'network_operators', count(*) FROM network_operators
+UNION ALL SELECT 'network_facilities', count(*) FROM network_facilities
+UNION ALL SELECT 'network_ixps', count(*) FROM network_ixps
+UNION ALL SELECT 'network_ixp_members', count(*) FROM network_ixp_members
+UNION ALL SELECT 'network_facility_operators', count(*) FROM network_facility_operators
+UNION ALL SELECT 'network_ixp_facilities', count(*) FROM network_ixp_facilities
+UNION ALL SELECT 'network_import_runs', count(*) FROM network_import_runs
 UNION ALL SELECT 'bts_sites', count(*) FROM bts_sites
 UNION ALL SELECT 'bts_site_members', count(*) FROM bts_site_members
 UNION ALL SELECT 'bts_site_aliases', count(*) FROM bts_site_aliases
 UNION ALL SELECT 'bts_operator_mnc_aliases', count(*) FROM bts_operator_mnc_aliases
 UNION ALL SELECT 'bts_match_overrides', count(*) FROM bts_match_overrides
+UNION ALL SELECT 'backup_runs', count(*) FROM backup_runs
 UNION ALL SELECT 'users', count(*) FROM users;
 SQL
 ```
@@ -278,9 +290,10 @@ contour count.
 Verify the C13a Atlas licence/privacy guard with the same owner connection:
 
 ```sql
-SELECT key, enabled, license_status, attribution, terms_url
+SELECT key, enabled, license_status, consent_required, attribution, terms_url
 FROM source_catalog
-WHERE key IN ('RIPE_ATLAS', 'PEERINGDB')
+WHERE key IN ('RIPE_ATLAS', 'PEERINGDB', 'GEONAMES', 'GHSL_UCDB',
+              'EUROSTAT_GISCO', 'WIKIDATA')
 ORDER BY key;
 
 SELECT count(*) FILTER (WHERE description IS NOT NULL) AS descriptions,
@@ -298,17 +311,24 @@ Accept the restore only when:
 
 - `postgis_full_version()` returns a PostGIS 3.7 build;
 - the newest `_sqlx_migrations` row is the version the deployed binary expects
-  (currently 44) and `success` is true;
+  (currently 62) and `success` is true;
 - table counts are plausible for the dump date or match the source counts
   recorded before the drill. A zero count on every table means the wrong dump
   or a partial restore;
-- `source_catalog` contains 50 sources including `UKE_DAB`, `UKE_DVB`, the
+- `source_catalog` contains 54 sources including `UKE_DAB`, `UKE_DVB`, the
   five amateur sources `PZK`, `BRANDMEISTER_TALKGROUPS`, `ALLSTAR`, `M17`, and
   `DVREF`, the maritime/spectrum sources `SIPAM`, `EMODNET_BATHY`,
   `EMODNET_HABITATS`, `EMODNET_HA`, `EFIS`, and `GFW`, the geospatial
-  sources `RIPE_ATLAS` and `PEERINGDB`, the cellular source `OPENCELLID`, and
-  the derived `BTS_MATCH` source; the five `broadcast_*`, five `amateur_*`,
-  three `external_*` maritime, `infra_atlas_probe`, `cell_sites`, and derived
+  sources `RIPE_ATLAS` and `PEERINGDB`, the network sources `GEONAMES`,
+  `GHSL_UCDB`, `EUROSTAT_GISCO`, and `WIKIDATA`, the cellular source
+  `OPENCELLID`, and the derived `BTS_MATCH` source; the five `broadcast_*`,
+  five `amateur_*`, three `external_*` maritime, `infra_atlas_probe`,
+  `cell_sites`, the Wave 6 network tables (`geo_countries`,
+  `network_cities`, `network_city_boundaries`, `network_city_external_refs`,
+  `network_operators`, `network_facilities`, `network_ixps`,
+  `network_facility_operators`, `network_ixp_members`,
+  `network_ixp_facilities`, `network_import_runs` — all read-only `SELECT` for
+  `rf_api`/`rf_backup`, other runtime roles and PUBLIC denied), and derived
   `bts_sites`/`bts_site_members`/`bts_site_aliases` tables are present, plus
   the API-owned `bts_operator_mnc_aliases` admin map and the API-owned
   `bts_match_overrides` review decisions.
@@ -339,11 +359,19 @@ Accept the restore only when:
   abandoned, 80 written off, 23 never connected; 14 connected anchors), all
   marked `precision='obfuscated'`, with approximate points; null geometry is
   allowed and must be preserved. The reserved `description` column is always
-  `NULL`. `PEERINGDB` is present with `enabled=false` and
-  `license_status='pending'`, and has no data table, rows, API/MVT layer, or
-  worker app. Keep the `RIPE Atlas, RIPE NCC` attribution and the
-  research/non-commercial notice (commercial use requires prior RIPE NCC
-  permission) visible after the restore.
+  `NULL`. In schema-62 dumps (Wave 6), `PEERINGDB` is present with
+  `enabled=true`, `license_status='approved'`, `consent_required=false` on
+  its AUP basis (research/non-commercial, no bulk pass-on); its network rows
+  live only in the Wave 6 `network_*` tables (imported by the approved
+  `c13-peeringdb` worker, or still empty before its first run) and are served
+  by `/api/infra/v1/network/*` and the four network MVT layers/`/network` UI
+  (`PEERINGDB` is not served by the C13a probe routes). Pre-Wave-6 dumps
+  (schema < 62) instead have the old `enabled=false`/`license_status='pending'`
+  seed with no network tables, rows, API/MVT layer, or worker app; such a dump
+  is valid only for its older schema, not as a schema-62 restore. Keep the
+  `RIPE Atlas, RIPE NCC` attribution and the research/non-commercial notice
+  (commercial use requires prior RIPE NCC permission) visible after the
+  restore.
 - The C14a OpenCelliD count is plausible for the dump date. `OPENCELLID` is
   present with `enabled=true`, `license_status='approved'`,
   `category='CELLULAR'`, `auth_mode='FREE_ACCOUNT'`,
@@ -370,6 +398,16 @@ Accept the restore only when:
 - `DVREF` is present with `enabled=false` and no `amateur_*` rows. Zero DVRef
   rows are expected because the source is callsign-gated; do not "fix" the
   restore by enabling it or inventing data.
+
+`backup_runs` (migration `0057`) is the append-only backup status history. A
+restored database from a fresh backup should contain earlier POSTGIS/SEAWEEDFS
+status rows; the dump is taken before the job appends its own terminal row, so
+an empty table is valid only for a dump taken before backup status recording
+was deployed. The status history is operational metadata only and does not
+replace the object-store and healthcheck checks in
+[`deploy/coolify.md`](../../deploy/coolify.md#backups). The restored staging
+API's `/admin/slo` page should render the backup cards and recent-runs table
+once the runtime role can read `backup_runs`.
 
 Do not copy production users, sessions, watchdog targets, community reports,
 or alert bodies into a shared record. The counts are enough.

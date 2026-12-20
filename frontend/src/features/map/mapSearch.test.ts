@@ -7,11 +7,14 @@ import {
   defaultMapLayersWith,
   emptyMapSearch,
   filtersFromLayers,
+  MAP_SEARCH_PARAM_KEYS,
   formatLiveParam,
   layersFromFilters,
+  mapQueryValidationError,
   normalizeLayerKeys,
   parseLiveParam,
   parseMapSearch,
+  savedViewQueryFromSearch,
   stripMapSessionParams,
 } from './mapSearch'
 import { createDefaultMapFilters } from './mapUiState'
@@ -44,6 +47,11 @@ describe('parseMapSearch / buildMapSearch', () => {
       lon: 19.9,
       z: 9,
       layers: ['stations', 'bts'],
+      coverageMetric: null,
+      pathFrom: null,
+      pathTo: null,
+      pathMaxHops: null,
+      pathIndex: null,
     })
 
     const built = buildMapSearch(value)
@@ -254,6 +262,130 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(custom.showBtsSites).toBe(true)
     expect(custom.showLinks).toBe(false)
     expect(layersFromFilters(custom)).toEqual(['stations', 'bts'])
+
+    expect(defaults.showMaidenheadGrid).toBe(false)
+    const grid = filtersFromLayers(defaults, ['maidenhead-grid'])
+    expect(grid.showMaidenheadGrid).toBe(true)
+    expect(layersFromFilters(grid)).toEqual(['maidenhead-grid'])
+  })
+
+  it('round-trips the network layer keys in canonical order', () => {
+    const defaults = createDefaultMapFilters()
+
+    expect(defaults.showNetworkCities).toBe(false)
+    expect(defaults.showNetworkCityBoundaries).toBe(false)
+    expect(defaults.showNetworkFacilities).toBe(false)
+    expect(defaults.showNetworkIxps).toBe(false)
+
+    const parsed = parseMapSearch(
+      '?layers=network-ixps,network-facilities,network-cities,network-city-boundaries,network-cities',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value.layers).toEqual([
+      'network-cities',
+      'network-city-boundaries',
+      'network-facilities',
+      'network-ixps',
+    ])
+    expect(
+      normalizeLayerKeys([
+        'network-ixps',
+        'network-cities',
+        'network-facilities',
+        'network-city-boundaries',
+      ]),
+    ).toEqual([
+      'network-cities',
+      'network-city-boundaries',
+      'network-facilities',
+      'network-ixps',
+    ])
+
+    const custom = filtersFromLayers(defaults, [
+      'network-cities',
+      'network-facilities',
+    ])
+    expect(custom.showNetworkCities).toBe(true)
+    expect(custom.showNetworkFacilities).toBe(true)
+    expect(custom.showNetworkCityBoundaries).toBe(false)
+    expect(custom.showNetworkIxps).toBe(false)
+    expect(layersFromFilters(custom)).toEqual([
+      'network-cities',
+      'network-facilities',
+    ])
+
+    const built = buildMapSearch(parsed.value)
+    expect(built.toString()).toContain(
+      'layers=network-cities%2Cnetwork-city-boundaries%2Cnetwork-facilities%2Cnetwork-ixps',
+    )
+    expect(parseMapSearch(built.toString()).value.layers).toEqual(
+      parsed.value.layers,
+    )
+
+    const shared = defaultMapLayersWith(
+      'network-facilities',
+      'network-cities',
+    )
+    expect(shared).toContain('network-cities')
+    expect(shared).toContain('network-facilities')
+    expect(shared).not.toContain('network-ixps')
+    expect(shared).not.toContain('network-city-boundaries')
+  })
+
+  it('round-trips fiber, submarine cable and landing layer keys in canonical order', () => {
+    const defaults = createDefaultMapFilters()
+
+    expect(defaults.showFiberRoutes).toBe(false)
+    expect(defaults.showSubmarineCables).toBe(false)
+    expect(defaults.showSubmarineLandings).toBe(false)
+
+    const parsed = parseMapSearch(
+      '?layers=submarine-landings,submarine-cables,fiber-routes,submarine-cables',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value.layers).toEqual([
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+
+    const linked = filtersFromLayers(defaults, [
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+    expect(linked.showFiberRoutes).toBe(true)
+    expect(linked.showSubmarineCables).toBe(true)
+    expect(linked.showSubmarineLandings).toBe(true)
+    expect(layersFromFilters(linked)).toEqual([
+      'fiber-routes',
+      'submarine-cables',
+      'submarine-landings',
+    ])
+
+    const partial = filtersFromLayers(defaults, [
+      'fiber-routes',
+      'submarine-landings',
+    ])
+    expect(partial.showFiberRoutes).toBe(true)
+    expect(partial.showSubmarineCables).toBe(false)
+    expect(partial.showSubmarineLandings).toBe(true)
+
+    const built = buildMapSearch(parsed.value)
+    expect(built.toString()).toContain(
+      'layers=fiber-routes%2Csubmarine-cables%2Csubmarine-landings',
+    )
+    expect(parseMapSearch(built.toString()).value.layers).toEqual(
+      parsed.value.layers,
+    )
+
+    const shared = defaultMapLayersWith(
+      'submarine-landings',
+      'fiber-routes',
+    )
+    expect(shared).toContain('fiber-routes')
+    expect(shared).toContain('submarine-landings')
+    expect(shared).not.toContain('submarine-cables')
   })
 
   it('builds canonical content-page layer sets from defaults plus requested layers', () => {
@@ -268,6 +400,22 @@ describe('parseMapSearch / buildMapSearch', () => {
     expect(defaultMapLayersWith('labels', 'bts')).toEqual(
       normalizeLayerKeys([...defaults, 'bts']),
     )
+  })
+})
+
+describe('savedViewQueryFromSearch', () => {
+  it('keeps only durable map params while dropping site, unknown and duplicate keys', () => {
+    const query = savedViewQueryFromSearch(
+      '?as_of=2026-09-30&panel=stations&station=s1&live=repeater%3Ar1&bts=b1&lat=52.2&lon=21&z=10&layers=stations&panel_closed=1&site=uke%3A1&unknown=1&as_of=2026-10-01',
+    )
+
+    expect(query).toBe(
+      'as_of=2026-09-30&panel=stations&station=s1&live=repeater%3Ar1&bts=b1&lat=52.2&lon=21&z=10&layers=stations&panel_closed=1',
+    )
+  })
+
+  it('returns an empty query when only non-map params are present', () => {
+    expect(savedViewQueryFromSearch('?site=uke%3A1&utm_source=test')).toBe('')
   })
 })
 
@@ -293,6 +441,177 @@ describe('stripMapSessionParams', () => {
       'site',
     ]) {
       expect(params.has(key)).toBe(false)
+    }
+  })
+})
+
+
+describe('Wave 7 map query params', () => {
+  it('lists the backend-compatible 16 allowlisted map keys including both path hop aliases', () => {
+    expect(MAP_SEARCH_PARAM_KEYS).toEqual([
+      'as_of',
+      'panel',
+      'station',
+      'live',
+      'bts',
+      'lat',
+      'lon',
+      'z',
+      'layers',
+      'panel_closed',
+      'coverageMetric',
+      'pathFrom',
+      'pathTo',
+      'pathMaxHops',
+      'pathMinHops',
+      'pathIndex',
+    ])
+  })
+
+  it('round-trips new layer keys in canonical order', () => {
+    const parsed = parseMapSearch(
+      '?layers=path-highlight,network-outage-events,network-asn-presence,network-coverage,network-performance,network-coverage',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value.layers).toEqual([
+      'network-performance',
+      'network-coverage',
+      'network-asn-presence',
+      'network-outage-events',
+      'path-highlight',
+    ])
+    expect(
+      normalizeLayerKeys([
+        'path-highlight',
+        'network-outage-events',
+        'network-performance',
+      ]),
+    ).toEqual([
+      'network-performance',
+      'network-outage-events',
+      'path-highlight',
+    ])
+    expect(
+      buildMapSearch(parsed.value).toString(),
+    ).toContain(
+      'layers=network-performance%2Cnetwork-coverage%2Cnetwork-asn-presence%2Cnetwork-outage-events%2Cpath-highlight',
+    )
+  })
+
+  it('parses and builds coverageMetric and path params, accepting pathMinHops as an alias', () => {
+    const parsed = parseMapSearch(
+      '?coverageMetric=ftth&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value).toMatchObject({
+      coverageMetric: 'ftth',
+      pathFrom: 1,
+      pathTo: 2,
+      pathMaxHops: 4,
+      pathIndex: 0,
+    })
+    expect(buildMapSearch(parsed.value).toString()).toBe(
+      'coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0',
+    )
+
+    const explicitMax = parseMapSearch(
+      '?pathFrom=7&pathTo=9&pathMaxHops=2&pathIndex=3',
+    )
+    expect(explicitMax.invalidKeys).toEqual([])
+    expect(explicitMax.value).toMatchObject({
+      pathFrom: 7,
+      pathTo: 9,
+      pathMaxHops: 2,
+      pathIndex: 3,
+    })
+    expect(buildMapSearch(explicitMax.value).toString()).toBe(
+      'pathFrom=7&pathTo=9&pathMaxHops=2&pathIndex=3',
+    )
+  })
+
+  it('rejects invalid coverageMetric, city ids, hop ranges and pathIndex', () => {
+    expect(parseMapSearch('?coverageMetric=GIGABIT').invalidKeys).toEqual([
+      'coverageMetric',
+    ])
+    expect(
+      parseMapSearch('?coverageMetric=ftth&pathFrom=0&pathTo=-1&pathMaxHops=7&pathIndex=-1')
+        .invalidKeys,
+    ).toEqual(['pathFrom', 'pathTo', 'pathMaxHops', 'pathIndex'])
+    expect(
+      parseMapSearch('?pathMinHops=9&pathFrom=1.5&pathIndex=abc').invalidKeys,
+    ).toEqual(['pathFrom', 'pathMinHops', 'pathIndex'])
+    // Blank coverageMetric is treated as absent like the backend.
+    expect(parseMapSearch('?coverageMetric=%20').invalidKeys).toEqual([])
+    expect(parseMapSearch('?coverageMetric=%20').value.coverageMetric).toBeNull()
+    // Conflicting aliases prefer pathMaxHops and flag the alias.
+    expect(
+      parseMapSearch('?pathMaxHops=2&pathMinHops=4').invalidKeys,
+    ).toEqual(['pathMinHops'])
+    expect(
+      parseMapSearch('?pathMaxHops=2&pathMinHops=4').value.pathMaxHops,
+    ).toBe(2)
+  })
+
+  it('validates saved-view query allowlists and coverageMetric identically to the backend', () => {
+    expect(
+      mapQueryValidationError(
+        'layers=network-coverage,path-highlight&coverageMetric=fwa&pathFrom=1&pathTo=2&pathMaxHops=4&pathMinHops=1&pathIndex=0',
+      ),
+    ).toBeNull()
+    for (const valid of ['gigabit', 'ftth', '5g', 'fwa', '', '%20ftth%20']) {
+      expect(mapQueryValidationError(`coverageMetric=${valid}`), valid).toBeNull()
+    }
+    for (const invalid of ['GIGABIT', 'bogus', 'lte', 'ftth%20x']) {
+      expect(
+        mapQueryValidationError(`coverageMetric=${invalid}`),
+        invalid,
+      ).toBe('coverageMetric must be one of gigabit, ftth, 5g, fwa')
+    }
+    expect(mapQueryValidationError('unknown=1')).toBe(
+      'query parameter is not allowed',
+    )
+    expect(mapQueryValidationError('pathFrom=1&pathFrom=2')).toBe(
+      'query parameters must not repeat',
+    )
+    expect(mapQueryValidationError('?layers=stations')).toBe(
+      "query must not start with a leading '?'",
+    )
+  })
+
+  it('preserves new durable keys in saved views and strips them on logout', () => {
+    expect(
+      savedViewQueryFromSearch(
+        '?layers=network-coverage,path-highlight&coverageMetric=ftth&coverageMetric=fwa&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0&site=uke%3A1',
+      ),
+    ).toBe(
+      'layers=network-coverage%2Cpath-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0',
+    )
+    expect(
+      savedViewQueryFromSearch(
+        '?layers=network-coverage&coverageMetric=bogus&pathFrom=1&pathTo=2',
+      ),
+    ).toBe('layers=network-coverage&pathFrom=1&pathTo=2')
+    expect(
+      savedViewQueryFromSearch(
+        '?coverageMetric=bogus&coverageMetric=5g&layers=network-coverage',
+      ),
+    ).toBe('coverageMetric=5g&layers=network-coverage')
+    const stripped = new URLSearchParams(
+      stripMapSessionParams(
+        '?as_of=2026-09-30&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0&layers=network-coverage,path-highlight&keep=1',
+      ),
+    )
+    expect(stripped.get('as_of')).toBe('2026-09-30')
+    expect(stripped.get('keep')).toBe('1')
+    for (const key of [
+      'coverageMetric',
+      'pathFrom',
+      'pathTo',
+      'pathMaxHops',
+      'pathIndex',
+      'layers',
+    ]) {
+      expect(stripped.has(key), key).toBe(false)
     }
   })
 })
