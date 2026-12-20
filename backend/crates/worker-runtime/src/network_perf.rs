@@ -17,7 +17,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
 use crate::network_refs::{ImportIssue, ImportSummary};
-pub use crate::network_routes_import::SourceGateState;
+pub use crate::network_sources::SourceGateState;
+use crate::network_sources::is_supported_country_code;
 
 pub const MIN_SAMPLE_COUNT: i64 = 100;
 
@@ -39,13 +40,6 @@ const CSV_COLUMNS: [&str; 12] = [
     "median_download_mbps",
     "median_upload_mbps",
     "median_latency_ms",
-];
-
-const SUPPORTED_COUNTRIES: [&str; 50] = [
-    "AD", "AL", "AT", "AX", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
-    "FO", "FR", "GB", "GG", "GI", "GR", "HR", "HU", "IE", "IM", "IS", "IT", "JE", "LI", "LT", "LU",
-    "LV", "MC", "MD", "ME", "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM",
-    "UA", "VA",
 ];
 
 const PERFORMANCE_SOURCES: [&str; 2] = ["MLAB_NDT", "OOKLA_OPEN"];
@@ -86,7 +80,6 @@ pub struct PerfImportOptions<'a> {
 type RowResult<T> = std::result::Result<T, (&'static str, &'static str)>;
 type NumberedRows = Vec<(usize, PerfImportRow)>;
 type ParsedPerfRows = (NumberedRows, Vec<ImportIssue>);
-type PerfGateRow = (bool, String, bool, Option<String>, Option<NaiveDate>);
 
 fn issue(row: Option<usize>, code: &str, message: &str) -> ImportIssue {
     ImportIssue {
@@ -114,7 +107,7 @@ fn normalize_country_code(raw: Option<&str>) -> RowResult<String> {
             "invalid_country_code",
             "country_code must be a two-letter geo_countries code",
         ))?;
-    if value.len() != 2 || !SUPPORTED_COUNTRIES.contains(&value.as_str()) {
+    if value.len() != 2 || !is_supported_country_code(&value) {
         return Err((
             "invalid_country_code",
             "country_code is not an in-scope geo_countries code",
@@ -561,35 +554,7 @@ pub fn parse_perf_json(bytes: &[u8]) -> Result<(Vec<PerfImportRow>, Vec<ImportIs
 }
 
 pub async fn check_perf_source_gate(pool: &PgPool, source_key: &str) -> Result<SourceGateState> {
-    let row: Option<PerfGateRow> = sqlx::query_as(
-        "SELECT enabled, license_status, consent_required, consent_reference, consent_date
-         FROM source_catalog
-         WHERE key = $1",
-    )
-    .bind(source_key)
-    .fetch_optional(pool)
-    .await?;
-    let Some((enabled, license_status, consent_required, consent_reference, consent_date)) = row
-    else {
-        return Ok(SourceGateState::Missing);
-    };
-    match license_status.as_str() {
-        "approved" => {}
-        "rejected" => return Ok(SourceGateState::Rejected),
-        _ => return Ok(SourceGateState::Pending),
-    }
-    if !enabled {
-        return Ok(SourceGateState::Disabled);
-    }
-    if consent_required {
-        let has_reference = consent_reference
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-        if !has_reference || consent_date.is_none() {
-            return Ok(SourceGateState::Pending);
-        }
-    }
-    Ok(SourceGateState::Approved)
+    crate::network_sources::check_source_gate_state(pool, source_key).await
 }
 
 async fn load_scope_countries(conn: &mut PgConnection) -> Result<HashSet<String>> {

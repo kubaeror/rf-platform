@@ -114,14 +114,6 @@ pub enum SourceGate {
     NotFound,
 }
 
-/// Closed set of countries seeded in `geo_countries` (migration 0061).
-const SUPPORTED_COUNTRIES: &[&str] = &[
-    "AD", "AL", "AT", "AX", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
-    "FO", "FR", "GB", "GG", "GI", "GR", "HR", "HU", "IE", "IM", "IS", "IT", "JE", "LI", "LT", "LU",
-    "LV", "MC", "MD", "ME", "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM",
-    "UA", "VA",
-];
-
 const BOUNDARY_TYPES: &[&str] = &["ADMIN", "URBAN_AREA", "METRO", "MUNICIPALITY"];
 const FACILITY_TYPES: &[&str] = &["DATACENTER", "COLOCATION", "IXP_FACILITY", "OTHER"];
 const FACILITY_STATUSES: &[&str] = &["ACTIVE", "PLANNED", "DECOMMISSIONED", "UNKNOWN"];
@@ -175,7 +167,7 @@ fn parse_country_code(raw: Option<&str>) -> RowResult<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_uppercase)
         .ok_or(("invalid_country_code", "missing country_code"))?;
-    if !SUPPORTED_COUNTRIES.contains(&value.as_str()) {
+    if !crate::network_sources::is_supported_country_code(&value) {
         return Err((
             "invalid_country_code",
             "country_code is not in geo_countries",
@@ -750,44 +742,16 @@ pub fn parse_cities_csv(bytes: &[u8]) -> Result<(Vec<ParsedCity>, Vec<ImportIssu
     Ok((rows, issues))
 }
 
-type SourceGateRow = (
-    bool,
-    String,
-    bool,
-    Option<String>,
-    Option<chrono::NaiveDate>,
-);
-
 pub async fn check_source_gate(pool: &PgPool, source_key: &str) -> Result<SourceGate> {
-    let row: Option<SourceGateRow> = sqlx::query_as(
-        "SELECT enabled, license_status, consent_required, consent_reference, consent_date
-             FROM source_catalog
-             WHERE key = $1",
-    )
-    .bind(source_key)
-    .fetch_optional(pool)
-    .await?;
-    let Some((enabled, license_status, consent_required, consent_reference, consent_date)) = row
-    else {
-        return Ok(SourceGate::NotFound);
-    };
-    if !enabled {
-        return Ok(SourceGate::Disabled);
-    }
-    match license_status.as_str() {
-        "approved" => {}
-        "rejected" => return Ok(SourceGate::Rejected),
-        _ => return Ok(SourceGate::Pending),
-    }
-    if consent_required {
-        let has_reference = consent_reference
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-        if !has_reference || consent_date.is_none() {
-            return Ok(SourceGate::Pending);
-        }
-    }
-    Ok(SourceGate::Approved)
+    use crate::network_sources::SourceGateState;
+    let state = crate::network_sources::check_source_gate_state(pool, source_key).await?;
+    Ok(match state {
+        SourceGateState::Approved => SourceGate::Approved,
+        SourceGateState::Pending => SourceGate::Pending,
+        SourceGateState::Disabled => SourceGate::Disabled,
+        SourceGateState::Rejected => SourceGate::Rejected,
+        SourceGateState::Missing => SourceGate::NotFound,
+    })
 }
 
 pub fn gate_error_message(source_key: &str, _gate: SourceGate) -> String {

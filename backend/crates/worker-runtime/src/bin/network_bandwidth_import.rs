@@ -90,6 +90,13 @@ async fn run(cli: Cli) -> Result<ImportSummary> {
     }
     let bytes = read_file(&cli.file)?;
     if cli.dry_run {
+        if let Ok(database_url) = std::env::var("DATABASE_URL")
+            && !database_url.trim().is_empty()
+        {
+            let pool = connect(&database_url).await?;
+            return import_worldbank_export(&pool, cli.format, &bytes, true).await;
+        }
+        // DB-free dry run: validate/parse the export and report parsed rows.
         let points = match cli.format {
             WorldBankExportFormat::Csv => parse_worldbank_export_csv(&bytes)?,
             WorldBankExportFormat::Json => parse_worldbank_export_json(&bytes)?,

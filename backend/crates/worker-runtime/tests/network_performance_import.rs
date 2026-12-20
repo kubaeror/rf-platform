@@ -1124,7 +1124,7 @@ async fn performance_soft_delete_rollback_and_all_rejected(pool: PgPool) {
     );
 
     let update_bytes = csv_with_rows(&[
-        "PL,geonames:756135,Warszawa,,Orange Polska,FIXED,2026-01-01,2026-03-31,400,222.0,80.0,12.0",
+        "PL,geonames:756135,Warszawa,,Synthetic Fixed Alpha,FIXED,2026-01-01,2026-03-31,400,222.0,80.0,12.0",
     ]);
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let summary = import_performance(
@@ -1139,7 +1139,7 @@ async fn performance_soft_delete_rollback_and_all_rejected(pool: PgPool) {
     let (value, active): (f64, bool) = sqlx::query_as(
         "SELECT median_download_mbps::float8, active FROM network_performance_samples
          WHERE source_key = 'OOKLA_OPEN' AND city_id = $1 AND network_kind = 'FIXED'
-           AND operator_key = 'name:orange polska' AND period_start = '2026-01-01'",
+           AND operator_key = 'name:synthetic fixed alpha' AND period_start = '2026-01-01'",
     )
     .bind(warsaw)
     .fetch_one(&pool)

@@ -14,11 +14,12 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use worker_runtime::sources::http_cache;
 use worker_runtime::sources::worldbank_bandwidth::{
-    DATE_RANGE, DEFAULT_ENDPOINT, INDICATORS, MAX_BODY_BYTES, REQUEST_TIMEOUT, SOURCE,
-    USER_AGENT_VALUE, WORKER, WorldBankExportFormat, WorldBankPoint, import_worldbank_export,
-    parse_indicator_body, parse_worldbank_export_csv, parse_worldbank_export_json,
-    run_worldbank_bandwidth, run_worldbank_bandwidth_with_points,
+    DATE_RANGE, DEFAULT_ENDPOINT, INDICATORS, MAX_BODY_BYTES, MAX_REQUESTS_PER_RUN,
+    REQUEST_TIMEOUT, SOURCE, USER_AGENT_VALUE, WORKER, WorldBankExportFormat, WorldBankPoint,
+    import_worldbank_export, parse_indicator_body, parse_worldbank_export_csv,
+    parse_worldbank_export_json, run_worldbank_bandwidth, run_worldbank_bandwidth_with_points,
 };
 use worker_runtime::{RunStats, WorkerSource, run_once};
 
@@ -412,7 +413,7 @@ fn bandwidth_cli_dry_run_and_parse_contract() {
             fixture_path("offline_bandwidth.csv").to_str().unwrap(),
             "--dry-run",
         ])
-        .env_remove("DATABASE_URL")
+        .env("DATABASE_URL", "")
         .output()
         .unwrap();
     assert!(
@@ -682,7 +683,7 @@ async fn worker_disabled_gate_makes_no_http_or_writes(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn worker_budget_exhaustion_and_mid_run_denial_skip_without_writes(pool: PgPool) {
+async fn worker_production_interval_reserves_budget_once_and_runs_both_indicators(pool: PgPool) {
     let mock = MockHttp::start(|request| {
         let (bndw, pc) = fixture_bodies();
         if indicator_from_request(request) == "IT.NET.BNDW" {
@@ -692,7 +693,74 @@ async fn worker_budget_exhaustion_and_mid_run_denial_skip_without_writes(pool: P
         }
     })
     .await;
-    configure_source(&pool, Some(&mock.base_url), 0, 0).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
+    let client = reqwest::Client::new();
+    let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(stats.seen, 4);
+    assert_eq!(stats.changed, 4);
+    assert_eq!(mock.requests().len(), 2);
+    let used: i64 = sqlx::query_scalar(
+        "SELECT used_today FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        used, 1,
+        "one run-level reservation covers both indicators and all retries"
+    );
+    assert_eq!(count(&pool, "network_country_bandwidth").await, 4);
+    let runs = count(&pool, "network_import_runs").await;
+    assert_eq!(runs, 1);
+    let cache_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT request_key, status FROM fetch_cache
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cache_rows,
+        vec![
+            (
+                "worldbank:indicator:IT.NET.BNDW".to_string(),
+                "OK".to_string()
+            ),
+            (
+                "worldbank:indicator:IT.NET.BNDW.PC".to_string(),
+                "OK".to_string()
+            )
+        ]
+    );
+
+    let second = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(second, RunStats::default());
+    assert_eq!(
+        mock.requests().len(),
+        2,
+        "production cadence gate blocks the immediate second run"
+    );
+    assert_eq!(count(&pool, "network_country_bandwidth").await, 4);
+    assert_eq!(count(&pool, "network_import_runs").await, runs);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_budget_exhausted_returns_default_and_zero_writes(pool: PgPool) {
+    let mock = MockHttp::start(|request| {
+        let (bndw, pc) = fixture_bodies();
+        if indicator_from_request(request) == "IT.NET.BNDW" {
+            MockReply::ok(bndw)
+        } else {
+            MockReply::ok(pc)
+        }
+    })
+    .await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 0).await;
     let client = reqwest::Client::new();
     let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
@@ -709,31 +777,6 @@ async fn worker_budget_exhaustion_and_mid_run_denial_skip_without_writes(pool: P
     .await
     .unwrap();
     assert_eq!(used, Some(0));
-
-    sqlx::query("DELETE FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    configure_source(&pool, Some(&mock.base_url), 0, 1).await;
-    let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
-        .await
-        .unwrap();
-    assert_eq!(stats, RunStats::default());
-    assert_eq!(
-        mock.requests().len(),
-        1,
-        "budget is reserved before each request"
-    );
-    assert_eq!(count(&pool, "network_country_bandwidth").await, 0);
-    assert_eq!(count(&pool, "network_import_runs").await, 0);
-    assert_eq!(count(&pool, "fetch_cache").await, 0);
-    let used: i64 = sqlx::query_scalar(
-        "SELECT used_today FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(used, 1);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -761,7 +804,7 @@ async fn worker_http_200_then_all_304_cache_contract_and_heartbeat(pool: PgPool)
         }
     })
     .await;
-    configure_source(&pool, Some(&mock.base_url), 0, 24).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
     let client = reqwest::Client::new();
     let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
@@ -863,7 +906,7 @@ async fn worker_http_200_then_all_304_cache_contract_and_heartbeat(pool: PgPool)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used, 2, "one reservation per request");
+    assert_eq!(used, 1, "one run-level reservation covers both indicators");
 
     let domain_before: DateTime<Utc> =
         sqlx::query_scalar("SELECT max(fetched_at) FROM network_country_bandwidth")
@@ -938,6 +981,13 @@ async fn worker_http_200_then_all_304_cache_contract_and_heartbeat(pool: PgPool)
     .await
     .unwrap();
     assert!(fresh_after > fresh_before, "304 refreshes freshness");
+    let used: i64 = sqlx::query_scalar(
+        "SELECT used_today FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 2, "one reservation per run");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -962,7 +1012,7 @@ async fn worker_all_304_via_run_once_refreshes_heartbeat(pool: PgPool) {
         }
     })
     .await;
-    configure_source(&pool, Some(&mock.base_url), 0, 24).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
     let store = ManualImportStore::in_memory();
     run_once(&pool, &store, WorkerSource::WorldBankBandwidth)
         .await
@@ -1038,7 +1088,7 @@ async fn worker_mixed_304_200_updates_only_changed_indicator_and_preserves_uncha
         }
     })
     .await;
-    configure_source(&pool, Some(&mock.base_url), 0, 24).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
     let client = reqwest::Client::new();
     run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
@@ -1136,7 +1186,7 @@ async fn worker_failure_on_second_indicator_records_only_failing_key_and_no_writ
         }
     })
     .await;
-    configure_source(&pool, Some(&mock.base_url), 0, 24).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
     let client = reqwest::Client::new();
     let error = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
@@ -1200,14 +1250,17 @@ async fn worker_failure_on_second_indicator_records_only_failing_key_and_no_writ
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used, 4, "budget is reserved before every attempt");
+    assert_eq!(
+        used, 1,
+        "one reservation covers both indicators and all retries"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
 async fn worker_304_without_prior_data_records_error(pool: PgPool) {
     let mock = MockHttp::start(|_| MockReply::not_modified()).await;
-    configure_source(&pool, Some(&mock.base_url), 0, 24).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
     let client = reqwest::Client::new();
     let error = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
@@ -1251,7 +1304,7 @@ async fn worker_retries_503_and_honors_429_retry_after(pool: PgPool) {
         }
     })
     .await;
-    configure_source(&pool, Some(&mock.base_url), 0, 24).await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
     let client = reqwest::Client::new();
     let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
@@ -1260,7 +1313,7 @@ async fn worker_retries_503_and_honors_429_retry_after(pool: PgPool) {
     assert_eq!(
         mock.requests().len(),
         6,
-        "both indicators need three attempts, each reserving budget"
+        "both indicators spend three RequestCap slots each"
     );
     let used: i64 = sqlx::query_scalar(
         "SELECT used_today FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
@@ -1268,7 +1321,7 @@ async fn worker_retries_503_and_honors_429_retry_after(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(used, 6);
+    assert_eq!(used, 1, "retries do not consume additional budget");
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM fetch_cache
@@ -1325,13 +1378,375 @@ async fn worker_retries_503_and_honors_429_retry_after(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn worker_200_unchanged_body_records_not_modified_and_skips_rewrite_and_audit(pool: PgPool) {
+    let mode = Arc::new(Mutex::new(0_u8));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        move |request| {
+            let indicator = indicator_from_request(request);
+            let body = match indicator.as_str() {
+                "IT.NET.BNDW" => fixture("IT.NET.BNDW.json"),
+                "IT.NET.BNDW.PC" => fixture("IT.NET.BNDW.PC.json"),
+                other => panic!("unexpected indicator {other}"),
+            };
+            let etag = if *mode.lock().unwrap() == 0 {
+                format!("\"{indicator}-v1\"")
+            } else {
+                format!("\"{indicator}-v2\"")
+            };
+            MockReply::ok(body)
+                .with_header("ETag", &etag)
+                .with_header("Last-Modified", "Thu, 18 Dec 2026 00:00:00 GMT")
+        }
+    })
+    .await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
+    let client = reqwest::Client::new();
+    run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO network_country_bandwidth
+             (source_key, country_code, year, indicator, value, unit, fetched_at, active)
+         VALUES ('WORLD_BANK_BANDWIDTH', 'PL', 2021, 'IT.NET.BNDW', 10.0, 'Mbps',
+                 now() - interval '1 day', true)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let domain_before: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM network_country_bandwidth")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let fresh_before: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let runs_before = count(&pool, "network_import_runs").await;
+    assert_eq!(runs_before, 1);
+
+    *mode.lock().unwrap() = 1;
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET next_allowed_at = now() - interval '1 second',
+             last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(stats, RunStats::default());
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    for request in &requests[2..] {
+        let expected = format!("\"{}-v1\"", indicator_from_request(request));
+        assert_eq!(
+            request_header(request, "If-None-Match").as_deref(),
+            Some(expected.as_str())
+        );
+    }
+    let cache: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag, content_sha256
+         FROM fetch_cache WHERE source_key = 'WORLD_BANK_BANDWIDTH'
+         ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache.len(), 2);
+    assert!(cache.iter().all(|row| row.1 == "NOT_MODIFIED"));
+    assert_eq!(cache[0].2.as_deref(), Some("\"IT.NET.BNDW-v1\""));
+    assert_eq!(cache[1].2.as_deref(), Some("\"IT.NET.BNDW.PC-v1\""));
+    assert!(
+        cache
+            .iter()
+            .all(|row| row.3.as_deref().map(str::len) == Some(64))
+    );
+    let domain_after: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM network_country_bandwidth")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        domain_after, domain_before,
+        "identical 200 bodies skip parse/upsert"
+    );
+    assert_eq!(
+        count(&pool, "network_import_runs").await,
+        runs_before,
+        "identical 200 bodies write no audit run"
+    );
+    let stale_active: bool = sqlx::query_scalar(
+        "SELECT active FROM network_country_bandwidth
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' AND year = 2021",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(stale_active, "unchanged run never soft-deletes rows");
+    let fresh_after: DateTime<Utc> = sqlx::query_scalar(
+        "SELECT last_success_at FROM source_freshness WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(fresh_after > fresh_before);
+    let used: i64 = sqlx::query_scalar(
+        "SELECT used_today FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 2, "one reservation per run");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_mixed_unchanged_200_and_changed_indicator_preserves_unchanged(pool: PgPool) {
+    let (bndw_v1, pc_body) = fixture_bodies();
+    let mut value: Value = serde_json::from_slice(&bndw_v1).unwrap();
+    value[1][0]["value"] = json!(88.5);
+    let bndw_v2 = Arc::new(serde_json::to_vec(&value).unwrap());
+    let mode = Arc::new(Mutex::new(0_u8));
+    let mock = MockHttp::start({
+        let mode = mode.clone();
+        let bndw_v1 = bndw_v1.clone();
+        let pc_body = pc_body.clone();
+        let bndw_v2 = bndw_v2.clone();
+        move |request| {
+            let indicator = indicator_from_request(request);
+            let current = *mode.lock().unwrap();
+            if indicator == "IT.NET.BNDW" && current >= 1 {
+                return MockReply::ok(bndw_v2.as_ref().clone())
+                    .with_header("ETag", "\"IT.NET.BNDW-v2\"");
+            }
+            let body = if indicator == "IT.NET.BNDW" {
+                bndw_v1.clone()
+            } else {
+                pc_body.clone()
+            };
+            MockReply::ok(body).with_header("ETag", &format!("\"{indicator}-v1\""))
+        }
+    })
+    .await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
+    let client = reqwest::Client::new();
+    run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    let pc_before: (DateTime<Utc>, f64) = sqlx::query_as(
+        "SELECT max(fetched_at), max(value::float8) FROM network_country_bandwidth
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' AND indicator = 'IT.NET.BNDW.PC'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET next_allowed_at = now() - interval '1 second',
+             last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    *mode.lock().unwrap() = 1;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(stats.changed, 2);
+    assert_eq!(stats.seen, 4);
+    let pc_after: Vec<(DateTime<Utc>, f64, bool)> = sqlx::query_as(
+        "SELECT fetched_at, value::float8, active FROM network_country_bandwidth
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' AND indicator = 'IT.NET.BNDW.PC'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pc_after.len(), 2);
+    assert!(pc_after.iter().all(|row| row.0 == pc_before.0));
+    assert!(pc_after.iter().all(|row| row.1 <= pc_before.1 && row.2));
+    let cache: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT request_key, status, etag FROM fetch_cache
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' ORDER BY request_key",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cache[0].1, "OK");
+    assert_eq!(cache[0].2.as_deref(), Some("\"IT.NET.BNDW-v2\""));
+    assert_eq!(cache[1].1, "NOT_MODIFIED");
+    assert_eq!(cache[1].2.as_deref(), Some("\"IT.NET.BNDW.PC-v1\""));
+    let runs: Vec<(Option<String>, Value)> = sqlx::query_as(
+        "SELECT file_sha256::text, record_counts FROM network_import_runs
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        runs[1].0.as_deref(),
+        Some(sha256_hex(bndw_v2.as_ref()).as_str())
+    );
+    assert_eq!(runs[1].1, json!({"IT.NET.BNDW": 2, "IT.NET.BNDW.PC": 2}));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_recorded_backoff_prevents_http_and_preserves_rows(pool: PgPool) {
+    let mock = MockHttp::start(|request| {
+        let indicator = indicator_from_request(request);
+        let body = if indicator == "IT.NET.BNDW" {
+            fixture("IT.NET.BNDW.json")
+        } else {
+            fixture("IT.NET.BNDW.PC.json")
+        };
+        MockReply::ok(body).with_header("ETag", &format!("\"{indicator}-v1\""))
+    })
+    .await;
+    configure_source(&pool, Some(&mock.base_url), 3600, 24).await;
+    let client = reqwest::Client::new();
+    run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    let domain_before: DateTime<Utc> =
+        sqlx::query_scalar("SELECT max(fetched_at) FROM network_country_bandwidth")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count(&pool, "network_import_runs").await, 1);
+    sqlx::query(
+        "UPDATE fetch_cache
+         SET status = 'ERROR', next_allowed_at = now() + interval '5 minutes'
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE fetch_budget
+         SET next_allowed_at = now() - interval '1 second',
+             last_request_at = now() - interval '1 hour'
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .expect_err("active backoff fails closed");
+    assert!(error.to_string().contains("cache backoff"), "{error}");
+    assert_eq!(mock.requests().len(), 2, "backoff sends zero HTTP");
+    let used: i64 = sqlx::query_scalar(
+        "SELECT used_today FROM fetch_budget WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 1, "backed-off run reserves no extra budget");
+
+    sqlx::query(
+        "UPDATE fetch_cache
+         SET status = 'OK', next_allowed_at = now() - interval '1 second'
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH'
+           AND request_key = 'worldbank:indicator:IT.NET.BNDW'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
+        .await
+        .expect_err("later indicator backoff fails the run");
+    assert!(error.to_string().contains("cache backoff"), "{error}");
+    assert_eq!(
+        mock.requests().len(),
+        3,
+        "only the non-backed-off BNDW request is sent"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM fetch_cache
+             WHERE source_key = 'WORLD_BANK_BANDWIDTH'
+               AND request_key = 'worldbank:indicator:IT.NET.BNDW'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "OK",
+        "deferred success is not persisted on sibling backoff"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, DateTime<Utc>>(
+            "SELECT max(fetched_at) FROM network_country_bandwidth"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        domain_before
+    );
+    assert_eq!(count(&pool, "network_import_runs").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn worker_request_cap_is_six_and_exhaustion_records_error(pool: PgPool) {
+    assert_eq!(MAX_REQUESTS_PER_RUN, 6);
+    let now = Utc::now();
+    let key = "worldbank:indicator:IT.NET.BNDW";
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
+    for _ in 0..MAX_REQUESTS_PER_RUN {
+        http_cache::acquire_request_slot(&cap, &pool, SOURCE, key, now)
+            .await
+            .unwrap();
+    }
+    let error = http_cache::acquire_request_slot(&cap, &pool, SOURCE, key, now)
+        .await
+        .expect_err("seventh request exceeds the per-run cap");
+    assert!(http_cache::is_request_cap_exceeded(&error).is_some());
+    let row: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'WORLD_BANK_BANDWIDTH' AND request_key = $1",
+    )
+    .bind(key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "ERROR");
+    assert!(row.1.is_some());
+    let last_error: Option<String> = sqlx::query_scalar(
+        "SELECT last_error FROM source_freshness WHERE source_key = 'WORLD_BANK_BANDWIDTH'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("request cap")),
+        "{last_error:?}"
+    );
+    assert_eq!(count(&pool, "network_country_bandwidth").await, 0);
+    assert_eq!(count(&pool, "network_import_runs").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn offline_export_import_dry_run_write_gate_and_rollback(pool: PgPool) {
     let untouched_before = untouched_counts(&pool).await;
     let csv = fixture("offline_bandwidth.csv");
     let summary = import_worldbank_export(&pool, WorldBankExportFormat::Csv, &csv, true)
         .await
         .expect("dry run export");
-    assert_eq!(summary.accepted, 5);
+    assert_eq!(summary.accepted, 4, "dry run counts unique in-scope rows");
     assert_eq!(summary.rejected, 0);
     assert_eq!(count(&pool, "network_country_bandwidth").await, 0);
     assert_eq!(count(&pool, "network_import_runs").await, 0);

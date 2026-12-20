@@ -96,16 +96,8 @@ const GEOMETRY_KINDS: &[&str] = &[
     "CURVED_APPROX",
 ];
 
-/// Countries seeded in `geo_countries` (same closed set used by network refs).
-const SUPPORTED_COUNTRIES: &[&str] = &[
-    "AD", "AL", "AT", "AX", "BA", "BE", "BG", "BY", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
-    "FO", "FR", "GB", "GG", "GI", "GR", "HR", "HU", "IE", "IM", "IS", "IT", "JE", "LI", "LT", "LU",
-    "LV", "MC", "MD", "ME", "MK", "MT", "NL", "NO", "PL", "PT", "RO", "RS", "SE", "SI", "SK", "SM",
-    "UA", "VA",
-];
-
 fn is_supported_country(value: &str) -> bool {
-    SUPPORTED_COUNTRIES.contains(&value)
+    crate::network_sources::is_supported_country_code(value)
 }
 
 fn valid_country_shape(value: &str) -> bool {

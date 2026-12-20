@@ -12,10 +12,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use reqwest::header::{RETRY_AFTER, USER_AGENT};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use crate::heartbeat::RunStats;
 use crate::network_refs::ImportSummary;
@@ -30,6 +29,8 @@ pub const INDICATORS: [&str; 2] = ["IT.NET.BNDW", "IT.NET.BNDW.PC"];
 pub const DATE_RANGE: &str = "2015:2026";
 pub const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+/// Per-run HTTP attempt cap: 2 indicators x up to 3 attempts each.
+pub const MAX_REQUESTS_PER_RUN: usize = 6;
 
 const MAX_ATTEMPTS: u32 = 3;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -324,6 +325,38 @@ fn validate_points(points: &[WorldBankPoint]) -> Result<()> {
     Ok(())
 }
 
+async fn load_in_scope_iso3(conn: &mut PgConnection) -> Result<HashMap<String, String>> {
+    let scope_rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT code::text, iso3 FROM geo_countries WHERE in_scope")
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(scope_rows
+        .into_iter()
+        .map(|(code, iso3)| (iso3.trim().to_ascii_uppercase(), code))
+        .collect())
+}
+
+fn map_points_to_scope(
+    points: &[WorldBankPoint],
+    scope: &HashMap<String, String>,
+) -> BTreeMap<(String, i16, String), (f64, &'static str)> {
+    let mut mapped: BTreeMap<(String, i16, String), (f64, &'static str)> = BTreeMap::new();
+    for point in points {
+        let iso3 = point.country_iso3.trim().to_ascii_uppercase();
+        let Some(country_code) = scope.get(&iso3) else {
+            continue;
+        };
+        let Some(unit) = unit_for_indicator(&point.indicator) else {
+            continue;
+        };
+        mapped.insert(
+            (country_code.clone(), point.year, point.indicator.clone()),
+            (point.value, unit),
+        );
+    }
+    mapped
+}
+
 async fn sync_worldbank_points(
     pool: &PgPool,
     points: &[WorldBankPoint],
@@ -344,29 +377,8 @@ async fn sync_worldbank_points(
     }
 
     let mut tx = pool.begin().await?;
-    let scope_rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT code::text, iso3 FROM geo_countries WHERE in_scope")
-            .fetch_all(&mut *tx)
-            .await?;
-    let scope: HashMap<String, String> = scope_rows
-        .into_iter()
-        .map(|(code, iso3)| (iso3.trim().to_ascii_uppercase(), code))
-        .collect();
-
-    let mut mapped: BTreeMap<(String, i16, String), (f64, &'static str)> = BTreeMap::new();
-    for point in points {
-        let iso3 = point.country_iso3.trim().to_ascii_uppercase();
-        let Some(country_code) = scope.get(&iso3) else {
-            continue;
-        };
-        let Some(unit) = unit_for_indicator(&point.indicator) else {
-            continue;
-        };
-        mapped.insert(
-            (country_code.clone(), point.year, point.indicator.clone()),
-            (point.value, unit),
-        );
-    }
+    let scope = load_in_scope_iso3(&mut tx).await?;
+    let mapped = map_points_to_scope(points, &scope);
     for indicator in changed_indicators {
         if !mapped
             .keys()
@@ -469,8 +481,9 @@ async fn sync_worldbank_points(
     })
 }
 
-/// Offline fallback import. Dry runs parse and validate without touching the
-/// database; writes require both indicators and the source gate.
+/// Offline fallback import. Dry runs parse/validate, map unique in-scope rows
+/// and return a summary without writing; writes require both indicators and
+/// the source gate. (The DB-free CLI dry-run reports parsed row count instead.)
 pub async fn import_worldbank_export(
     pool: &PgPool,
     format: WorldBankExportFormat,
@@ -482,8 +495,12 @@ pub async fn import_worldbank_export(
         WorldBankExportFormat::Json => parse_worldbank_export_json(bytes)?,
     };
     if dry_run {
+        validate_points(&points)?;
+        let mut conn = pool.acquire().await?;
+        let scope = load_in_scope_iso3(&mut conn).await?;
+        let mapped = map_points_to_scope(&points, &scope);
         return Ok(ImportSummary {
-            accepted: points.len(),
+            accepted: mapped.len(),
             ..Default::default()
         });
     }
@@ -516,27 +533,6 @@ fn indicator_url(base_url: &str, indicator: &str) -> String {
     )
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    rest.starts_with("127.0.0.1:") || rest.starts_with("localhost:") || rest.starts_with("[::1]:")
-}
-
-fn retry_delay(url: &str, attempt: u32) -> Duration {
-    if is_loopback_url(url) {
-        return Duration::ZERO;
-    }
-    let base = chrono::Duration::from_std(BACKOFF_BASE).unwrap_or_default();
-    let max = chrono::Duration::from_std(BACKOFF_MAX).unwrap_or_default();
-    fetch_runtime::policy::backoff_delay(attempt, base, max)
-        .to_std()
-        .unwrap_or(BACKOFF_MAX)
-}
-
 async fn record_error_key(
     pool: &PgPool,
     key: &str,
@@ -560,11 +556,7 @@ enum IndicatorFetch {
         last_modified: Option<String>,
     },
     NotModified,
-}
-
-enum FetchStatus {
-    BudgetDenied,
-    Outcome(IndicatorFetch),
+    Unchanged,
 }
 
 async fn fetch_indicator(
@@ -573,235 +565,46 @@ async fn fetch_indicator(
     base_url: &str,
     indicator: &str,
     now: DateTime<Utc>,
-) -> Result<FetchStatus> {
+    cap: &http_cache::RequestCap,
+) -> Result<IndicatorFetch> {
     let key = cache_request_key(indicator);
     let label = format!("World Bank {indicator}");
     let url = indicator_url(base_url, indicator);
-    let conditional = http_cache::conditional_headers(pool, SOURCE, &key).await?;
-    let previous_hash = http_cache::cached_content_sha256(pool, SOURCE, &key).await?;
-
-    for attempt in 0..MAX_ATTEMPTS {
-        let reservation = fetch_runtime::reserve_budget(pool, SOURCE, Utc::now()).await?;
-        if !reservation.allowed {
-            tracing::info!(
-                source = SOURCE,
-                "World Bank budget exhausted; skipping fetch"
-            );
-            return Ok(FetchStatus::BudgetDenied);
-        }
-        let builder = client
-            .get(&url)
-            .header(USER_AGENT, USER_AGENT_VALUE)
-            .timeout(REQUEST_TIMEOUT);
-        let builder = http_cache::apply_conditionals(builder, &conditional);
-        let response = match builder.send().await {
-            Ok(response) => response,
-            Err(error) => {
-                let message = format!(
-                    "{label} request failed: {}",
-                    http_cache::without_url_message(&anyhow::Error::new(error))
-                );
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    record_error_key(
-                        pool,
-                        &key,
-                        now,
-                        http_cache::ErrorStatus::Error,
-                        &message,
-                        Some(now + chrono::Duration::seconds(300)),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                tokio::time::sleep(retry_delay(&url, attempt)).await;
-                continue;
-            }
-        };
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_MODIFIED {
-            if previous_hash.is_none() {
-                let message =
-                    format!("{label} returned 304 without a previous successful snapshot");
-                record_error_key(
-                    pool,
-                    &key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-            return Ok(FetchStatus::Outcome(IndicatorFetch::NotModified));
-        }
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let retry_at = fetch_runtime::policy::parse_retry_after(
-                response
-                    .headers()
-                    .get(RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()),
-                now,
-            );
-            let message = format!("{label} request failed: HTTP {status}");
-            if attempt + 1 >= MAX_ATTEMPTS {
-                record_error_key(
-                    pool,
-                    &key,
-                    now,
-                    http_cache::ErrorStatus::RateLimited,
-                    &message,
-                    Some(retry_at.unwrap_or_else(|| now + chrono::Duration::hours(1))),
-                )
-                .await;
-                bail!("{message}");
-            }
-            if let Some(retry_at) = retry_at {
-                let delay = (retry_at - now).to_std().unwrap_or(Duration::ZERO);
-                if delay > MAX_RETRY_AFTER_SLEEP {
-                    let message = format!("{message} (Retry-After {}s)", delay.as_secs());
-                    record_error_key(
-                        pool,
-                        &key,
-                        now,
-                        http_cache::ErrorStatus::RateLimited,
-                        &message,
-                        Some(retry_at),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                } else {
-                    tokio::time::sleep(retry_delay(&url, attempt)).await;
-                }
-            } else {
-                tokio::time::sleep(retry_delay(&url, attempt)).await;
-            }
-            continue;
-        }
-        if status.is_server_error() {
-            let retry_at = fetch_runtime::policy::parse_retry_after(
-                response
-                    .headers()
-                    .get(RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok()),
-                now,
-            );
-            let message = format!("{label} request failed: HTTP {status}");
-            if attempt + 1 >= MAX_ATTEMPTS {
-                record_error_key(
-                    pool,
-                    &key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(retry_at.unwrap_or_else(|| now + chrono::Duration::seconds(300))),
-                )
-                .await;
-                bail!("{message}");
-            }
-            if let Some(retry_at) = retry_at {
-                let delay = (retry_at - now).to_std().unwrap_or(Duration::ZERO);
-                if delay > MAX_RETRY_AFTER_SLEEP {
-                    let message = format!("{message} (Retry-After {}s)", delay.as_secs());
-                    record_error_key(
-                        pool,
-                        &key,
-                        now,
-                        http_cache::ErrorStatus::Error,
-                        &message,
-                        Some(retry_at),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                } else {
-                    tokio::time::sleep(retry_delay(&url, attempt)).await;
-                }
-            } else {
-                tokio::time::sleep(retry_delay(&url, attempt)).await;
-            }
-            continue;
-        }
-        if !status.is_success() {
-            let message = format!("{label} request failed: HTTP {status}");
-            record_error_key(
-                pool,
-                &key,
-                now,
-                http_cache::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
-        }
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_BODY_BYTES)
-        {
-            let message = format!("{label} response exceeds the {MAX_BODY_BYTES} byte limit");
-            record_error_key(
-                pool,
-                &key,
-                now,
-                http_cache::ErrorStatus::Error,
-                &message,
-                Some(now + chrono::Duration::seconds(300)),
-            )
-            .await;
-            bail!("{message}");
-        }
-        let (etag, last_modified) = http_cache::response_validators(&response);
-        let bytes = match response.bytes().await {
-            Ok(bytes) if bytes.len() as u64 <= MAX_BODY_BYTES => bytes.to_vec(),
-            Ok(_) => {
-                let message = format!("{label} response exceeds the {MAX_BODY_BYTES} byte limit");
-                record_error_key(
-                    pool,
-                    &key,
-                    now,
-                    http_cache::ErrorStatus::Error,
-                    &message,
-                    Some(now + chrono::Duration::seconds(300)),
-                )
-                .await;
-                bail!("{message}");
-            }
-            Err(error) => {
-                let message = format!(
-                    "{label} body read failed: {}",
-                    http_cache::without_url_message(&anyhow::Error::new(error))
-                );
-                if attempt + 1 >= MAX_ATTEMPTS {
-                    record_error_key(
-                        pool,
-                        &key,
-                        now,
-                        http_cache::ErrorStatus::Error,
-                        &message,
-                        Some(now + chrono::Duration::seconds(300)),
-                    )
-                    .await;
-                    bail!("{message}");
-                }
-                tokio::time::sleep(retry_delay(&url, attempt)).await;
-                continue;
-            }
-        };
-        let sha256 = http_cache::sha256_hex(&bytes);
-        return Ok(FetchStatus::Outcome(IndicatorFetch::Changed {
-            body: bytes,
+    let outcome = http_cache::fetch_conditional(
+        pool,
+        client,
+        cap,
+        now,
+        http_cache::ConditionalFetch {
+            source_key: SOURCE,
+            label: &label,
+            request_key: &key,
+            url: &url,
+            user_agent: USER_AGENT_VALUE,
+            max_body_bytes: MAX_BODY_BYTES,
+            max_attempts: MAX_ATTEMPTS,
+            backoff_base: BACKOFF_BASE,
+            backoff_max: BACKOFF_MAX,
+            max_retry_after_sleep: MAX_RETRY_AFTER_SLEEP,
+            require_prior_for_304: true,
+        },
+    )
+    .await?;
+    Ok(match outcome {
+        http_cache::FetchOutcome::NotModified { .. } => IndicatorFetch::NotModified,
+        http_cache::FetchOutcome::Unchanged { .. } => IndicatorFetch::Unchanged,
+        http_cache::FetchOutcome::Fetched {
+            body,
             sha256,
             etag,
             last_modified,
-        }));
-    }
-    bail!("World Bank {indicator} request failed after {MAX_ATTEMPTS} attempts")
+        } => IndicatorFetch::Changed {
+            body,
+            sha256,
+            etag,
+            last_modified,
+        },
+    })
 }
 
 pub async fn run_worldbank_bandwidth(
@@ -814,12 +617,26 @@ pub async fn run_worldbank_bandwidth(
         return Ok(RunStats::default());
     }
     let now = Utc::now();
+    let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let mut fetched: Vec<(&'static str, IndicatorFetch)> = Vec::with_capacity(INDICATORS.len());
+    let mut budget_reserved = false;
     for indicator in INDICATORS {
-        match fetch_indicator(pool, client, base_url, indicator, now).await? {
-            FetchStatus::BudgetDenied => return Ok(RunStats::default()),
-            FetchStatus::Outcome(outcome) => fetched.push((indicator, outcome)),
+        let key = cache_request_key(indicator);
+        if http_cache::cache_backoff_active(pool, SOURCE, &key, now).await? {
+            bail!("World Bank {indicator} request is in cache backoff");
         }
+        if !budget_reserved {
+            if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
+                tracing::info!(
+                    source = SOURCE,
+                    "World Bank budget exhausted; skipping fetch"
+                );
+                return Ok(RunStats::default());
+            }
+            budget_reserved = true;
+        }
+        let outcome = fetch_indicator(pool, client, base_url, indicator, now, &cap).await?;
+        fetched.push((indicator, outcome));
     }
 
     let mut parsed: HashMap<String, Vec<WorldBankPoint>> = HashMap::new();
@@ -865,16 +682,10 @@ pub async fn run_worldbank_bandwidth(
         }
     }
 
-    let mut unchanged: Vec<&'static str> = Vec::new();
-    let mut changed_indicators: Vec<&'static str> = Vec::new();
     for (indicator, outcome) in &fetched {
-        match outcome {
-            IndicatorFetch::Changed { .. } => changed_indicators.push(*indicator),
-            IndicatorFetch::NotModified => unchanged.push(*indicator),
+        if matches!(outcome, IndicatorFetch::Changed { .. }) {
+            continue;
         }
-    }
-
-    for indicator in &unchanged {
         let has_rows: bool = sqlx::query_scalar(
             "SELECT EXISTS(
                  SELECT 1 FROM network_country_bandwidth
@@ -887,7 +698,14 @@ pub async fn run_worldbank_bandwidth(
         .await?;
         if !has_rows {
             let key = cache_request_key(indicator);
-            let message = format!("World Bank {indicator} returned 304 without prior rows");
+            let message = match outcome {
+                IndicatorFetch::NotModified => {
+                    format!("World Bank {indicator} returned 304 without prior rows")
+                }
+                _ => {
+                    format!("World Bank {indicator} returned unchanged content without prior rows")
+                }
+            };
             record_error_key(
                 pool,
                 &key,
@@ -901,6 +719,12 @@ pub async fn run_worldbank_bandwidth(
         }
     }
 
+    let mut changed_indicators: Vec<&'static str> = Vec::new();
+    for (indicator, outcome) in &fetched {
+        if matches!(outcome, IndicatorFetch::Changed { .. }) {
+            changed_indicators.push(*indicator);
+        }
+    }
     if changed_indicators.is_empty() {
         for indicator in INDICATORS {
             let key = cache_request_key(indicator);
@@ -972,7 +796,7 @@ pub async fn run_worldbank_bandwidth(
                 )
                 .await?;
             }
-            IndicatorFetch::NotModified => {
+            IndicatorFetch::NotModified | IndicatorFetch::Unchanged => {
                 http_cache::record_not_modified(pool, SOURCE, &key, now).await?;
             }
         }

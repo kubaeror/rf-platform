@@ -26,14 +26,7 @@ use crate::network_routes::{
     parse_routes_geojson, validate_manifest,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceGateState {
-    Approved,
-    Pending,
-    Disabled,
-    Rejected,
-    Missing,
-}
+pub use crate::network_sources::SourceGateState;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RouteImportOptions<'a> {
@@ -45,48 +38,12 @@ pub struct RouteImportOptions<'a> {
     pub dry_run: bool,
 }
 
-type RouteGateRow = (
-    bool,
-    String,
-    bool,
-    Option<String>,
-    Option<chrono::NaiveDate>,
-);
-
 type LandingEndpointRow = (i64, Option<String>, Option<f64>, Option<f64>);
 
 type SegmentGeometry = (Vec<(f64, f64)>, String, bool);
 
 pub async fn check_route_source_gate(pool: &PgPool, source_key: &str) -> Result<SourceGateState> {
-    let row: Option<RouteGateRow> = sqlx::query_as(
-        "SELECT enabled, license_status, consent_required, consent_reference, consent_date
-         FROM source_catalog
-         WHERE key = $1",
-    )
-    .bind(source_key)
-    .fetch_optional(pool)
-    .await?;
-    let Some((enabled, license_status, consent_required, consent_reference, consent_date)) = row
-    else {
-        return Ok(SourceGateState::Missing);
-    };
-    match license_status.as_str() {
-        "approved" => {}
-        "rejected" => return Ok(SourceGateState::Rejected),
-        _ => return Ok(SourceGateState::Pending),
-    }
-    if !enabled {
-        return Ok(SourceGateState::Disabled);
-    }
-    if consent_required {
-        let has_reference = consent_reference
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty());
-        if !has_reference || consent_date.is_none() {
-            return Ok(SourceGateState::Pending);
-        }
-    }
-    Ok(SourceGateState::Approved)
+    crate::network_sources::check_source_gate_state(pool, source_key).await
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
