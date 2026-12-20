@@ -51,7 +51,7 @@ const COVERAGE_PROPERTIES: [&str; 8] = [
     "5g_pct",
     "fwa_pct",
 ];
-const ASN_PRESENCE_PROPERTIES: [&str; 8] = [
+const ASN_PRESENCE_PROPERTIES: [&str; 9] = [
     "asn",
     "name",
     "country_code",
@@ -59,6 +59,7 @@ const ASN_PRESENCE_PROPERTIES: [&str; 8] = [
     "city_name",
     "ixp_count",
     "prefix_count",
+    "prefix_count_kind",
     "location_precision",
 ];
 const OUTAGE_PROPERTIES: [&str; 8] = [
@@ -766,6 +767,31 @@ async fn network_enrichment_tiles_validate_query_parameters(pool: PgPool) {
     let default_response = get(&app, &coverage_base, &jar, ip).await;
     assert_eq!(default_response.status(), StatusCode::OK, "default metric");
 
+    // Blank coverageMetric is treated as absent, and the snake_case alias is
+    // accepted for compatibility.
+    let blank_response = get(&app, &format!("{coverage_base}?coverageMetric="), &jar, ip).await;
+    assert_eq!(blank_response.status(), StatusCode::OK, "blank metric");
+    let alias_response = get(
+        &app,
+        &format!("{coverage_base}?coverage_metric=ftth"),
+        &jar,
+        ip,
+    )
+    .await;
+    assert_eq!(alias_response.status(), StatusCode::OK, "snake_case alias");
+    let alias_error = get_error(
+        &app,
+        &format!("{coverage_base}?coverage_metric=bogus"),
+        &jar,
+        ip,
+    )
+    .await;
+    assert_eq!(alias_error.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        alias_error.1["error"]["message"],
+        "coverageMetric must be one of gigabit, ftth, 5g, fwa"
+    );
+
     let malformed = get_error(
         &app,
         &tile_uri("network_performance_unknown", 5, x, y),
@@ -896,10 +922,11 @@ async fn seed_performance(pool: &PgPool) -> (i64, i64, i64, i64) {
     insert_member(pool, warsaw_ixp, op3, "PEERINGDB", 9, 999_999, false).await;
     insert_member(pool, warsaw_ixp, op3, "OPEN_FIBRE_DATA", 8, 888_888, true).await;
 
-    // Declared-only city (Gdansk).
+    // Declared-only city (Gdansk): IXP directory provenance is distinct from
+    // the member capacity source and both are reported in source_keys.
     let gdansk_ixp = insert_ixp(
         pool,
-        "PEERINGDB",
+        "PCH_IXP_DIRECTORY",
         "test:perf:ixp:gdansk",
         "Test Gdansk IXP",
         Some(gdansk),
@@ -1171,7 +1198,7 @@ async fn network_performance_tiles_render_declared_measured_and_gates(pool: PgPo
     assert!(value(&gdansk_props, "measured_sample_count").is_none());
     assert_eq!(
         value(&gdansk_props, "source_keys").and_then(MvtValue::as_str),
-        Some("PEERINGDB")
+        Some("PCH_IXP_DIRECTORY,PEERINGDB")
     );
     let gdansk_expected: Vec<&str> = PERFORMANCE_PROPERTIES
         .into_iter()
@@ -1228,6 +1255,12 @@ async fn network_performance_tiles_render_declared_measured_and_gates(pool: PgPo
     );
     assert_empty_tile(&app, PERFORMANCE_LAYER, KRAKOW.0, KRAKOW.1, 8, &jar, ip).await;
     set_source_gate(&state.db, "MLAB_NDT", true, "approved").await;
+
+    // IXP directory source gating hides declared capacity even when member
+    // rows remain approved.
+    set_source_gate(&state.db, "PCH_IXP_DIRECTORY", true, "pending").await;
+    assert_empty_tile(&app, PERFORMANCE_LAYER, GDANSK.0, GDANSK.1, 8, &jar, ip).await;
+    set_source_gate(&state.db, "PCH_IXP_DIRECTORY", true, "approved").await;
 
     // Disabling a city source removes every city in the tile.
     set_source_gate(&state.db, "GEONAMES", false, "approved").await;
@@ -1849,8 +1882,22 @@ async fn seed_asn_presence(pool: &PgPool) -> (i64, i64, i64) {
     insert_member(pool, ixp1, op1, "PEERINGDB", 1, 10_000, true).await;
     insert_member(pool, ixp2, op1, "PEERINGDB", 1, 10_000, true).await;
     insert_member(pool, ixp3, op1, "PEERINGDB", 1, 10_000, false).await;
-    // Pending-source membership on an otherwise active IXP is excluded.
+    // Pending-source membership on otherwise active IXPs is excluded: one at
+    // an already counted IXP and one at a distinct IXP that must not raise
+    // ixp_count from 2 to 3.
     insert_member(pool, ixp1, op1, "OPEN_FIBRE_DATA", 1, 10_000, true).await;
+    let ixp_pending = insert_ixp(
+        pool,
+        "PEERINGDB",
+        "test:asn:ixp:w4-pending-member",
+        "Test Warsaw IXP 4",
+        Some(warsaw),
+        None,
+        "CITY",
+        true,
+    )
+    .await;
+    insert_member(pool, ixp_pending, op1, "OPEN_FIBRE_DATA", 1, 10_000, true).await;
 
     // Berlin: one active gated membership for AS2.
     let ixp_berlin = insert_ixp(
@@ -1925,6 +1972,10 @@ async fn network_asn_presence_tiles_render_logical_presence_and_gates(pool: PgPo
         Some(3)
     );
     assert_eq!(
+        value(&warsaw_props, "prefix_count_kind").and_then(MvtValue::as_str),
+        Some("OBSERVED")
+    );
+    assert_eq!(
         value(&warsaw_props, "location_precision").and_then(MvtValue::as_str),
         Some("CITY")
     );
@@ -1953,6 +2004,10 @@ async fn network_asn_presence_tiles_render_logical_presence_and_gates(pool: PgPo
     assert_eq!(
         value(&berlin_props, "prefix_count").and_then(as_i64),
         Some(17)
+    );
+    assert_eq!(
+        value(&berlin_props, "prefix_count_kind").and_then(MvtValue::as_str),
+        Some("DECLARED")
     );
     assert_eq!(
         value(&berlin_props, "location_precision").and_then(MvtValue::as_str),
@@ -1986,6 +2041,320 @@ async fn network_asn_presence_tiles_render_logical_presence_and_gates(pool: PgPo
     let after = layer(&layers_after, ASN_PRESENCE_LAYER);
     let (_, after_props) = feature_by_id(after, "asn", 64500).expect("restored AS64500");
     assert!(value(&after_props, "city_id").and_then(as_i64).is_some());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_asn_presence_tiles_prefix_counts_are_nullable_and_explicit(pool: PgPool) {
+    let (_state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.241",
+        "network-enrichment-asn-prefix-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let ip = "198.51.100.241";
+
+    let city_obs = insert_city(
+        &pool,
+        "PL",
+        "test-prefix-obs",
+        "Obserwowo",
+        (21.0, 52.2),
+        "GEONAMES",
+        "test:prefix:obs",
+        true,
+    )
+    .await;
+    let city_decl = insert_city(
+        &pool,
+        "PL",
+        "test-prefix-decl",
+        "Deklarowo",
+        (21.1, 52.3),
+        "GEONAMES",
+        "test:prefix:decl",
+        true,
+    )
+    .await;
+    let city_one = insert_city(
+        &pool,
+        "PL",
+        "test-prefix-one",
+        "Jednostronowo",
+        (21.2, 52.4),
+        "GEONAMES",
+        "test:prefix:one",
+        true,
+    )
+    .await;
+    let city_missing = insert_city(
+        &pool,
+        "PL",
+        "test-prefix-missing",
+        "Brakowo",
+        (21.3, 52.5),
+        "GEONAMES",
+        "test:prefix:missing",
+        true,
+    )
+    .await;
+    let city_fallback = insert_city(
+        &pool,
+        "PL",
+        "test-prefix-fallback",
+        "Fallbackowo",
+        (21.4, 52.6),
+        "GEONAMES",
+        "test:prefix:fallback",
+        true,
+    )
+    .await;
+
+    let op_obs = insert_operator(
+        &pool,
+        "PEERINGDB",
+        "test-prefix-op-obs",
+        "Observed Prefix Operator",
+        Some(64600),
+        None,
+        None,
+        true,
+    )
+    .await;
+    let op_decl = insert_operator(
+        &pool,
+        "PEERINGDB",
+        "test-prefix-op-decl",
+        "Declared Prefix Operator",
+        Some(64601),
+        Some(12),
+        Some(5),
+        true,
+    )
+    .await;
+    let op_one = insert_operator(
+        &pool,
+        "PEERINGDB",
+        "test-prefix-op-one",
+        "One-sided Prefix Operator",
+        Some(64602),
+        Some(7),
+        None,
+        true,
+    )
+    .await;
+    let op_missing = insert_operator(
+        &pool,
+        "PEERINGDB",
+        "test-prefix-op-missing",
+        "Missing Prefix Operator",
+        Some(64603),
+        None,
+        None,
+        true,
+    )
+    .await;
+    let op_fallback = insert_operator(
+        &pool,
+        "PEERINGDB",
+        "test-prefix-op-fallback",
+        "Fallback Prefix Operator",
+        Some(64604),
+        Some(9),
+        None,
+        true,
+    )
+    .await;
+
+    let asn_obs = insert_asn(
+        &pool,
+        "ROUTEVIEWS",
+        64600,
+        "TEST-AS64600",
+        Some("PL"),
+        Some(op_obs),
+        true,
+    )
+    .await;
+    insert_asn(
+        &pool,
+        "ROUTEVIEWS",
+        64601,
+        "TEST-AS64601",
+        Some("PL"),
+        Some(op_decl),
+        true,
+    )
+    .await;
+    insert_asn(
+        &pool,
+        "ROUTEVIEWS",
+        64602,
+        "TEST-AS64602",
+        Some("PL"),
+        Some(op_one),
+        true,
+    )
+    .await;
+    insert_asn(
+        &pool,
+        "ROUTEVIEWS",
+        64603,
+        "TEST-AS64603",
+        Some("PL"),
+        Some(op_missing),
+        true,
+    )
+    .await;
+    // operator_id is NULL: the operator must still be found by matching ASN.
+    insert_asn(
+        &pool,
+        "ROUTEVIEWS",
+        64604,
+        "TEST-AS64604",
+        Some("PL"),
+        None,
+        true,
+    )
+    .await;
+
+    // Observed gated prefixes: two distinct prefixes, with the first present
+    // at two observation dates (must count once), plus inactive/pending rows.
+    let day1 = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
+    let day2 = NaiveDate::from_ymd_opt(2026, 2, 1).expect("valid date");
+    insert_prefix(
+        &pool,
+        "ROUTEVIEWS",
+        "203.0.113.0/24",
+        4,
+        Some(64600),
+        Some(asn_obs),
+        day1,
+        true,
+    )
+    .await;
+    insert_prefix(
+        &pool,
+        "ROUTEVIEWS",
+        "203.0.113.0/24",
+        4,
+        Some(64600),
+        Some(asn_obs),
+        day2,
+        true,
+    )
+    .await;
+    insert_prefix(
+        &pool,
+        "ROUTEVIEWS",
+        "198.51.100.0/24",
+        4,
+        Some(64600),
+        Some(asn_obs),
+        day2,
+        true,
+    )
+    .await;
+    insert_prefix(
+        &pool,
+        "ROUTEVIEWS",
+        "192.0.2.0/24",
+        4,
+        Some(64600),
+        Some(asn_obs),
+        day2,
+        false,
+    )
+    .await;
+    insert_prefix(
+        &pool,
+        "OPEN_FIBRE_DATA",
+        "10.0.0.0/8",
+        4,
+        Some(64600),
+        Some(asn_obs),
+        day2,
+        true,
+    )
+    .await;
+
+    for (index, (city, operator)) in [
+        (city_obs, op_obs),
+        (city_decl, op_decl),
+        (city_one, op_one),
+        (city_missing, op_missing),
+        (city_fallback, op_fallback),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ixp = insert_ixp(
+            &pool,
+            "PEERINGDB",
+            &format!("test-prefix-ixp-{index}"),
+            &format!("Test Prefix IXP {index}"),
+            Some(city),
+            None,
+            "CITY",
+            true,
+        )
+        .await;
+        insert_member(&pool, ixp, operator, "PEERINGDB", 1, 10_000, true).await;
+    }
+
+    let layers = tile_layers(&app, ASN_PRESENCE_LAYER, WARSAW.0, WARSAW.1, 4, &jar, ip).await;
+    let presence = layer(&layers, ASN_PRESENCE_LAYER);
+    assert_eq!(presence.features.len(), 5);
+
+    let (obs_tags, obs) = feature_by_id(presence, "asn", 64600).expect("observed feature");
+    assert_eq!(value(&obs, "prefix_count").and_then(as_i64), Some(2));
+    assert_eq!(
+        value(&obs, "prefix_count_kind").and_then(MvtValue::as_str),
+        Some("OBSERVED")
+    );
+    assert_property_keys(presence, obs_tags, &ASN_PRESENCE_PROPERTIES);
+
+    let (decl_tags, decl) = feature_by_id(presence, "asn", 64601).expect("declared feature");
+    assert_eq!(value(&decl, "prefix_count").and_then(as_i64), Some(17));
+    assert_eq!(
+        value(&decl, "prefix_count_kind").and_then(MvtValue::as_str),
+        Some("DECLARED")
+    );
+    assert_property_keys(presence, decl_tags, &ASN_PRESENCE_PROPERTIES);
+
+    let (one_tags, one) = feature_by_id(presence, "asn", 64602).expect("one-sided feature");
+    assert_eq!(value(&one, "prefix_count").and_then(as_i64), Some(7));
+    assert_eq!(
+        value(&one, "prefix_count_kind").and_then(MvtValue::as_str),
+        Some("DECLARED")
+    );
+    assert_property_keys(presence, one_tags, &ASN_PRESENCE_PROPERTIES);
+
+    // Missing operator metadata and no observed prefixes: both properties are
+    // omitted (NULL), never fabricated as 0.
+    let (missing_tags, missing) =
+        feature_by_id(presence, "asn", 64603).expect("missing metadata feature");
+    assert!(value(&missing, "prefix_count").is_none());
+    assert!(value(&missing, "prefix_count_kind").is_none());
+    let missing_expected: Vec<&str> = ASN_PRESENCE_PROPERTIES
+        .into_iter()
+        .filter(|key| *key != "prefix_count" && *key != "prefix_count_kind")
+        .collect();
+    assert_property_keys(presence, missing_tags, &missing_expected);
+
+    let (fallback_tags, fallback) =
+        feature_by_id(presence, "asn", 64604).expect("operator ASN fallback feature");
+    assert_eq!(
+        value(&fallback, "name").and_then(MvtValue::as_str),
+        Some("TEST-AS64604")
+    );
+    assert_eq!(value(&fallback, "prefix_count").and_then(as_i64), Some(9));
+    assert_eq!(
+        value(&fallback, "prefix_count_kind").and_then(MvtValue::as_str),
+        Some("DECLARED")
+    );
+    assert_property_keys(presence, fallback_tags, &ASN_PRESENCE_PROPERTIES);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

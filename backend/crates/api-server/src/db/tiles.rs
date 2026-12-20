@@ -1838,11 +1838,11 @@ const CURRENT_NETWORK_LANDING_POINTS_SQL: &str = tile_sql!(
 // per-city aggregates so a city with only one section still renders and the
 // sections never multiply rows or fabricate zeroes for missing data.
 const CURRENT_NETWORK_PERFORMANCE_SQL: &str = tile_sql!(
-    r#"declared AS (
+    r#"declared_rows AS (
         SELECT ix.city_id,
-               SUM(m.declared_speed_mbps)::bigint AS declared_ixp_speed_mbps,
-               SUM(m.port_count)::bigint AS declared_ixp_port_count,
-               string_agg(DISTINCT m.source_key, ',' ORDER BY m.source_key) AS source_keys
+               ix.source_key AS ixp_source_key,
+               m.source_key AS member_source_key,
+               m.declared_speed_mbps, m.port_count
         FROM network_ixps ix
         JOIN source_catalog isc ON isc.key = ix.source_key
          AND isc.enabled AND isc.license_status = 'approved'
@@ -1850,7 +1850,23 @@ const CURRENT_NETWORK_PERFORMANCE_SQL: &str = tile_sql!(
         JOIN source_catalog msc ON msc.key = m.source_key
          AND msc.enabled AND msc.license_status = 'approved'
         WHERE ix.active AND ix.city_id IS NOT NULL
-        GROUP BY ix.city_id
+    ),
+    declared_totals AS (
+        SELECT city_id,
+               SUM(declared_speed_mbps)::bigint AS declared_ixp_speed_mbps,
+               SUM(port_count)::bigint AS declared_ixp_port_count,
+               array_agg(DISTINCT ixp_source_key) AS ixp_source_keys,
+               array_agg(DISTINCT member_source_key) AS member_source_keys
+        FROM declared_rows
+        GROUP BY city_id
+    ),
+    declared AS (
+        SELECT city_id, declared_ixp_speed_mbps, declared_ixp_port_count,
+               (
+                   SELECT string_agg(DISTINCT sources.src, ',' ORDER BY sources.src)
+                   FROM unnest(ixp_source_keys || member_source_keys) AS sources(src)
+               ) AS source_keys
+        FROM declared_totals
     ),
     measured_candidates AS (
         SELECT p.city_id, p.period_end, p.median_download_mbps,
@@ -1996,16 +2012,17 @@ const CURRENT_NETWORK_COVERAGE_SQL: &str = tile_sql!(
 
 // Wave 7 logical ASN presence layer: one point per ASN+city where the ASN's
 // operator has an active gated IXP membership in a gated city. No BGP edges or
-// physical routes are drawn. Observed gated prefix rows take precedence for
-// prefix_count; when none are present the operator's declared prefix metadata
-// is used instead.
+// physical routes are drawn. `prefix_count_kind` makes the basis explicit:
+// 'OBSERVED' counts distinct active gated prefix rows, 'DECLARED' falls back to
+// non-null operator PeeringDB metadata, and both properties are NULL when
+// there is no prefix data (never fabricated as zero). `country_code` is the
+// city/point country from the gated city row, not the ASN registration country.
 const CURRENT_NETWORK_ASN_PRESENCE_SQL: &str = tile_sql!(
     r#"asn_base AS (
         SELECT a.id AS asn_id, a.asn, a.name,
-               a.country_code AS asn_country_code,
                op.id AS operator_id,
-               COALESCE(op.info_prefixes4, 0)::bigint AS declared_prefixes4,
-               COALESCE(op.info_prefixes6, 0)::bigint AS declared_prefixes6
+               op.info_prefixes4::bigint AS info_prefixes4,
+               op.info_prefixes6::bigint AS info_prefixes6
         FROM network_asns a
         JOIN source_catalog ac ON ac.key = a.source_key
          AND ac.enabled AND ac.license_status = 'approved'
@@ -2025,9 +2042,8 @@ const CURRENT_NETWORK_ASN_PRESENCE_SQL: &str = tile_sql!(
         WHERE a.active
     ),
     presence AS (
-        SELECT b.asn_id, b.asn, b.name, b.asn_country_code,
+        SELECT b.asn_id, b.asn, b.name,
                c.id AS city_id, c.name AS city_name,
-               c.country_code AS city_country_code,
                count(DISTINCT ix.id)::bigint AS ixp_count
         FROM asn_base b
         JOIN network_ixp_members m ON m.operator_id = b.operator_id AND m.active
@@ -2040,11 +2056,10 @@ const CURRENT_NETWORK_ASN_PRESENCE_SQL: &str = tile_sql!(
         JOIN source_catalog csc ON csc.key = c.source_key
          AND csc.enabled AND csc.license_status = 'approved'
         WHERE b.operator_id IS NOT NULL
-        GROUP BY b.asn_id, b.asn, b.name, b.asn_country_code,
-                 c.id, c.name, c.country_code
+        GROUP BY b.asn_id, b.asn, b.name, c.id, c.name
     ),
     prefix_counts AS (
-        SELECT b.asn_id, count(p.id)::bigint AS observed_prefixes
+        SELECT b.asn_id, count(DISTINCT p.prefix)::bigint AS observed_prefixes
         FROM asn_base b
         JOIN network_prefixes p
           ON p.active
@@ -2061,9 +2076,17 @@ const CURRENT_NETWORK_ASN_PRESENCE_SQL: &str = tile_sql!(
                c.country_code::text AS country_code,
                pr.city_id, pr.city_name, pr.ixp_count,
                CASE WHEN COALESCE(pc.observed_prefixes, 0) > 0
-                    THEN COALESCE(pc.observed_prefixes, 0)
-                    ELSE b.declared_prefixes4 + b.declared_prefixes6
+                    THEN pc.observed_prefixes
+                    WHEN b.info_prefixes4 IS NOT NULL OR b.info_prefixes6 IS NOT NULL
+                    THEN COALESCE(b.info_prefixes4, 0) + COALESCE(b.info_prefixes6, 0)
+                    ELSE NULL::bigint
                END AS prefix_count,
+               CASE WHEN COALESCE(pc.observed_prefixes, 0) > 0
+                    THEN 'OBSERVED'::text
+                    WHEN b.info_prefixes4 IS NOT NULL OR b.info_prefixes6 IS NOT NULL
+                    THEN 'DECLARED'::text
+                    ELSE NULL::text
+               END AS prefix_count_kind,
                'CITY'::text AS location_precision,
                ST_AsMVTGeom(
                    ST_Transform(c.location::geometry, 3857),
