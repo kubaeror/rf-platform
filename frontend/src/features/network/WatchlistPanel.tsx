@@ -131,7 +131,8 @@ export function WatchlistPanel() {
     watchdogs.length === 0 ||
     effectiveWatchdogId === '' ||
     createMutation.isPending ||
-    atLimit
+    atLimit ||
+    coverageUnsupported
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

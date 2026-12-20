@@ -2111,6 +2111,31 @@ test.describe('network history, trends and watchlist', () => {
       .toBe('2026-09-15')
     expect(searchParam(page, 'history_range')).toBeNull()
 
+    // The 2y preset sends an exact 730-day window and the fixture accepts it.
+    await page.getByRole('radio', { name: '2 lata', exact: true }).click()
+    await expect
+      .poll(() => searchParam(page, 'history_range'))
+      .toBe('2y')
+    await expect
+      .poll(
+        () =>
+          new URL(trendRequests.at(-1) ?? 'http://x').searchParams.get('from'),
+      )
+      .toBe('2024-12-14')
+    await expect
+      .poll(
+        () => new URL(trendRequests.at(-1) ?? 'http://x').searchParams.get('to'),
+      )
+      .toBe('2026-12-14')
+    await expect(page.getByTestId('network-history-effective-range')).toContainText(
+      'Okres: 14.12.2024 – 14.12.2026',
+    )
+    await expect(charts).toHaveCount(5)
+    await expect(page.getByTestId('network-history-more-series')).toContainText(
+      'Wyświetlono pierwsze 5 z 13 serii',
+    )
+    await expect(changeRows).toHaveCount(8)
+
     await page.getByRole('radio', { name: '30 dni', exact: true }).click()
     await expect
       .poll(() => searchParam(page, 'history_range'))

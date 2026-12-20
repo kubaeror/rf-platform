@@ -133,10 +133,30 @@ export function TrendChart({ series, from, to }: TrendChartProps) {
 
   const right = MARGIN.left + PLOT_WIDTH
   const bottom = MARGIN.top + PLOT_HEIGHT
-  const xFor = (index: number) =>
-    points.length === 1
-      ? MARGIN.left + PLOT_WIDTH / 2
-      : MARGIN.left + (index * PLOT_WIDTH) / (points.length - 1)
+  // Position multi-point series by actual calendar distance so uneven periods
+  // (monthly, quarterly, annual) are not visually flattened to equal spacing.
+  const dateTimes = points.map((point) =>
+    Date.parse(`${point.period_date}T00:00:00Z`),
+  )
+  const datesValid = dateTimes.every((value) => Number.isFinite(value))
+  const firstTime = dateTimes[0] ?? 0
+  const lastTime = dateTimes[dateTimes.length - 1] ?? 0
+  const xFor = (index: number) => {
+    if (points.length === 1) {
+      return MARGIN.left + PLOT_WIDTH / 2
+    }
+    if (datesValid) {
+      if (lastTime === firstTime) {
+        return MARGIN.left + PLOT_WIDTH / 2
+      }
+      return (
+        MARGIN.left +
+        (((dateTimes[index] ?? firstTime) - firstTime) / (lastTime - firstTime)) *
+          PLOT_WIDTH
+      )
+    }
+    return MARGIN.left + (index * PLOT_WIDTH) / (points.length - 1)
+  }
   const yFor = (value: number) => {
     const clamped = Math.max(yMin, Math.min(yMax, value))
     return MARGIN.top + ((yMax - clamped) / (yMax - yMin)) * PLOT_HEIGHT
@@ -236,12 +256,22 @@ export function TrendChart({ series, from, to }: TrendChartProps) {
             if (!point) {
               return null
             }
+            // Keep edge tick labels inside the viewBox instead of clipping at
+            // the plot edges (single-point charts center the only tick).
+            const tickAnchor =
+              xTicks.length === 1 || index === xTicks[0]
+                ? xTicks.length === 1
+                  ? 'middle'
+                  : 'start'
+                : index === xTicks[xTicks.length - 1]
+                  ? 'end'
+                  : 'middle'
             return (
               <text
                 key={point.period_date}
                 x={xFor(index)}
                 y={bottom + 18}
-                textAnchor="middle"
+                textAnchor={tickAnchor}
                 fontSize={10}
                 fill="currentColor"
                 className="text-muted-foreground"

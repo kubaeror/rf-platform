@@ -159,6 +159,11 @@ export interface NetworkSearchParseResult {
   invalidKeys: string[]
 }
 
+export interface NetworkSearchOptions {
+  /** Injectable clock used for single-bound history date validation. */
+  now?: Date
+}
+
 export const NETWORK_TABS: readonly NetworkTab[] = [
   'cities',
   'facilities',
@@ -1008,6 +1013,7 @@ export function emptyNetworkSearch(): NetworkSearch {
 
 export function parseNetworkSearch(
   search: URLSearchParams | string,
+  options: NetworkSearchOptions = {},
 ): NetworkSearchParseResult {
   const params = asParams(search)
   const invalid = new Set<string>()
@@ -1227,14 +1233,25 @@ export function parseNetworkSearch(
 
   let historyFrom = parseIsoDateParam(params, 'history_from', invalid)
   let historyTo = parseIsoDateParam(params, 'history_to', invalid)
-  if (
-    (historyFrom !== null || historyTo !== null) &&
-    !isValidHistoryDateRange(historyFrom, historyTo)
-  ) {
-    invalid.add('history_from')
-    invalid.add('history_to')
-    historyFrom = null
-    historyTo = null
+  if (historyFrom !== null || historyTo !== null) {
+    // Validate the effective custom range, filling a missing bound with today
+    // or the range offset so single-bound URLs cannot slip past 730 days/order.
+    const effectiveHistory = resolveHistoryDateRange({
+      range: historyRange,
+      from: historyFrom,
+      to: historyTo,
+      now: options.now,
+    })
+    if (!isValidHistoryDateRange(effectiveHistory.from, effectiveHistory.to)) {
+      if (historyFrom !== null) {
+        invalid.add('history_from')
+      }
+      if (historyTo !== null) {
+        invalid.add('history_to')
+      }
+      historyFrom = null
+      historyTo = null
+    }
   }
 
 
@@ -1363,7 +1380,10 @@ function buildCompare(compare: number[]): string | null {
   return unique.join(',')
 }
 
-export function buildNetworkSearch(value: NetworkSearch): string {
+export function buildNetworkSearch(
+  value: NetworkSearch,
+  options: NetworkSearchOptions = {},
+): string {
   const params = new URLSearchParams()
 
   if (value.tab !== 'cities' && isAllowed(NETWORK_TABS, value.tab)) {
@@ -1613,18 +1633,28 @@ export function buildNetworkSearch(value: NetworkSearch): string {
 
   const historyFrom = value.historyFrom?.trim() ?? ''
   const historyTo = value.historyTo?.trim() ?? ''
+  const candidateHistoryFrom = historyFrom === '' ? null : historyFrom
+  const candidateHistoryTo = historyTo === '' ? null : historyTo
   if (
-    isValidHistoryDateRange(
-      historyFrom === '' ? null : historyFrom,
-      historyTo === '' ? null : historyTo,
-    ) &&
-    (historyFrom !== '' || historyTo !== '')
+    (candidateHistoryFrom !== null || candidateHistoryTo !== null) &&
+    isValidHistoryDateRange(candidateHistoryFrom, candidateHistoryTo)
   ) {
-    if (historyFrom !== '') {
-      params.set('history_from', historyFrom)
-    }
-    if (historyTo !== '') {
-      params.set('history_to', historyTo)
+    const safeRange = isAllowed(HISTORY_RANGES, value.historyRange)
+      ? value.historyRange
+      : DEFAULT_HISTORY_RANGE
+    const effectiveHistory = resolveHistoryDateRange({
+      range: safeRange,
+      from: candidateHistoryFrom,
+      to: candidateHistoryTo,
+      now: options.now,
+    })
+    if (isValidHistoryDateRange(effectiveHistory.from, effectiveHistory.to)) {
+      if (candidateHistoryFrom !== null) {
+        params.set('history_from', candidateHistoryFrom)
+      }
+      if (candidateHistoryTo !== null) {
+        params.set('history_to', candidateHistoryTo)
+      }
     }
   }
 

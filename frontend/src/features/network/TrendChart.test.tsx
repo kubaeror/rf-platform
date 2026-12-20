@@ -174,6 +174,45 @@ describe('TrendChart', () => {
     expect(within(table).getAllByText('%')).toHaveLength(2)
   })
 
+  it('spaces points by actual period_date distance and anchors edge ticks inside the viewBox', () => {
+    renderWithProviders(
+      <TrendChart
+        series={makeSeries({
+          metric: 'routes_active',
+          entity_type: 'SOURCE',
+          entity_key: 'ROUTEVIEWS',
+          unit: 'count',
+          points: [
+            { period_date: '2026-10-01', value: 10 },
+            { period_date: '2026-10-03', value: 20 },
+            { period_date: '2026-10-11', value: 30 },
+          ],
+        })}
+      />,
+    )
+
+    const chart = screen.getByRole('img', {
+      name: /Aktywne trasy \(liczba\) — Źródło ROUTEVIEWS/,
+    })
+    const circles = [
+      ...chart.querySelectorAll('circle[data-series="trend-point"]'),
+    ]
+    expect(circles).toHaveLength(3)
+    const xs = circles.map((circle) => Number(circle.getAttribute('cx')))
+    // 2 days of 10 elapsed days => 20% of the plot width, not 50%.
+    expect(xs[0]).toBeCloseTo(64, 1)
+    expect(xs[2]).toBeCloseTo(700, 1)
+    expect((xs[1]! - xs[0]!) / (xs[2]! - xs[0]!)).toBeCloseTo(0.2, 2)
+    expect(xs[1]).toBeCloseTo(64 + 0.2 * 636, 1)
+
+    const firstTick = within(chart).getByText('01.10.2026')
+    const lastTick = within(chart).getByText('11.10.2026')
+    expect(firstTick).toHaveAttribute('text-anchor', 'start')
+    expect(lastTick).toHaveAttribute('text-anchor', 'end')
+    expect(Number(firstTick.getAttribute('x'))).toBeCloseTo(64, 1)
+    expect(Number(lastTick.getAttribute('x'))).toBeCloseTo(700, 1)
+  })
+
   it('uses pure SVG without any chart library or new dependency', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/features/network/TrendChart.tsx'),

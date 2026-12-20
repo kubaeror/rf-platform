@@ -10,8 +10,12 @@ import {
   type NetworkSearch,
 } from './networkSearch'
 
+const HISTORY_TEST_NOW = new Date('2026-12-14T12:00:00Z')
+
 function parse(search: string) {
-  return parseNetworkSearch(new URLSearchParams(search))
+  return parseNetworkSearch(new URLSearchParams(search), {
+    now: HISTORY_TEST_NOW,
+  })
 }
 
 describe('networkSearch', () => {
@@ -978,4 +982,88 @@ describe('networkSearch', () => {
     )
   })
 
+  it('validates single-bound custom history dates against effective today', () => {
+    const now = HISTORY_TEST_NOW
+
+    // Lone from bound: must be on/before today and within 730 days of today.
+    for (const invalidFrom of [
+      '2020-01-01',
+      '2024-12-13',
+      '2026-12-15',
+    ]) {
+      const parsed = parse(`?history_from=${invalidFrom}`)
+      expect(parsed.invalidKeys, invalidFrom).toEqual(['history_from'])
+      expect(parsed.value.historyFrom, invalidFrom).toBeNull()
+      expect(parsed.value.historyTo, invalidFrom).toBeNull()
+    }
+    const exactBoundary = parse('?history_from=2024-12-14')
+    expect(exactBoundary.invalidKeys).toEqual([])
+    expect(exactBoundary.value.historyFrom).toBe('2024-12-14')
+    expect(exactBoundary.value.historyTo).toBeNull()
+    expect(
+      resolveHistoryDateRange({
+        range: '90d',
+        from: exactBoundary.value.historyFrom,
+        to: null,
+        now,
+      }),
+    ).toEqual({ from: '2024-12-14', to: '2026-12-14', custom: true })
+
+    const todayFrom = parse('?history_from=2026-12-14')
+    expect(todayFrom.invalidKeys).toEqual([])
+    expect(todayFrom.value.historyFrom).toBe('2026-12-14')
+    expect(
+      resolveHistoryDateRange({
+        range: '90d',
+        from: '2026-12-14',
+        to: null,
+        now,
+      }),
+    ).toEqual({ from: '2026-12-14', to: '2026-12-14', custom: true })
+
+    // Lone to bound within 730 days stays valid and resolves from the range.
+    const loneTo = parse('?history_range=7d&history_to=2026-03-10')
+    expect(loneTo.invalidKeys).toEqual([])
+    expect(loneTo.value.historyFrom).toBeNull()
+    expect(loneTo.value.historyTo).toBe('2026-03-10')
+    expect(
+      resolveHistoryDateRange({
+        range: '7d',
+        from: loneTo.value.historyFrom,
+        to: loneTo.value.historyTo,
+        now,
+      }),
+    ).toEqual({ from: '2026-03-03', to: '2026-03-10', custom: true })
+
+    // Building also validates lone bounds against the supplied date and drops
+    // invalid effective ranges instead of leaking them into URLs.
+    expect(
+      buildNetworkSearch(
+        { ...emptyNetworkSearch(), historyFrom: '2020-01-01' },
+        { now },
+      ),
+    ).toBe('')
+    expect(
+      buildNetworkSearch(
+        { ...emptyNetworkSearch(), historyFrom: '2026-12-15' },
+        { now },
+      ),
+    ).toBe('')
+    expect(
+      buildNetworkSearch(
+        { ...emptyNetworkSearch(), historyFrom: '2026-03-01' },
+        { now },
+      ),
+    ).toBe('history_from=2026-03-01')
+    expect(
+      buildNetworkSearch(
+        {
+          ...emptyNetworkSearch(),
+          historyRange: '7d',
+          historyTo: '2026-03-10',
+        },
+        { now },
+      ),
+    ).toBe('history_range=7d&history_to=2026-03-10')
+  })
 })

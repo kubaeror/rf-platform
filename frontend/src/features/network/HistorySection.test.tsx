@@ -724,4 +724,140 @@ describe('HistorySection', () => {
     )
     expect(params().get('page')).toBeNull()
   })
+
+  it('rejects invalid single-bound custom dates inline and keeps valid lone bounds', async () => {
+    const trendRequests: URL[] = []
+    server.use(
+      ...baseHandlers(),
+      http.get('/api/v1/analytics/network/trends', ({ request }) => {
+        trendRequests.push(new URL(request.url))
+        return HttpResponse.json(defaultTrends())
+      }),
+      http.get('/api/infra/v1/network/changes', () =>
+        HttpResponse.json(defaultChanges()),
+      ),
+    )
+
+    renderWithProviders(
+      <>
+        <HistorySection />
+        <HistoryLocationProbe />
+      </>,
+      { route: '/network?tab=history' },
+    )
+    const params = () =>
+      new URLSearchParams(
+        screen.getByTestId('history-test-location').textContent ?? '',
+      )
+
+    await screen.findAllByTestId('network-history-change-row')
+    await waitFor(() => expect(trendRequests).toHaveLength(1))
+    expect(trendRequests[0]!.searchParams.get('from')).toBe('2026-09-15')
+    expect(trendRequests[0]!.searchParams.get('to')).toBe('2026-12-14')
+
+    const fromInput = screen.getByLabelText('Data od')
+    const toInput = screen.getByLabelText('Data do')
+
+    // Lone from older than 730 days from effective today is rejected inline.
+    fireEvent.change(fromInput, { target: { value: '2020-01-01' } })
+    expect(
+      await screen.findByTestId('network-history-date-error'),
+    ).toHaveTextContent(
+      'Zakres dat jest nieprawidłowy — data „Od” nie może być późniejsza niż „Do”, a zakres nie może przekraczać 730 dni.',
+    )
+    expect(fromInput).toHaveValue('2020-01-01')
+    expect(params().get('history_from')).toBeNull()
+    expect(trendRequests).toHaveLength(1)
+
+    // A valid lone from within 730 days commits and resolves against today.
+    fireEvent.change(fromInput, { target: { value: '2025-06-01' } })
+    await waitFor(() => expect(params().get('history_from')).toBe('2025-06-01'))
+    expect(
+      screen.queryByTestId('network-history-date-error'),
+    ).not.toBeInTheDocument()
+    expect(params().get('history_to')).toBeNull()
+    await waitFor(() =>
+      expect(trendRequests.at(-1)?.searchParams.get('from')).toBe(
+        '2025-06-01',
+      ),
+    )
+    expect(trendRequests.at(-1)?.searchParams.get('to')).toBe('2026-12-14')
+    expect(
+      screen.getByTestId('network-history-effective-range'),
+    ).toHaveTextContent('Zakres własny: 01.06.2025 – 14.12.2026')
+
+    // Future lone from is rejected without overwriting the committed URL.
+    fireEvent.change(fromInput, { target: { value: '2026-12-15' } })
+    expect(
+      await screen.findByTestId('network-history-date-error'),
+    ).toBeInTheDocument()
+    expect(fromInput).toHaveValue('2026-12-15')
+    expect(params().get('history_from')).toBe('2025-06-01')
+    expect(trendRequests.at(-1)?.searchParams.get('from')).toBe('2025-06-01')
+
+    // Today as lone from is valid (same-day custom range).
+    fireEvent.change(fromInput, { target: { value: '2026-12-14' } })
+    await waitFor(() => expect(params().get('history_from')).toBe('2026-12-14'))
+    await waitFor(() =>
+      expect(trendRequests.at(-1)?.searchParams.get('from')).toBe(
+        '2026-12-14',
+      ),
+    )
+    expect(trendRequests.at(-1)?.searchParams.get('to')).toBe('2026-12-14')
+
+    // Clearing from falls back to the range; a valid lone to resolves against
+    // the selected range offset.
+    fireEvent.change(fromInput, { target: { value: '' } })
+    await waitFor(() => expect(params().get('history_from')).toBeNull())
+    await waitFor(() =>
+      expect(trendRequests.at(-1)?.searchParams.get('from')).toBe(
+        '2026-09-15',
+      ),
+    )
+    fireEvent.change(toInput, { target: { value: '2026-03-10' } })
+    await waitFor(() => expect(params().get('history_to')).toBe('2026-03-10'))
+    expect(params().get('history_from')).toBeNull()
+    await waitFor(() =>
+      expect(trendRequests.at(-1)?.searchParams.get('to')).toBe('2026-03-10'),
+    )
+    expect(trendRequests.at(-1)?.searchParams.get('from')).toBe('2025-12-10')
+    expect(
+      screen.getByTestId('network-history-effective-range'),
+    ).toHaveTextContent('Zakres własny: 10.12.2025 – 10.03.2026')
+  })
+
+  it('shows inline validation for an invalid single-bound deep link without querying it', async () => {
+    const trendRequests: URL[] = []
+    server.use(
+      ...baseHandlers(),
+      http.get('/api/v1/analytics/network/trends', ({ request }) => {
+        trendRequests.push(new URL(request.url))
+        return HttpResponse.json(defaultTrends())
+      }),
+      http.get('/api/infra/v1/network/changes', () =>
+        HttpResponse.json(defaultChanges()),
+      ),
+    )
+
+    renderWithProviders(
+      <>
+        <HistorySection />
+        <HistoryLocationProbe />
+      </>,
+      { route: '/network?tab=history&history_from=2020-01-01' },
+    )
+    const params = () =>
+      new URLSearchParams(
+        screen.getByTestId('history-test-location').textContent ?? '',
+      )
+
+    expect(
+      await screen.findByTestId('network-history-date-error'),
+    ).toHaveTextContent('730 dni')
+    await waitFor(() => expect(trendRequests).toHaveLength(1))
+    expect(trendRequests[0]!.searchParams.get('from')).toBe('2026-09-15')
+    expect(trendRequests[0]!.searchParams.get('to')).toBe('2026-12-14')
+    expect(params().get('history_from')).toBeNull()
+    expect(screen.getByLabelText('Data od')).toHaveValue('')
+  })
 })

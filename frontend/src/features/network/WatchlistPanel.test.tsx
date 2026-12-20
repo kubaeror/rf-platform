@@ -271,6 +271,9 @@ describe('WatchlistPanel', () => {
         'Alerty pokrycia są dostępne tylko dla kraju z kodem ISO2 — zmiana pokrycia nie obsługuje miasta.',
       ),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Dodaj do watchlisty' }),
+    ).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Dodaj do watchlisty' }))
     expect(posted).toHaveLength(0)
 
@@ -282,6 +285,9 @@ describe('WatchlistPanel', () => {
         'Alerty pokrycia są dostępne tylko dla kraju z kodem ISO2 — zmiana pokrycia nie obsługuje miasta.',
       ),
     ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Dodaj do watchlisty' }),
+    ).toBeEnabled()
     await user.click(screen.getByRole('button', { name: 'Dodaj do watchlisty' }))
     await waitFor(() => expect(posted).toHaveLength(1))
     expect(posted[0]).toMatchObject({

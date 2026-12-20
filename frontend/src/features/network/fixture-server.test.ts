@@ -2091,6 +2091,13 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
       ),
     ).toEqual([7, 1])
 
+    const exact2y = await fixtureCall(
+      port,
+      '/api/infra/v1/network/changes?from=2024-12-14&to=2026-12-14',
+    )
+    expect(exact2y.status).toBe(200)
+    expect(exact2y.body).toMatchObject({ total: 8, limit: 50, offset: 0 })
+
     const wider = await fixtureCall(
       port,
       '/api/infra/v1/network/changes?from=2025-12-14&to=2026-12-14',
@@ -2221,6 +2228,40 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
       },
     ])
     expect(filteredBody.notices).toEqual([FIXTURE_HISTORY_NOTICE])
+
+    const exact2y = await fixtureCall(
+      port,
+      '/api/v1/analytics/network/trends?from=2024-12-14&to=2026-12-14',
+    )
+    expect(exact2y.status).toBe(200)
+    expect(exact2y.body).toMatchObject({
+      from: '2024-12-14',
+      to: '2026-12-14',
+      available: true,
+      gated: false,
+    })
+    expect(
+      (exact2y.body as { metrics: Array<Record<string, unknown>> }).metrics,
+    ).toHaveLength(13)
+    expect(
+      (
+        (exact2y.body as { metrics: Array<Record<string, unknown>> }).metrics
+      ).map((entry) => `${entry.metric}:${entry.entity_type}:${entry.entity_key}`),
+    ).toEqual([
+      'country_bandwidth_bps_per_user:COUNTRY:PL',
+      'country_bandwidth_mbps:COUNTRY:PL',
+      'coverage_5g_pct:COVERAGE:PL',
+      'coverage_ftth_pct:COVERAGE:FR',
+      'coverage_gigabit_pct:COVERAGE:PL',
+      'declared_ixp_port_count:IXP:10',
+      'declared_ixp_speed_mbps:IXP:10',
+      'landings_active:COUNTRY:PL',
+      'landings_external:COUNTRY:PL',
+      'measured_median_download_mbps:COUNTRY:PL',
+      'measured_median_latency_ms:COUNTRY:PL',
+      'operational_ixp_speed_mbps:IXP:10',
+      'routes_active:SOURCE:ROUTEVIEWS',
+    ])
 
     const annual = await fixtureCall(
       port,

@@ -263,10 +263,18 @@ export function HistorySection() {
     const baseTo = dateDraft ? dateDraft.to : (value.historyTo ?? '')
     const nextFrom = field === 'historyFrom' ? trimmed : baseFrom
     const nextTo = field === 'historyTo' ? trimmed : baseTo
+    const candidateFrom = nextFrom === '' ? null : nextFrom
+    const candidateTo = nextTo === '' ? null : nextTo
+    const effectiveCandidate = resolveHistoryDateRange({
+      range: value.historyRange,
+      from: candidateFrom,
+      to: candidateTo,
+      now: renderNow,
+    })
     if (
       !isValidHistoryDateRange(
-        nextFrom === '' ? null : nextFrom,
-        nextTo === '' ? null : nextTo,
+        effectiveCandidate.from,
+        effectiveCandidate.to,
       )
     ) {
       setDateDraft({ from: nextFrom, to: nextTo })

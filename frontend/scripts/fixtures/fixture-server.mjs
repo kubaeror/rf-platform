@@ -2459,7 +2459,9 @@ function parseHistoryRange(url) {
   const defaultTo = Date.parse(fixtures.FIXTURE_NOW)
   let to = defaultTo
   if (rawTo !== null) {
-    const parsedTo = parseFixtureTimestamp(rawTo, true)
+    // Match the API history parser: date-only bounds are UTC midnight without
+    // an end-of-day extension, so an exact 730-day span is accepted.
+    const parsedTo = parseFixtureTimestamp(rawTo, false)
     if (parsedTo === null) {
       return { error: 'to must be an ISO-8601 date or RFC3339 timestamp' }
     }
