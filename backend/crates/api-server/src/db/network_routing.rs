@@ -323,38 +323,44 @@ const PEERING_SELECT: &str = r#"
 "#;
 
 const ASN_IXP_PRESENCE_SQL: &str = r#"
-    SELECT DISTINCT ix.name AS ix_name,
-           COALESCE(c.name, ix.city_name) AS city_name,
-           ix.country_code::text AS country_code,
-           CASE WHEN ix.location_precision = 'CITY'
-                THEN 'CITY' ELSE 'UNKNOWN' END AS location_precision
-    FROM network_asns a
-    JOIN source_catalog asrc ON asrc.key = a.source_key
-     AND asrc.enabled AND asrc.license_status = 'approved'
-    JOIN network_operators op
-      ON op.active
-     AND (
-         op.id = a.operator_id
-         OR (a.operator_id IS NULL AND op.asn = a.asn)
-     )
-    JOIN source_catalog osc ON osc.key = op.source_key
-     AND osc.enabled AND osc.license_status = 'approved'
-    JOIN network_ixp_members m ON m.operator_id = op.id AND m.active
-    JOIN source_catalog msc ON msc.key = m.source_key
-     AND msc.enabled AND msc.license_status = 'approved'
-    JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
-    JOIN source_catalog isc ON isc.key = ix.source_key
-     AND isc.enabled AND isc.license_status = 'approved'
-    LEFT JOIN LATERAL (
-        SELECT c.name
-        FROM network_cities c
-        JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = ix.city_id AND c.active
-        LIMIT 1
-    ) c ON true
-    WHERE a.id = $1 AND a.active
-    ORDER BY ix_name ASC, country_code ASC NULLS LAST, city_name ASC NULLS LAST
+    SELECT d.ix_name, d.city_name, d.country_code, d.location_precision
+    FROM (
+        SELECT DISTINCT
+               ix.id AS ixp_id,
+               ix.name AS ix_name,
+               COALESCE(c.name, ix.city_name) AS city_name,
+               ix.country_code::text AS country_code,
+               CASE WHEN ix.location_precision = 'CITY'
+                    THEN 'CITY' ELSE 'UNKNOWN' END AS location_precision
+        FROM network_asns a
+        JOIN source_catalog asrc ON asrc.key = a.source_key
+         AND asrc.enabled AND asrc.license_status = 'approved'
+        JOIN network_operators op
+          ON op.active
+         AND (
+             op.id = a.operator_id
+             OR (a.operator_id IS NULL AND op.asn = a.asn)
+         )
+        JOIN source_catalog osc ON osc.key = op.source_key
+         AND osc.enabled AND osc.license_status = 'approved'
+        JOIN network_ixp_members m ON m.operator_id = op.id AND m.active
+        JOIN source_catalog msc ON msc.key = m.source_key
+         AND msc.enabled AND msc.license_status = 'approved'
+        JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+        JOIN source_catalog isc ON isc.key = ix.source_key
+         AND isc.enabled AND isc.license_status = 'approved'
+        LEFT JOIN LATERAL (
+            SELECT c.name
+            FROM network_cities c
+            JOIN source_catalog csc ON csc.key = c.source_key
+             AND csc.enabled AND csc.license_status = 'approved'
+            WHERE c.id = ix.city_id AND c.active
+            LIMIT 1
+        ) c ON true
+        WHERE a.id = $1 AND a.active
+    ) d
+    ORDER BY d.ix_name ASC, d.country_code ASC NULLS LAST,
+             d.city_name ASC NULLS LAST, d.ixp_id ASC
     LIMIT 50
 "#;
 
@@ -474,7 +480,7 @@ const ROUTING_BY_COUNTRY_SQL: &str = r#"
                WHERE p.country_code = c.country_code AND p.af = 6
            ) AS prefixes_v6,
            (
-               SELECT count(*)::bigint
+               SELECT count(DISTINCT (e.from_asn_id, e.to_asn_id))::bigint
                FROM gated_edges e
                WHERE e.from_country = c.country_code
                   OR e.to_country = c.country_code
@@ -497,7 +503,8 @@ const ROUTING_BY_COUNTRY_SQL: &str = r#"
 "#;
 
 const ROUTING_BY_RELATIONSHIP_SQL: &str = r#"
-    SELECT e.relationship, count(*)::bigint AS edges
+    SELECT e.relationship,
+           count(DISTINCT (e.from_asn_id, e.to_asn_id))::bigint AS edges
     FROM gated_edges e
     WHERE $1::text IS NULL
        OR e.from_country = $1::text
@@ -572,10 +579,6 @@ fn routing_error(context: &'static str, error: sqlx::Error) -> ApiError {
     )
 }
 
-fn asn_query_error(context: &'static str, error: sqlx::Error) -> ApiError {
-    routing_error(context, error)
-}
-
 /// Lists gated active ASNs ordered by `asn ASC` with gated presence/prefix
 /// counters, source list and latest observation date.
 pub async fn list_asns(
@@ -597,7 +600,7 @@ pub async fn list_asns(
     .bind(page.offset)
     .fetch_all(pool)
     .await
-    .map_err(|error| asn_query_error("network ASN list", error))?;
+    .map_err(|error| routing_error("network ASN list", error))?;
 
     let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "{ASN_SUMMARY_CTE} SELECT count(*) FROM asn_summary s {ASN_FILTERS}"
@@ -609,7 +612,7 @@ pub async fn list_asns(
     .bind(filters.relationship.as_deref())
     .fetch_one(pool)
     .await
-    .map_err(|error| asn_query_error("network ASN count", error))?;
+    .map_err(|error| routing_error("network ASN count", error))?;
 
     Ok(Page {
         items: rows,
@@ -723,7 +726,7 @@ pub async fn get_asn_detail(pool: &PgPool, asn: i64) -> Result<Option<NetworkAsn
     .bind(asn)
     .fetch_optional(pool)
     .await
-    .map_err(|error| asn_query_error("network ASN detail", error))?;
+    .map_err(|error| routing_error("network ASN detail", error))?;
     let Some(summary) = summary else {
         return Ok(None);
     };

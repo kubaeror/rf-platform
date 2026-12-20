@@ -363,6 +363,17 @@ pub async fn seed(pool: &PgPool) -> Fixture {
     .await;
     insert_edge(
         pool,
+        "ROUTEVIEWS",
+        asn_alpha_id,
+        asn_beta_id,
+        "PEER",
+        3,
+        "2026-02-04",
+        true,
+    )
+    .await;
+    insert_edge(
+        pool,
         "RIPE_RIS",
         asn_alpha_id,
         asn_beta_id,

@@ -304,7 +304,7 @@ async fn asns_list_filters_counts_and_detail(pool: PgPool) {
     assert_eq!(detail_prefixes[1]["af"], 6);
 
     let detail_edges = detail["edges"].as_array().expect("edges");
-    assert_eq!(detail_edges.len(), 2);
+    assert_eq!(detail_edges.len(), 3);
     assert_eq!(detail_edges[0]["from_asn"], 64500);
     assert_eq!(detail_edges[0]["from_name"], "Test ASN Alpha");
     assert_eq!(detail_edges[0]["to_asn"], 64501);
@@ -314,7 +314,11 @@ async fn asns_list_filters_counts_and_detail(pool: PgPool) {
     assert_eq!(detail_edges[0]["observed_at"], "2026-02-05");
     assert_eq!(detail_edges[0]["source_key"], "ROUTEVIEWS");
     assert_eq!(detail_edges[1]["relationship"], "PEER");
-    assert_eq!(detail_edges[1]["collectors_count"], 2);
+    assert_eq!(detail_edges[1]["collectors_count"], 3);
+    assert_eq!(detail_edges[1]["observed_at"], "2026-02-04");
+    assert_eq!(detail_edges[2]["relationship"], "PEER");
+    assert_eq!(detail_edges[2]["collectors_count"], 2);
+    assert_eq!(detail_edges[2]["observed_at"], "2026-02-06");
 
     let detail_ixps = detail["ixps"].as_array().expect("ixps");
     assert_eq!(detail_ixps.len(), 1);
@@ -415,9 +419,9 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
 
     let list = get_json(&app, PEERING, &jar, IP).await;
     assert_no_routing_forbidden(&list);
-    assert_eq!(list["total"], 2);
+    assert_eq!(list["total"], 3);
     let items = list["items"].as_array().expect("items");
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
     assert_eq!(items[0]["from_asn"], 64500);
     assert_eq!(items[0]["from_name"], "Test ASN Alpha");
     assert_eq!(items[0]["to_asn"], 64501);
@@ -426,15 +430,20 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
     assert_eq!(items[0]["collectors_count"], 5);
     assert_eq!(items[0]["observed_at"], "2026-02-05");
     assert_eq!(items[0]["source_key"], "ROUTEVIEWS");
-    assert_eq!(items[1]["from_asn"], 64501);
-    assert_eq!(items[1]["to_asn"], 64500);
+    assert_eq!(items[1]["from_asn"], 64500);
+    assert_eq!(items[1]["to_asn"], 64501);
     assert_eq!(items[1]["relationship"], "PEER");
-    assert_eq!(items[1]["collectors_count"], 2);
-    assert_eq!(items[1]["observed_at"], "2026-02-06");
+    assert_eq!(items[1]["collectors_count"], 3);
+    assert_eq!(items[1]["observed_at"], "2026-02-04");
+    assert_eq!(items[2]["from_asn"], 64501);
+    assert_eq!(items[2]["to_asn"], 64500);
+    assert_eq!(items[2]["relationship"], "PEER");
+    assert_eq!(items[2]["collectors_count"], 2);
+    assert_eq!(items[2]["observed_at"], "2026-02-06");
 
     for asn in [64500, 64501] {
         let filtered = get_json(&app, &format!("{PEERING}?asn={asn}"), &jar, IP).await;
-        assert_eq!(filtered["total"], 2, "asn filters either side");
+        assert_eq!(filtered["total"], 3, "asn filters either side");
     }
     let none = get_json(&app, &format!("{PEERING}?asn=64502"), &jar, IP).await;
     assert_eq!(none["total"], 0);
@@ -443,6 +452,10 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
     let upstream = get_json(&app, &format!("{PEERING}?relationship=upstream"), &jar, IP).await;
     assert_eq!(upstream["total"], 1);
     assert_eq!(upstream["items"][0]["relationship"], "UPSTREAM");
+    let peer_edges = get_json(&app, &format!("{PEERING}?relationship=peer"), &jar, IP).await;
+    assert_eq!(peer_edges["total"], 2);
+    assert_eq!(peer_edges["items"][0]["collectors_count"], 3);
+    assert_eq!(peer_edges["items"][1]["collectors_count"], 2);
     let downstream = get_json(
         &app,
         &format!("{PEERING}?relationship=DOWNSTREAM"),
@@ -453,11 +466,12 @@ async fn peering_list_filters_sort_and_pagination(pool: PgPool) {
     assert_eq!(downstream["total"], 0, "pending RIPE_RIS edge hidden");
 
     let page = get_json(&app, &format!("{PEERING}?limit=1&offset=1"), &jar, IP).await;
-    assert_eq!(page["total"], 2);
+    assert_eq!(page["total"], 3);
     assert_eq!(page["limit"], 1);
     assert_eq!(page["offset"], 1);
     assert_eq!(page["items"].as_array().expect("items").len(), 1);
     assert_eq!(page["items"][0]["relationship"], "PEER");
+    assert_eq!(page["items"][0]["collectors_count"], 3);
     let clamped = get_json(&app, &format!("{PEERING}?limit=0"), &jar, IP).await;
     assert_eq!(clamped["limit"], 1);
     assert_eq!(clamped["items"].as_array().expect("items").len(), 1);
@@ -478,8 +492,11 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(totals["asns"], 3);
     assert_eq!(totals["prefixes_v4"], 3);
     assert_eq!(totals["prefixes_v6"], 1);
-    assert_eq!(totals["edges"], 2);
-    assert_eq!(totals["peering_edges"], 2);
+    assert_eq!(totals["edges"], 2, "distinct directed ASN pairs");
+    assert_eq!(
+        totals["peering_edges"], 3,
+        "duplicate pair rows still counted"
+    );
     assert_eq!(totals["observations"], 2);
     assert_eq!(totals["collectors"], 2);
 
@@ -503,7 +520,7 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(
         body["by_relationship"],
         json!([
-            {"relationship": "PEER", "edges": 1},
+            {"relationship": "PEER", "edges": 2},
             {"relationship": "UPSTREAM", "edges": 1}
         ])
     );
@@ -537,7 +554,7 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     let routeviews = by_source(&body, "ROUTEVIEWS");
     assert_eq!(routeviews["asns"], 3);
     assert_eq!(routeviews["prefixes"], 4);
-    assert_eq!(routeviews["edges"], 2);
+    assert_eq!(routeviews["edges"], 3);
     assert_eq!(routeviews["observations"], 2);
     assert_eq!(routeviews["data_available"], true);
     let ripe = by_source(&body, "RIPE_RIS");
@@ -558,7 +575,7 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(pl["totals"]["prefixes_v4"], 1);
     assert_eq!(pl["totals"]["prefixes_v6"], 1);
     assert_eq!(pl["totals"]["edges"], 2);
-    assert_eq!(pl["totals"]["peering_edges"], 2);
+    assert_eq!(pl["totals"]["peering_edges"], 3);
     assert_eq!(pl["totals"]["observations"], 1);
     assert_eq!(pl["totals"]["collectors"], 1);
     assert_eq!(pl["by_country"].as_array().expect("by_country").len(), 1);
@@ -566,13 +583,13 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(
         pl["by_relationship"],
         json!([
-            {"relationship": "PEER", "edges": 1},
+            {"relationship": "PEER", "edges": 2},
             {"relationship": "UPSTREAM", "edges": 1}
         ])
     );
     assert_eq!(by_source(&pl, "ROUTEVIEWS")["asns"], 2);
     assert_eq!(by_source(&pl, "ROUTEVIEWS")["prefixes"], 2);
-    assert_eq!(by_source(&pl, "ROUTEVIEWS")["edges"], 2);
+    assert_eq!(by_source(&pl, "ROUTEVIEWS")["edges"], 3);
     assert_eq!(by_source(&pl, "ROUTEVIEWS")["observations"], 1);
 
     let de = get_json(&app, &format!("{ANALYTICS}?country=DE"), &jar, IP).await;
@@ -580,11 +597,12 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(de["totals"]["prefixes_v4"], 2);
     assert_eq!(de["totals"]["prefixes_v6"], 0);
     assert_eq!(de["totals"]["edges"], 2);
+    assert_eq!(de["totals"]["peering_edges"], 3);
     assert_eq!(de["totals"]["observations"], 1);
     assert_eq!(de["totals"]["collectors"], 1);
     assert_eq!(by_source(&de, "ROUTEVIEWS")["asns"], 1);
     assert_eq!(by_source(&de, "ROUTEVIEWS")["prefixes"], 2);
-    assert_eq!(by_source(&de, "ROUTEVIEWS")["edges"], 2);
+    assert_eq!(by_source(&de, "ROUTEVIEWS")["edges"], 3);
     assert_eq!(by_source(&de, "ROUTEVIEWS")["observations"], 1);
 
     let fr = get_json(&app, &format!("{ANALYTICS}?country=FR"), &jar, IP).await;
@@ -608,4 +626,222 @@ async fn routing_analytics_totals_breakdowns_and_country_filter(pool: PgPool) {
     assert_eq!(by_source(&fr, "ROUTEVIEWS")["edges"], 0);
     assert_eq!(by_source(&fr, "ROUTEVIEWS")["observations"], 0);
     assert_eq!(freshness(&fr, "ROUTEVIEWS")["data_available"], true);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn asn_detail_distinct_same_name_ixps_precision_and_null_origin_fallback(pool: PgPool) {
+    let (_state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    let fixtures = seed(&pool).await;
+
+    let duplicate_ixp_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_ixps (
+             source_key, external_id, name, city_id, city_name, country_code,
+             location_precision, status, active
+         ) VALUES (
+             'PEERINGDB', 'dup:ix:1', 'PeeringDB IXP Beta', $1, 'Warszawa',
+             'PL', 'CITY', 'ACTIVE', true
+         ) RETURNING id",
+    )
+    .bind(fixtures.pl_city)
+    .fetch_one(&pool)
+    .await
+    .expect("insert duplicate-name IXP");
+    sqlx::query(
+        "INSERT INTO network_ixp_members (
+             ixp_id, operator_id, source_key, port_count,
+             operational_port_count, rs_peer_port_count,
+             declared_speed_mbps, operational_speed_mbps, active
+         ) VALUES ($1, $2, 'PEERINGDB', 1, 1, 0, 1000, 500, true)",
+    )
+    .bind(duplicate_ixp_id)
+    .bind(fixtures.operator_alpha)
+    .execute(&pool)
+    .await
+    .expect("insert duplicate IXP membership");
+
+    sqlx::query(
+        "INSERT INTO network_prefixes (
+             prefix, af, origin_asn, origin_asn_id, rpki_status,
+             source_key, observed_at, active
+         ) VALUES (
+             '198.51.100.128/25'::cidr, 4, 64500, NULL, 'UNKNOWN',
+             'ROUTEVIEWS', '2026-02-10'::date, true
+         )",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert prefix with null origin_asn_id");
+
+    let detail = get_json(&app, &format!("{ASNS}/64500"), &jar, IP).await;
+    assert_no_routing_forbidden(&detail);
+    assert_eq!(detail["asn"]["ixp_count"], 2);
+    assert_eq!(detail["asn"]["city_count"], 1);
+    assert_eq!(
+        detail["asn"]["prefix_count_v4"], 2,
+        "null-id origin fallback counted"
+    );
+    assert_eq!(detail["asn"]["prefix_count_v6"], 1);
+    let ixps = detail["ixps"].as_array().expect("ixps");
+    assert_eq!(
+        ixps.len(),
+        2,
+        "two same-name/city/country/precision IXPs must not collapse"
+    );
+    for ixp in ixps {
+        assert_eq!(ixp["ix_name"], "PeeringDB IXP Beta");
+        assert_eq!(ixp["city_name"], "Warszawa");
+        assert_eq!(ixp["country_code"], "PL");
+        assert_eq!(ixp["location_precision"], "CITY");
+        assert_eq!(
+            ixp.as_object().expect("object").len(),
+            4,
+            "public IXP presence shape stays four fields"
+        );
+    }
+    let prefixes = detail["prefixes"].as_array().expect("prefixes");
+    assert_eq!(prefixes.len(), 3);
+    let fallback = prefixes
+        .iter()
+        .find(|row| row["prefix"] == "198.51.100.128/25")
+        .unwrap_or_else(|| panic!("missing fallback prefix: {detail}"));
+    assert_eq!(fallback["af"], 4);
+    assert_eq!(fallback["origin_asn"], 64500);
+    assert_eq!(fallback["origin_name"], "Test ASN Alpha");
+    assert_eq!(fallback["country_code"], "PL");
+    assert_eq!(fallback["rpki_status"], "UNKNOWN");
+    assert_eq!(fallback["source_key"], "ROUTEVIEWS");
+
+    sqlx::query(
+        "UPDATE network_ixps SET location_precision = 'EXACT_PUBLIC'
+         WHERE source_key = 'PEERINGDB' AND external_id = 'dup:ix:1'",
+    )
+    .execute(&pool)
+    .await
+    .expect("set exact public precision");
+
+    let updated = get_json(&app, &format!("{ASNS}/64500"), &jar, IP).await;
+    let updated_ixps = updated["ixps"].as_array().expect("ixps");
+    assert_eq!(updated_ixps.len(), 2);
+    let precisions: Vec<&str> = updated_ixps
+        .iter()
+        .map(|row| row["location_precision"].as_str().expect("precision"))
+        .collect();
+    assert!(precisions.contains(&"CITY"), "{precisions:?}");
+    assert!(
+        precisions.contains(&"UNKNOWN"),
+        "EXACT_PUBLIC maps to UNKNOWN: {precisions:?}"
+    );
+
+    let by_origin = get_json(&app, &format!("{PREFIXES}?origin_asn=64500"), &jar, IP).await;
+    assert_eq!(by_origin["total"], 3);
+    assert!(
+        by_origin["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|row| row["prefix"] == "198.51.100.128/25"
+                && row["origin_name"] == "Test ASN Alpha"
+                && row["country_code"] == "PL")
+    );
+    let by_prefix = get_json(
+        &app,
+        &format!("{PREFIXES}?prefix=198.51.100.128/25"),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_eq!(by_prefix["total"], 1);
+    assert_eq!(by_prefix["items"][0]["origin_asn"], 64500);
+    assert_eq!(by_prefix["items"][0]["origin_name"], "Test ASN Alpha");
+    assert_eq!(by_prefix["items"][0]["country_code"], "PL");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn asn_detail_caps_prefixes_edges_and_ixps(pool: PgPool) {
+    let (_state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    let fixtures = seed(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO network_prefixes (
+             prefix, af, origin_asn, origin_asn_id, rpki_status,
+             source_key, observed_at, active
+         )
+         SELECT ('10.' || ((i / 256)::int) || '.' || ((i % 256)::int) || '.0/32')::cidr,
+                4, 64502, $1, 'UNKNOWN', 'ROUTEVIEWS', '2026-03-01'::date, true
+         FROM generate_series(1, 105) AS i",
+    )
+    .bind(fixtures.asn_gamma_id)
+    .execute(&pool)
+    .await
+    .expect("insert 105 prefixes");
+
+    sqlx::query(
+        "INSERT INTO network_peering_edges (
+             from_asn_id, to_asn_id, relationship, source_key,
+             observed_at, collectors_count, active
+         )
+         SELECT $1, $2, 'PEER', 'ROUTEVIEWS',
+                '2026-03-01'::date + i, i, true
+         FROM generate_series(1, 105) AS i",
+    )
+    .bind(fixtures.asn_gamma_id)
+    .bind(fixtures.asn_alpha_id)
+    .execute(&pool)
+    .await
+    .expect("insert 105 peering edges");
+
+    sqlx::query(
+        "WITH inserted AS (
+             INSERT INTO network_ixps (
+                 source_key, external_id, name, city_id, city_name,
+                 country_code, location_precision, status, active
+             )
+             SELECT 'PEERINGDB', 'cap-ix-' || i, 'Cap IXP ' || i, $1,
+                    'Warszawa', 'PL', 'CITY', 'ACTIVE', true
+             FROM generate_series(1, 55) AS i
+             RETURNING id
+         )
+         INSERT INTO network_ixp_members (
+             ixp_id, operator_id, source_key, port_count,
+             operational_port_count, rs_peer_port_count,
+             declared_speed_mbps, operational_speed_mbps, active
+         )
+         SELECT id, $2, 'PEERINGDB', 1, 1, 0, 100, 100, true
+         FROM inserted",
+    )
+    .bind(fixtures.pl_city)
+    .bind(fixtures.operator_alpha)
+    .execute(&pool)
+    .await
+    .expect("insert 55 IXPs and memberships");
+
+    let gamma = get_json(&app, &format!("{ASNS}/64502"), &jar, IP).await;
+    assert_no_routing_forbidden(&gamma);
+    assert_eq!(gamma["asn"]["prefix_count_v4"], 105);
+    assert_eq!(
+        gamma["prefixes"].as_array().expect("prefixes").len(),
+        100,
+        "detail prefixes capped at 100"
+    );
+    assert_eq!(
+        gamma["edges"].as_array().expect("edges").len(),
+        100,
+        "detail edges capped at 100"
+    );
+    assert_eq!(gamma["ixps"], json!([]));
+
+    let alpha = get_json(&app, &format!("{ASNS}/64500"), &jar, IP).await;
+    assert_no_routing_forbidden(&alpha);
+    assert_eq!(
+        alpha["asn"]["ixp_count"], 56,
+        "1 existing + 55 new gated IXPs"
+    );
+    assert_eq!(
+        alpha["ixps"].as_array().expect("ixps").len(),
+        50,
+        "detail IXP presence capped at 50"
+    );
+    assert_eq!(alpha["asn"]["city_count"], 1);
 }
