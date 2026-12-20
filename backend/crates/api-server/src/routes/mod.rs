@@ -61,9 +61,10 @@ use crate::db::stations::Pagination;
 ///
 /// This mirrors `MAP_SEARCH_PARAM_KEYS` in
 /// `frontend/src/features/map/mapSearch.ts` (not `MAP_SESSION_PARAM_KEYS`,
-/// which also carries the BTS `site` detail selection). Only the durable map
+/// which also carries the BTS `site` detail selection), plus the Wave 7
+/// coverage metric and logical path-highlight keys. Only the durable map
 /// search parameters are allowed.
-pub(crate) const ALLOWED_MAP_QUERY_KEYS: [&str; 10] = [
+pub(crate) const ALLOWED_MAP_QUERY_KEYS: [&str; 16] = [
     "as_of",
     "panel",
     "station",
@@ -74,6 +75,12 @@ pub(crate) const ALLOWED_MAP_QUERY_KEYS: [&str; 10] = [
     "z",
     "layers",
     "panel_closed",
+    "coverageMetric",
+    "pathFrom",
+    "pathTo",
+    "pathMaxHops",
+    "pathMinHops",
+    "pathIndex",
 ];
 
 pub(crate) const MAX_MAP_QUERY_CHARS: usize = 2000;
@@ -95,12 +102,19 @@ pub(crate) fn map_query_validation_error(raw: &str) -> Option<String> {
     }
 
     let mut seen = HashSet::new();
-    for (key, _value) in url::form_urlencoded::parse(raw.as_bytes()) {
+    for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
         if !ALLOWED_MAP_QUERY_KEYS.contains(&key.as_ref()) {
             return Some("query parameter is not allowed".to_string());
         }
+        let is_coverage_metric = key == "coverageMetric";
         if !seen.insert(key.into_owned()) {
             return Some("query parameters must not repeat".to_string());
+        }
+        if is_coverage_metric {
+            let metric = value.trim();
+            if !metric.is_empty() && !matches!(metric, "gigabit" | "ftth" | "5g" | "fwa") {
+                return Some("coverageMetric must be one of gigabit, ftth, 5g, fwa".to_string());
+            }
         }
     }
 
@@ -119,5 +133,46 @@ pub(crate) fn pagination(limit: Option<u32>, offset: Option<u32>) -> Pagination 
     Pagination {
         limit: i64::from(limit.unwrap_or(50).clamp(1, 200)),
         offset: i64::from(offset.unwrap_or(0)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_query_validation_error;
+
+    #[test]
+    fn accepts_wave7_map_query_keys_and_rejects_unknown_keys() {
+        let query = "layers=network-coverage,path-highlight&coverageMetric=ftth\
+                     &pathFrom=1&pathTo=2&pathMaxHops=4&pathMinHops=1&pathIndex=0";
+        assert_eq!(map_query_validation_error(query), None);
+
+        assert_eq!(
+            map_query_validation_error("unknown=1"),
+            Some("query parameter is not allowed".to_string())
+        );
+        assert_eq!(
+            map_query_validation_error("site=uke:0123456789abcdef"),
+            Some("query parameter is not allowed".to_string())
+        );
+        assert_eq!(
+            map_query_validation_error("pathFrom=1&pathFrom=2"),
+            Some("query parameters must not repeat".to_string())
+        );
+    }
+
+    #[test]
+    fn validates_coverage_metric_values() {
+        for valid in ["gigabit", "ftth", "5g", "fwa", "", "%20ftth%20"] {
+            let query = format!("coverageMetric={valid}");
+            assert_eq!(map_query_validation_error(&query), None, "{valid}");
+        }
+        for invalid in ["GIGABIT", "bogus", "lte", "ftth%20x"] {
+            let query = format!("coverageMetric={invalid}");
+            assert_eq!(
+                map_query_validation_error(&query),
+                Some("coverageMetric must be one of gigabit, ftth, 5g, fwa".to_string()),
+                "{invalid}"
+            );
+        }
     }
 }

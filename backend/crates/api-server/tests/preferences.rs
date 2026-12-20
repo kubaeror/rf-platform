@@ -348,7 +348,7 @@ async fn preferences_patch_partial_upsert_trigger_and_isolation(pool: PgPool) {
         "backdate must persist an old timestamp without firing the trigger: {old_updated}"
     );
 
-    let all_keys_query = "as_of=2026-01-01&panel=stations&panel_closed=1&station=abc&live=1&bts=uke:0123456789abcdef&lat=52.2&lon=21.0&z=12&layers=stations,links";
+    let all_keys_query = "as_of=2026-01-01&panel=stations&panel_closed=1&station=abc&live=1&bts=uke:0123456789abcdef&lat=52.2&lon=21.0&z=12&layers=stations,links,network-coverage,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathMinHops=1&pathIndex=0";
     let updated = expect_json(
         patch_preferences(
             &app,
@@ -499,6 +499,10 @@ async fn preferences_patch_validates_map_query_enums_and_unknown_fields(pool: Pg
             "query parameter is not allowed",
         ),
         ("unknown=1", "query parameter is not allowed"),
+        (
+            "coverageMetric=bogus",
+            "coverageMetric must be one of gigabit, ftth, 5g, fwa",
+        ),
         ("lat=1&lat=2", "query parameters must not repeat"),
         ("=1", "query parameter is not allowed"),
         (too_long.as_str(), "query must be at most 2000 characters"),
