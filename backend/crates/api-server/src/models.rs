@@ -5368,3 +5368,101 @@ pub struct NetworkCoverageSourceStats {
     pub latest_period: Option<NaiveDate>,
     pub data_available: bool,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkFacilityDetailQuery {
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkFacilityDepthAnalyticsQuery {
+    pub country: Option<String>,
+    pub metric: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// One gated active facility energy row with provenance and safe external URL.
+/// No raw payloads, contacts, notes or PII columns exist on the source table.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityEnergy {
+    pub metric: String,
+    pub value: f64,
+    pub unit: String,
+    pub period_year: i16,
+    pub provenance: String,
+    pub source_key: String,
+    pub source_url: Option<String>,
+}
+
+/// One gated active facility context row (grid/water/solar/wind/power-plant
+/// proximity). `period_year` may be NULL in storage and stays NULL in JSON.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilityContext {
+    pub context_type: String,
+    pub value: f64,
+    pub unit: String,
+    pub period_year: Option<i16>,
+    pub provenance: String,
+    pub source_key: String,
+}
+
+/// Gated facility detail: summary, up to 100 energy rows, up to 50 context
+/// rows, deduplicated source attributions and Polish context notices.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityDetail {
+    pub facility: NetworkFacilitySummary,
+    pub energy: Vec<NetworkFacilityEnergy>,
+    pub context: Vec<NetworkFacilityContext>,
+    pub attributions: Vec<RouteAttribution>,
+    pub notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityDepthAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub available: bool,
+    pub reported_facilities: i64,
+    pub energy_metrics: Vec<NetworkFacilityMetricStats>,
+    pub context_metrics: Vec<NetworkFacilityMetricStats>,
+    pub by_country: Vec<NetworkFacilityCountryStats>,
+    pub by_source: Vec<NetworkFacilitySourceStats>,
+    pub notices: Vec<String>,
+}
+
+/// Explicit metric/unit aggregate with SQL median, min/max, period_max and a
+/// per-source count breakdown. No unweighted average is computed.
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkFacilityMetricStats {
+    pub metric: String,
+    pub unit: String,
+    pub count: i64,
+    pub min: f64,
+    pub median: f64,
+    pub max: f64,
+    pub period_max: Option<i16>,
+    pub source_breakdown: Vec<NetworkFacilityMetricSourceBreakdown>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilityMetricSourceBreakdown {
+    pub source_key: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilityCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub reported_facilities: i64,
+    pub energy_values: i64,
+    pub context_values: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkFacilitySourceStats {
+    pub source_key: String,
+    pub energy_values: i64,
+    pub context_values: i64,
+    pub data_available: bool,
+}

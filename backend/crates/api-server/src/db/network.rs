@@ -342,6 +342,10 @@ const SOURCE_LIST_SQL: &str = "\
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_coverage_stats t
                 WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_facility_energy t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_facility_context t
+                WHERE t.source_key = s.key AND t.active)
              + CASE WHEN s.key = 'OSM' THEN
                    (SELECT count(*) FROM external_sites t WHERE t.source = 'OSM')
                ELSE 0 END
@@ -1002,6 +1006,44 @@ pub async fn list_facilities(
         limit: page.limit,
         offset: page.offset,
     })
+}
+
+/// Loads one gated active facility summary (approved+enabled+consented source)
+/// or `None` when missing/inactive/gated. Used by the facility detail API.
+pub(crate) async fn get_facility_summary(
+    pool: &PgPool,
+    id: i64,
+) -> Result<Option<NetworkFacilitySummary>, ApiError> {
+    let mut query = QueryBuilder::<Postgres>::new(FACILITY_SELECT_COLUMNS);
+    query.push(" ");
+    query.push(FACILITY_FROM);
+    query.push(" WHERE f.id = ");
+    query.push_bind(id);
+    query.push(
+        " AND f.active
+          AND (
+              NOT sc.consent_required
+              OR (
+                  sc.consent_reference IS NOT NULL
+                  AND btrim(sc.consent_reference) <> ''
+                  AND sc.consent_date IS NOT NULL
+              )
+          )
+          LIMIT 1",
+    );
+    let row = query
+        .build_query_as::<FacilityRow>()
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| {
+            query_error(
+                "network facility detail",
+                "network facility detail failed",
+                "network facilities unavailable",
+                error,
+            )
+        })?;
+    Ok(row.map(NetworkFacilitySummary::from))
 }
 
 const IXP_SELECT_COLUMNS: &str = "\
