@@ -16,10 +16,11 @@
  * Usage: node scripts/fixtures/fixture-server.mjs [--port 4173] [--host 127.0.0.1]
  */
 import { randomUUID } from 'node:crypto'
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 import * as fixtures from './data.mjs'
 
@@ -7584,6 +7585,65 @@ async function handleApi(request, response, url) {
   }
 }
 
+// Mirror production nginx's gzip behaviour so Lighthouse measures the same
+// transfer sizes as the deployed SPA instead of uncompressed development
+// chunks. Compression is negotiated only when the client advertises gzip.
+const GZIP_MIN_BYTES = 1024
+const GZIP_EXTENSIONS = new Set([
+  '.css',
+  '.html',
+  '.js',
+  '.json',
+  '.map',
+  '.mjs',
+  '.svg',
+  '.txt',
+  '.webmanifest',
+  '.xml',
+])
+
+function acceptsGzip(request) {
+  const header = request?.headers?.['accept-encoding']
+  if (typeof header !== 'string' || header.trim() === '') {
+    return false
+  }
+  return header.split(',').some((entry) => {
+    const [coding, ...params] = entry
+      .trim()
+      .toLowerCase()
+      .split(';')
+      .map((part) => part.trim())
+    if (coding !== 'gzip' && coding !== '*') {
+      return false
+    }
+    const quality = params.find((part) => part.startsWith('q='))
+    return quality === undefined || Number(quality.slice(2)) > 0
+  })
+}
+
+function sendStaticBody(response, request, headers, body, filePath) {
+  const compressible =
+    GZIP_EXTENSIONS.has(extname(filePath).toLowerCase()) &&
+    body.length >= GZIP_MIN_BYTES
+  if (compressible && acceptsGzip(request)) {
+    const compressed = gzipSync(body, { level: 6 })
+    response.writeHead(200, {
+      ...headers,
+      'Content-Encoding': 'gzip',
+      'Content-Length': compressed.length,
+      Vary: 'Accept-Encoding',
+    })
+    response.end(request.method === 'HEAD' ? undefined : compressed)
+    return
+  }
+  response.writeHead(200, {
+    ...headers,
+    'Content-Length': body.length,
+    ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+  })
+  response.end(request.method === 'HEAD' ? undefined : body)
+}
+
 function serveStatic(response, pathname, request) {
   if (!existsSync(DIST_DIR)) {
     sendError(
@@ -7639,15 +7699,22 @@ function serveStatic(response, pathname, request) {
     )};window.__RF_MAP_STYLE_DARK_URL__=${JSON.stringify(
       `${origin}/__fixtures/map-style-dark.json`,
     )};</script>`
-    const body = html.includes('</head>')
-      ? html.replace('</head>', `${runtimeConfig}</head>`)
-      : `${runtimeConfig}${html}`
-    response.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Length': Buffer.byteLength(body),
-      'Cache-Control': 'no-store',
-    })
-    response.end(request.method === 'HEAD' ? undefined : body)
+    const body = Buffer.from(
+      html.includes('</head>')
+        ? html.replace('</head>', `${runtimeConfig}</head>`)
+        : `${runtimeConfig}${html}`,
+      'utf8',
+    )
+    sendStaticBody(
+      response,
+      request,
+      {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+      body,
+      filePath,
+    )
     return
   }
 
@@ -7657,12 +7724,7 @@ function serveStatic(response, pathname, request) {
     'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=0',
   }
 
-  response.writeHead(200, headers)
-  if (request.method === 'HEAD') {
-    response.end()
-    return
-  }
-  createReadStream(filePath).pipe(response)
+  sendStaticBody(response, request, headers, readFileSync(filePath), filePath)
 }
 
 const server = createServer(async (request, response) => {
