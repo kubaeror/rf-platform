@@ -17,15 +17,23 @@ import {
   NETWORK_ROUTING_NONCOMMERCIAL_NOTE,
   NETWORK_SCOPE_LABELS,
   NETWORK_TYPE_LABELS,
+  RELATIONSHIP_LABELS,
+  ROUTING_ATTRIBUTION,
+  ROUTING_LOGICAL_NOTICE,
+  ROUTING_PENDING_NOTE,
+  ROUTING_SOURCE_LABELS,
   ROUTE_CAPACITY_NOTE,
   ROUTE_CONFIDENCE_LABELS,
   ROUTE_STATUS_LABELS,
   ROUTE_TYPE_LABELS,
+  RPKI_STATUS_LABELS,
+  RPKI_STATUS_NOTE,
   TRAFFIC_CLASS_LABELS,
   boundaryTypeLabel,
   cityMapHref,
   facilityStatusLabel,
   facilityTypeLabel,
+  formatAsn,
   formatCapacityGbps,
   formatDeclaredGbps,
   formatKnownLengthKm,
@@ -34,9 +42,12 @@ import {
   landingPrecisionLabel,
   networkSourceStatusLabel,
   operatorTypeLabel,
+  relationshipLabel,
   routeMapHref,
   routeStatusLabel,
   routeTypeLabel,
+  routingSourceLabel,
+  rpkiStatusLabel,
   trafficClassLabel,
 } from './network'
 
@@ -233,5 +244,53 @@ describe('Wave 7 network route and bandwidth helpers', () => {
     expect(routeMapHref({ route_type: 'SUBMARINE_CABLE' })).toBe(
       '/map?layers=submarine-cables,submarine-landings',
     )
+  })
+})
+
+describe('Wave 7 logical ASN routing helpers', () => {
+  it('exports the exact routing notices, attribution and Polish labels', () => {
+    expect(ROUTING_ATTRIBUTION).toBe(
+      'RouteViews (CC BY 4.0, University of Oregon); PeeringDB (AUP, research/non-commercial)',
+    )
+    expect(ROUTING_LOGICAL_NOTICE).toBe(
+      'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    )
+    expect(ROUTING_PENDING_NOTE).toBe(
+      'RIPE RIS / RIPEstat oczekują na weryfikację warunków — dane nie są wyświetlane.',
+    )
+    expect(RELATIONSHIP_LABELS).toEqual({
+      UPSTREAM: 'Upstream',
+      DOWNSTREAM: 'Downstream',
+      PEER: 'Peer',
+      UNKNOWN: 'Nieznany',
+    })
+    expect(RPKI_STATUS_LABELS).toEqual({
+      VALID: 'Ważny',
+      INVALID: 'Nieważny',
+      UNKNOWN: 'Nieznany',
+    })
+    expect(RPKI_STATUS_NOTE).toMatch(/brak.*RPKI/i)
+    expect(ROUTING_SOURCE_LABELS.ROUTEVIEWS).toBe('RouteViews')
+    expect(ROUTING_SOURCE_LABELS.RIPE_RIS).toBe('RIPE RIS')
+    expect(ROUTING_SOURCE_LABELS.RIPESTAT).toBe('RIPEstat')
+  })
+
+  it('formats ASNs and maps relationship, RPKI and source labels without raw enums', () => {
+    expect(formatAsn(64500)).toBe('AS64500')
+    expect(formatAsn(4294967295)).toBe('AS4294967295')
+    expect(formatAsn(null)).toBe('Brak danych')
+    expect(formatAsn(Number.NaN)).toBe('Brak danych')
+    expect(relationshipLabel('UPSTREAM')).toBe('Upstream')
+    expect(relationshipLabel('DOWNSTREAM')).toBe('Downstream')
+    expect(relationshipLabel('PEER')).toBe('Peer')
+    expect(relationshipLabel('UNKNOWN')).toBe('Nieznany')
+    expect(relationshipLabel('BOGUS')).not.toBe('BOGUS')
+    expect(rpkiStatusLabel('UNKNOWN')).toBe('Nieznany')
+    expect(rpkiStatusLabel('VALID')).toBe('Ważny')
+    expect(rpkiStatusLabel('INVALID')).toBe('Nieważny')
+    expect(rpkiStatusLabel('BOGUS')).not.toBe('BOGUS')
+    expect(routingSourceLabel('ROUTEVIEWS')).toBe('RouteViews')
+    expect(routingSourceLabel('RIPESTAT')).toBe('RIPEstat')
+    expect(routingSourceLabel('BOGUS')).not.toBe('BOGUS')
   })
 })

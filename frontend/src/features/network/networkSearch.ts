@@ -9,6 +9,7 @@ export type NetworkTab =
   | 'connectivity'
   | 'bandwidth'
   | 'analytics'
+  | 'routing'
   | 'sources'
 
 export type RouteTypeFilter = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
@@ -25,6 +26,11 @@ export type BandwidthSourceFilter =
   | 'MLAB_NDT'
   | 'OOKLA_OPEN'
 export type NetworkKindFilter = 'FIXED' | 'MOBILE' | 'ALL'
+export type RoutingRelationshipFilter =
+  | 'UPSTREAM'
+  | 'DOWNSTREAM'
+  | 'PEER'
+  | 'UNKNOWN'
 
 export interface NetworkSearch {
   tab: NetworkTab
@@ -46,6 +52,10 @@ export interface NetworkSearch {
   bwSource: BandwidthSourceFilter | null
   networkKind: NetworkKindFilter | null
   measuredCity: number | null
+  routingAsn: number | null
+  routingCountry: string | null
+  routingRelationship: RoutingRelationshipFilter | null
+  routingPrefix: string | null
 }
 
 export interface NetworkSearchParseResult {
@@ -62,6 +72,7 @@ export const NETWORK_TABS: readonly NetworkTab[] = [
   'connectivity',
   'bandwidth',
   'analytics',
+  'routing',
   'sources',
 ]
 
@@ -115,6 +126,13 @@ export const NETWORK_KINDS = [
   'ALL',
 ] as const satisfies readonly NetworkKindFilter[]
 
+export const ROUTING_RELATIONSHIPS = [
+  'UPSTREAM',
+  'DOWNSTREAM',
+  'PEER',
+  'UNKNOWN',
+] as const satisfies readonly RoutingRelationshipFilter[]
+
 export const NETWORK_TRAFFIC_CLASSES = Object.keys(
   TRAFFIC_CLASS_LABELS,
 ) as readonly string[]
@@ -139,6 +157,10 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'source',
   'network_kind',
   'city_id',
+  'asn',
+  'routing_country',
+  'relationship',
+  'prefix',
 ] as const
 
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/
@@ -146,6 +168,191 @@ const MAX_TEXT_LENGTH = 120
 const MAX_COMPARE = 3
 const MIN_YEAR = 1950
 const MAX_YEAR = 2100
+const MAX_ASN = 4_294_967_295
+
+function parseIpv4Octets(address: string): number[] | null {
+  const parts = address.split('.')
+  if (parts.length !== 4) {
+    return null
+  }
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null
+    }
+    if (part.length > 1 && part.startsWith('0')) {
+      return null
+    }
+    const value = Number(part)
+    if (!Number.isInteger(value) || value < 0 || value > 255) {
+      return null
+    }
+    octets.push(value)
+  }
+  return octets
+}
+
+function parseIpv6Groups(address: string): number[] | null {
+  let normalized = address
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':')
+    if (lastColon < 0) {
+      return null
+    }
+    const ipv4 = parseIpv4Octets(normalized.slice(lastColon + 1))
+    if (!ipv4) {
+      return null
+    }
+    const high = ((ipv4[0]! << 8) | ipv4[1]!).toString(16)
+    const low = ((ipv4[2]! << 8) | ipv4[3]!).toString(16)
+    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`
+  }
+  if (!/^[0-9a-fA-F:]+$/.test(normalized)) {
+    return null
+  }
+  const doubleColonParts = normalized.split('::')
+  if (doubleColonParts.length > 2) {
+    return null
+  }
+  const parseGroups = (part: string): number[] | null => {
+    if (part === '') {
+      return []
+    }
+    const groups: number[] = []
+    for (const raw of part.split(':')) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(raw)) {
+        return null
+      }
+      groups.push(Number.parseInt(raw, 16))
+    }
+    return groups
+  }
+  if (doubleColonParts.length === 1) {
+    const groups = parseGroups(normalized)
+    return groups && groups.length === 8 ? groups : null
+  }
+  const head = parseGroups(doubleColonParts[0]!)
+  const tail = parseGroups(doubleColonParts[1]!)
+  if (!head || !tail) {
+    return null
+  }
+  const missing = 8 - head.length - tail.length
+  if (missing < 1) {
+    return null
+  }
+  return [...head, ...Array<number>(missing).fill(0), ...tail]
+}
+
+function formatIpv6(groups: number[]): string {
+  let bestStart = -1
+  let bestLength = 0
+  let runStart = -1
+  let runLength = 0
+  for (let index = 0; index < groups.length; index += 1) {
+    if (groups[index] === 0) {
+      if (runStart < 0) {
+        runStart = index
+        runLength = 1
+      } else {
+        runLength += 1
+      }
+      if (runLength > bestLength) {
+        bestStart = runStart
+        bestLength = runLength
+      }
+    } else {
+      runStart = -1
+      runLength = 1
+    }
+  }
+  const hex = groups.map((group) => group.toString(16))
+  if (bestStart < 0 || bestLength < 2) {
+    return hex.join(':')
+  }
+  const left = hex.slice(0, bestStart).join(':')
+  const right = hex.slice(bestStart + bestLength).join(':')
+  return `${left}::${right}`
+}
+
+function maskBytes(bytes: number[], prefixLength: number): number[] {
+  return bytes.map((byte, index) => {
+    const startBit = index * 8
+    if (prefixLength >= startBit + 8) {
+      return byte
+    }
+    if (prefixLength <= startBit) {
+      return 0
+    }
+    const keep = prefixLength - startBit
+    return byte & ((0xff << (8 - keep)) & 0xff)
+  })
+}
+
+/**
+ * Validate and canonicalize a safe IPv4/IPv6 CIDR prefix (or bare address as
+ * `/32` or `/128`). Mirrors the API parser: masks host bits and rejects
+ * whitespace, injection characters, invalid octets and out-of-range lengths.
+ */
+export function canonicalizeRoutingPrefix(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_TEXT_LENGTH) {
+    return null
+  }
+  const segments = trimmed.split('/')
+  if (segments.length > 2) {
+    return null
+  }
+  const addressPart = segments[0]!
+  if (!addressPart || addressPart.trim() !== addressPart) {
+    return null
+  }
+  const lengthPart = segments.length === 2 ? segments[1]! : null
+  const isIpv4 = !addressPart.includes(':')
+  if (isIpv4) {
+    const octets = parseIpv4Octets(addressPart)
+    if (!octets) {
+      return null
+    }
+    const maxLength = 32
+    let prefixLength = maxLength
+    if (lengthPart !== null) {
+      if (!/^\d{1,3}$/.test(lengthPart)) {
+        return null
+      }
+      prefixLength = Number(lengthPart)
+      if (prefixLength < 0 || prefixLength > maxLength) {
+        return null
+      }
+    }
+    const masked = maskBytes(octets, prefixLength)
+    return `${masked.join('.')}/${prefixLength}`
+  }
+  const groups = parseIpv6Groups(addressPart)
+  if (!groups) {
+    return null
+  }
+  const maxLength = 128
+  let prefixLength = maxLength
+  if (lengthPart !== null) {
+    if (!/^\d{1,3}$/.test(lengthPart)) {
+      return null
+    }
+    prefixLength = Number(lengthPart)
+    if (prefixLength < 0 || prefixLength > maxLength) {
+      return null
+    }
+  }
+  const bytes: number[] = []
+  for (const group of groups) {
+    bytes.push((group >> 8) & 0xff, group & 0xff)
+  }
+  const masked = maskBytes(bytes, prefixLength)
+  const maskedGroups: number[] = []
+  for (let index = 0; index < masked.length; index += 2) {
+    maskedGroups.push(((masked[index] ?? 0) << 8) | (masked[index + 1] ?? 0))
+  }
+  return `${formatIpv6(maskedGroups)}/${prefixLength}`
+}
 
 function asParams(search: URLSearchParams | string): URLSearchParams {
   if (search instanceof URLSearchParams) {
@@ -307,6 +514,10 @@ export function emptyNetworkSearch(): NetworkSearch {
     bwSource: null,
     networkKind: null,
     measuredCity: null,
+    routingAsn: null,
+    routingCountry: null,
+    routingRelationship: null,
+    routingPrefix: null,
   }
 }
 
@@ -398,6 +609,45 @@ export function parseNetworkSearch(
   )
   const measuredCity = parsePositiveIntParam(params, 'city_id', invalid)
 
+  let routingAsn: number | null = null
+  if (params.has('asn')) {
+    const raw = (params.get('asn') ?? '').trim()
+    const parsed = parsePositiveInt(raw)
+    if (parsed === null || parsed > MAX_ASN) {
+      invalid.add('asn')
+    } else {
+      routingAsn = parsed
+    }
+  }
+
+  let routingCountry: string | null = null
+  if (params.has('routing_country')) {
+    const raw = (params.get('routing_country') ?? '').trim()
+    if (COUNTRY_CODE_PATTERN.test(raw)) {
+      routingCountry = raw
+    } else {
+      invalid.add('routing_country')
+    }
+  }
+
+  const routingRelationship = parseAllowedParam(
+    params,
+    'relationship',
+    ROUTING_RELATIONSHIPS,
+    invalid,
+  )
+
+  let routingPrefix: string | null = null
+  if (params.has('prefix')) {
+    const raw = (params.get('prefix') ?? '').trim()
+    const canonical = canonicalizeRoutingPrefix(raw)
+    if (canonical === null) {
+      invalid.add('prefix')
+    } else {
+      routingPrefix = canonical
+    }
+  }
+
   let page = 1
   if (params.has('page')) {
     const raw = (params.get('page') ?? '').trim()
@@ -428,6 +678,10 @@ export function parseNetworkSearch(
     bwSource,
     networkKind,
     measuredCity,
+    routingAsn,
+    routingCountry,
+    routingRelationship,
+    routingPrefix,
   }
   if (trafficClass !== null) {
     value.traffic_class = trafficClass
@@ -585,6 +839,34 @@ export function buildNetworkSearch(value: NetworkSearch): string {
     value.measuredCity >= 1
   ) {
     params.set('city_id', String(value.measuredCity))
+  }
+
+  if (
+    value.routingAsn !== null &&
+    Number.isSafeInteger(value.routingAsn) &&
+    value.routingAsn >= 1 &&
+    value.routingAsn <= MAX_ASN
+  ) {
+    params.set('asn', String(value.routingAsn))
+  }
+
+  const routingCountry = value.routingCountry?.trim().toUpperCase() ?? ''
+  if (COUNTRY_CODE_PATTERN.test(routingCountry)) {
+    params.set('routing_country', routingCountry)
+  }
+
+  if (
+    value.routingRelationship !== null &&
+    isAllowed(ROUTING_RELATIONSHIPS, value.routingRelationship)
+  ) {
+    params.set('relationship', value.routingRelationship)
+  }
+
+  if (value.routingPrefix !== null) {
+    const canonical = canonicalizeRoutingPrefix(value.routingPrefix)
+    if (canonical !== null) {
+      params.set('prefix', canonical)
+    }
   }
 
   return params.toString()

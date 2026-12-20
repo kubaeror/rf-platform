@@ -544,6 +544,63 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network routing list, filters and ASN detail fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=routing&asn=64500')
+    const panel = page.getByTestId('asn-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'AS64500 — Test AS' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('198.51.100.0/24')
+    await expect(panel).toContainText('2001:db8::/32')
+    await expect(panel).toContainText('TEST-IX-A')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('asn'))
+      .toBeNull()
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('tab'))
+      .toBe('routing')
+
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'ASN i routing' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-asn-row')).toHaveCount(2)
+    await selectOption(page, 'Filtr relacji', 'Peer')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('relationship'))
+      .toBe('PEER')
+    await expect(
+      page.getByTestId('network-routing-peering-row'),
+    ).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await page.getByLabel('Prefiks', { exact: true }).fill('198.51.100.0/24')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('prefix'))
+      .toBe('198.51.100.0/24')
+    await expect(
+      page.getByTestId('network-routing-prefix-row'),
+    ).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {

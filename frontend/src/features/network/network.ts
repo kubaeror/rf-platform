@@ -427,3 +427,73 @@ export function routeMapHref(
     ? '/map?layers=submarine-cables,submarine-landings'
     : '/map?layers=fiber-routes,submarine-landings'
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7: logical ASN routing (BGP topology)
+// ---------------------------------------------------------------------------
+
+export const ROUTING_ATTRIBUTION =
+  'RouteViews (CC BY 4.0, University of Oregon); PeeringDB (AUP, research/non-commercial)'
+
+export const ROUTING_LOGICAL_NOTICE =
+  'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.'
+
+export const ROUTING_PENDING_NOTE =
+  'RIPE RIS / RIPEstat oczekują na weryfikację warunków — dane nie są wyświetlane.'
+
+export const RELATIONSHIP_LABELS = {
+  UPSTREAM: 'Upstream',
+  DOWNSTREAM: 'Downstream',
+  PEER: 'Peer',
+  UNKNOWN: 'Nieznany',
+} as const
+
+export const RPKI_STATUS_LABELS = {
+  UNKNOWN: 'Nieznany',
+  VALID: 'Ważny',
+  INVALID: 'Nieważny',
+} as const
+
+export const RPKI_STATUS_NOTE =
+  'Brak aktywnego źródła RPKI — statusy RPKI pozostają domyślnie nieznane („Nieznany”) i nie stanowią walidacji.'
+
+export const ROUTING_SOURCE_LABELS = {
+  ROUTEVIEWS: 'RouteViews',
+  RIPE_RIS: 'RIPE RIS',
+  RIPESTAT: 'RIPEstat',
+  RPKI_RIPE: 'RPKI RIPE',
+  CAIDA_AS_RANK: 'CAIDA ASRank',
+  CAIDA_ITDK: 'CAIDA ITDK',
+  BGP_TOOLS: 'bgp.tools',
+  TOPOLOGY_ZOO: 'Topology Zoo',
+  PEERINGDB: 'PeeringDB',
+} as const
+
+/** Polish label for a logical BGP peering relationship. */
+export function relationshipLabel(value: unknown): string {
+  return lookupLabel(RELATIONSHIP_LABELS, value)
+}
+
+/** Polish label for a stored RPKI validation status. */
+export function rpkiStatusLabel(value: unknown): string {
+  return lookupLabel(RPKI_STATUS_LABELS, value)
+}
+
+/** Friendly label for a routing source key. */
+export function routingSourceLabel(value: unknown): string {
+  return lookupLabel(ROUTING_SOURCE_LABELS, value)
+}
+
+/** Format an Autonomous System Number as `AS64500`. */
+export function formatAsn(asn: number | null | undefined): string {
+  if (
+    typeof asn !== 'number' ||
+    !Number.isSafeInteger(asn) ||
+    asn < 1 ||
+    asn > 4_294_967_295
+  ) {
+    return 'Brak danych'
+  }
+
+  return `AS${asn}`
+}

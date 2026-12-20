@@ -37,6 +37,10 @@ describe('networkSearch', () => {
       bwSource: null,
       networkKind: null,
       measuredCity: null,
+      routingAsn: null,
+      routingCountry: null,
+      routingRelationship: null,
+      routingPrefix: null,
     })
     expect(buildNetworkSearch(emptyNetworkSearch())).toBe('')
   })
@@ -62,11 +66,15 @@ describe('networkSearch', () => {
       bwSource: 'OOKLA_OPEN',
       networkKind: 'FIXED',
       measuredCity: 1,
+      routingAsn: 64500,
+      routingCountry: 'PL',
+      routingRelationship: 'PEER',
+      routingPrefix: '198.51.100.0/24',
     }
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -232,5 +240,103 @@ describe('networkSearch', () => {
         type: 'DATACENTER',
       }),
     ).toBe('')
+  })
+
+  it('accepts the routing tab and canonicalizes routing filters', () => {
+    expect(parse('?tab=routing')).toEqual({
+      value: { ...emptyNetworkSearch(), tab: 'routing' },
+      invalidKeys: [],
+    })
+    const parsed = parse(
+      '?tab=routing&q=%20Test%20&asn=64500&routing_country=PL&relationship=UPSTREAM&prefix=198.51.100.0%2F24',
+    )
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value).toMatchObject({
+      tab: 'routing',
+      q: 'Test',
+      routingAsn: 64500,
+      routingCountry: 'PL',
+      routingRelationship: 'UPSTREAM',
+      routingPrefix: '198.51.100.0/24',
+    })
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'routing',
+        routingAsn: 64501,
+        routingCountry: ' de ',
+        routingRelationship: 'PEER',
+        routingPrefix: ' 2001:0db8::/32 ',
+      }),
+    ).toBe(
+      'tab=routing&asn=64501&routing_country=DE&relationship=PEER&prefix=2001%3Adb8%3A%3A%2F32',
+    )
+  })
+
+  it('canonicalizes routing prefixes like the API and rejects unsafe values', () => {
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        routingPrefix: '198.51.100.5/24',
+      }),
+    ).toBe('prefix=198.51.100.0%2F24')
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        routingPrefix: '192.0.2.10',
+      }),
+    ).toBe('prefix=192.0.2.10%2F32')
+    expect(
+      parse('?prefix=2001%3A0DB8%3A%3A%2F32').value.routingPrefix,
+    ).toBe('2001:db8::/32')
+
+    for (const unsafe of [
+      'not-a-prefix',
+      "198.51.100.0/24' OR 1=1",
+      '198.51.100.0/33',
+      '2001:db8::/129',
+      '198.51.100.0/-1',
+      '198.51.100.0/',
+      'x'.repeat(121),
+    ]) {
+      const result = parse(`?prefix=${encodeURIComponent(unsafe)}`)
+      expect(result.value.routingPrefix, unsafe).toBeNull()
+      expect(result.invalidKeys, unsafe).toEqual(['prefix'])
+    }
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        routingPrefix: "198.51.100.0/24' OR 1=1",
+      }),
+    ).toBe('')
+  })
+
+  it('marks invalid routing filters and preserves existing params', () => {
+    const parsed = parse(
+      '?tab=routing&country=PL&asn=0&routing_country=pl&relationship=peer&prefix=bad&page=2',
+    )
+    expect(parsed.value.country).toBe('PL')
+    expect(parsed.value.page).toBe(2)
+    expect(parsed.value.routingAsn).toBeNull()
+    expect(parsed.value.routingCountry).toBeNull()
+    expect(parsed.value.routingRelationship).toBeNull()
+    expect(parsed.value.routingPrefix).toBeNull()
+    expect(parsed.invalidKeys).toEqual([
+      'asn',
+      'routing_country',
+      'relationship',
+      'prefix',
+    ])
+    expect(parse('?asn=4294967296').invalidKeys).toEqual(['asn'])
+    expect(parse('?asn=-1').invalidKeys).toEqual(['asn'])
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        routingAsn: 0,
+        routingCountry: 'pl',
+        routingRelationship: 'UP' as NetworkSearch['routingRelationship'],
+        routingPrefix: 'bad',
+      }),
+    ).toBe('routing_country=PL')
   })
 })

@@ -7,6 +7,7 @@ import {
 } from '@/components/ui/tabs'
 import { useSectionSearch } from '@/features/open-data/useOpenDataSearch'
 
+import { AsnDetailPanel } from './AsnDetailPanel'
 import { BandwidthSection } from './BandwidthSection'
 import { CityCompare } from './CityCompare'
 import { CityDetailPanel } from './CityDetailPanel'
@@ -19,6 +20,7 @@ import { NetworkAnalyticsSection } from './NetworkAnalyticsSection'
 import { NetworkSourcesPanel } from './NetworkSourcesPanel'
 import { RouteDetailPanel } from './RouteDetailPanel'
 import { RoutesList } from './RoutesList'
+import { RoutingSection } from './RoutingSection'
 import { NETWORK_TABS, networkSearchCodec, type NetworkTab } from './networkSearch'
 
 const TAB_LABELS: Record<NetworkTab, string> = {
@@ -30,6 +32,7 @@ const TAB_LABELS: Record<NetworkTab, string> = {
   connectivity: 'Łączność',
   bandwidth: 'Przepustowość',
   analytics: 'Analityka',
+  routing: 'ASN i routing',
   sources: 'Źródła',
 }
 
@@ -63,6 +66,7 @@ export function NetworkPage() {
             tab,
             type: tab === 'facilities' ? value.type : null,
             route: tab === 'routes' ? value.route : null,
+            routingAsn: tab === 'routing' ? value.routingAsn : null,
             page: 1,
           })
         }}
@@ -103,6 +107,9 @@ export function NetworkPage() {
         <TabsContent value="analytics" className="min-w-0">
           <NetworkAnalyticsSection />
         </TabsContent>
+        <TabsContent value="routing" className="min-w-0">
+          <RoutingSection />
+        </TabsContent>
         <TabsContent value="sources" className="min-w-0">
           <NetworkSourcesPanel />
         </TabsContent>
@@ -121,6 +128,10 @@ export function NetworkPage() {
 
       {value.tab === 'routes' && value.route !== null ? (
         <RouteDetailPanel />
+      ) : null}
+
+      {value.tab === 'routing' && value.routingAsn !== null ? (
+        <AsnDetailPanel asn={value.routingAsn} />
       ) : null}
 
       <CityCompare

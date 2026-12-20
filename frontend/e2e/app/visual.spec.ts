@@ -96,6 +96,16 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network routing tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=routing')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-asn-row')).toHaveCount(2)
+    await capture(page, 'network-routing')
+    issues.expectClean()
+  })
+
   test('map route layers baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

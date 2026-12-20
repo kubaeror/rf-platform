@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { isIP } from 'node:net'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -1634,6 +1635,72 @@ function renderFixturePassesIcs(detail, passes, generatedAt) {
   }
   lines.push('END:VCALENDAR')
   return `${lines.flatMap(foldIcsLine).join('\r\n')}\r\n`
+}
+
+function parseFixtureAsnValue(raw) {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw.trim())) {
+    return null
+  }
+  const parsed = Number(raw.trim())
+  return Number.isSafeInteger(parsed) &&
+    parsed >= 1 &&
+    parsed <= 4_294_967_295
+    ? parsed
+    : null
+}
+
+function canonicalizeFixturePrefix(raw) {
+  if (typeof raw !== 'string') {
+    return null
+  }
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 120) {
+    return null
+  }
+  const parts = trimmed.split('/')
+  if (parts.length > 2) {
+    return null
+  }
+  const address = parts[0]
+  if (!address || address.trim() !== address) {
+    return null
+  }
+  const family = isIP(address)
+  if (family === 0) {
+    return null
+  }
+  const maxLength = family === 4 ? 32 : 128
+  let prefixLength = maxLength
+  if (parts.length === 2) {
+    if (!/^\d{1,3}$/.test(parts[1])) {
+      return null
+    }
+    prefixLength = Number(parts[1])
+    if (prefixLength < 0 || prefixLength > maxLength) {
+      return null
+    }
+  }
+  if (family === 4) {
+    const octets = address.split('.').map(Number)
+    const value =
+      ((octets[0] << 24) |
+        (octets[1] << 16) |
+        (octets[2] << 8) |
+        octets[3]) >>>
+      0
+    const mask =
+      prefixLength === 0
+        ? 0
+        : (0xffffffff << (32 - prefixLength)) >>> 0
+    const masked = (value & mask) >>> 0
+    return `${[
+      (masked >>> 24) & 255,
+      (masked >>> 16) & 255,
+      (masked >>> 8) & 255,
+      masked & 255,
+    ].join('.')}/${prefixLength}`
+  }
+  return `${address.toLowerCase()}/${prefixLength}`
 }
 
 async function handleApi(request, response, url) {
@@ -3945,6 +4012,325 @@ async function handleApi(request, response, url) {
       measured,
       by_source: bySource,
       freshness,
+    })
+    return
+  }
+
+  // --- Logical ASN routing (Wave 7 Task 14) -------------------------------
+  const routingNotice = fixtures.networkRoutingAnalytics.logical_notice
+
+  if (path === '/api/infra/v1/network/asns' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const rawQ = normalizedParam(url, 'q')
+    if (rawQ && rawQ.length > 120) {
+      sendError(response, 400, 'bad_request', 'q must be at most 120 characters')
+      return
+    }
+    const q = rawQ ? rawQ.toLowerCase() : null
+    const parseBool = (name) => {
+      const raw = normalizedParam(url, name)
+      if (raw === null) return { value: null, error: null }
+      const normalized = raw.toLowerCase()
+      if (normalized === 'true') return { value: true, error: null }
+      if (normalized === 'false') return { value: false, error: null }
+      return { value: null, error: `${name} must be one of true, false` }
+    }
+    const hasIxp = parseBool('has_ixp')
+    if (hasIxp.error) {
+      sendError(response, 400, 'bad_request', hasIxp.error)
+      return
+    }
+    const hasPrefix = parseBool('has_prefix')
+    if (hasPrefix.error) {
+      sendError(response, 400, 'bad_request', hasPrefix.error)
+      return
+    }
+    const relationshipRaw = normalizedParam(url, 'relationship')
+    const relationship = relationshipRaw ? relationshipRaw.toUpperCase() : null
+    const relationshipValues = ['UPSTREAM', 'DOWNSTREAM', 'PEER', 'UNKNOWN']
+    if (relationship && !relationshipValues.includes(relationship)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'relationship must be one of UPSTREAM, DOWNSTREAM, PEER, UNKNOWN',
+      )
+      return
+    }
+    const items = fixtures.networkAsns.filter((asn) => {
+      if (country && asn.country_code !== country) return false
+      if (
+        q &&
+        !`${asn.name} AS${asn.asn}`.toLowerCase().includes(q)
+      ) {
+        return false
+      }
+      if (
+        hasIxp.value !== null &&
+        (hasIxp.value ? asn.ixp_count <= 0 : asn.ixp_count !== 0)
+      ) {
+        return false
+      }
+      const prefixCount = asn.prefix_count_v4 + asn.prefix_count_v6
+      if (
+        hasPrefix.value !== null &&
+        (hasPrefix.value ? prefixCount <= 0 : prefixCount !== 0)
+      ) {
+        return false
+      }
+      if (
+        relationship &&
+        !fixtures.networkPeering.some(
+          (edge) =>
+            edge.relationship === relationship &&
+            (edge.from_asn === asn.asn || edge.to_asn === asn.asn),
+        )
+      ) {
+        return false
+      }
+      return true
+    })
+    sendJson(response, {
+      ...filterPage(items, url),
+      logical_notice: routingNotice,
+    })
+    return
+  }
+
+  match = /^\/api\/infra\/v1\/network\/asns\/([^/]+)$/.exec(path)
+  if (match && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawAsn = decodeURIComponent(match[1])
+    const asn = parseFixtureAsnValue(rawAsn)
+    if (asn === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'asn must be between 1 and 4294967295',
+      )
+      return
+    }
+    const detail = fixtures.networkAsnDetails[asn]
+    if (!detail) {
+      sendError(response, 404, 'not_found', 'ASN not found')
+      return
+    }
+    sendJson(response, detail)
+    return
+  }
+
+  if (path === '/api/infra/v1/network/prefixes' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawPrefix = normalizedParam(url, 'prefix')
+    const prefix = rawPrefix ? canonicalizeFixturePrefix(rawPrefix) : null
+    if (rawPrefix && prefix === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'prefix must be a valid IPv4 or IPv6 CIDR prefix',
+      )
+      return
+    }
+    const rawOriginAsn = normalizedParam(url, 'origin_asn')
+    const originAsn = rawOriginAsn ? parseFixtureAsnValue(rawOriginAsn) : null
+    if (rawOriginAsn && originAsn === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'origin_asn must be between 1 and 4294967295',
+      )
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const rawRpki = normalizedParam(url, 'rpki_status')
+    const rpkiStatus = rawRpki ? rawRpki.toUpperCase() : null
+    if (rpkiStatus && !['VALID', 'INVALID', 'UNKNOWN'].includes(rpkiStatus)) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'rpki_status must be one of VALID, INVALID, UNKNOWN',
+      )
+      return
+    }
+    const items = fixtures.networkPrefixes
+      .filter((item) => {
+        if (prefix && item.prefix !== prefix) return false
+        if (originAsn !== null && item.origin_asn !== originAsn) return false
+        if (country && item.country_code !== country) return false
+        if (rpkiStatus && item.rpki_status !== rpkiStatus) return false
+        return true
+      })
+      .slice()
+      .sort((left, right) => {
+        if (left.prefix !== right.prefix) {
+          return left.prefix < right.prefix ? -1 : 1
+        }
+        return (left.origin_asn ?? 0) - (right.origin_asn ?? 0)
+      })
+    sendJson(response, {
+      ...filterPage(items, url),
+      logical_notice: routingNotice,
+    })
+    return
+  }
+
+  if (path === '/api/infra/v1/network/peering' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawAsn = normalizedParam(url, 'asn')
+    const asn = rawAsn ? parseFixtureAsnValue(rawAsn) : null
+    if (rawAsn && asn === null) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'asn must be between 1 and 4294967295',
+      )
+      return
+    }
+    const rawRelationship = normalizedParam(url, 'relationship')
+    const relationship = rawRelationship
+      ? rawRelationship.toUpperCase()
+      : null
+    if (
+      relationship &&
+      !['UPSTREAM', 'DOWNSTREAM', 'PEER', 'UNKNOWN'].includes(relationship)
+    ) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'relationship must be one of UPSTREAM, DOWNSTREAM, PEER, UNKNOWN',
+      )
+      return
+    }
+    const items = fixtures.networkPeering
+      .filter((edge) => {
+        if (
+          asn !== null &&
+          edge.from_asn !== asn &&
+          edge.to_asn !== asn
+        ) {
+          return false
+        }
+        if (relationship && edge.relationship !== relationship) return false
+        return true
+      })
+      .slice()
+      .sort(
+        (left, right) =>
+          right.collectors_count - left.collectors_count ||
+          left.from_asn - right.from_asn ||
+          left.to_asn - right.to_asn,
+      )
+    sendJson(response, {
+      ...filterPage(items, url),
+      logical_notice: routingNotice,
+    })
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/routing' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const rawCountry = normalizedParam(url, 'country')
+    const country = rawCountry ? rawCountry.toUpperCase() : null
+    if (country && !/^[A-Z]{2}$/.test(country)) {
+      sendError(response, 400, 'bad_request', 'country must be a two-letter country code')
+      return
+    }
+    const base = fixtures.networkRoutingAnalytics
+    if (!country) {
+      sendJson(response, base)
+      return
+    }
+    const matchedAsns = fixtures.networkAsns.filter(
+      (asn) => asn.country_code === country,
+    )
+    const matchedPrefixes = fixtures.networkPrefixes.filter(
+      (prefix) => prefix.country_code === country,
+    )
+    const matchedAsnNumbers = new Set(matchedAsns.map((asn) => asn.asn))
+    const matchedEdges = fixtures.networkPeering.filter(
+      (edge) =>
+        matchedAsnNumbers.has(edge.from_asn) ||
+        matchedAsnNumbers.has(edge.to_asn),
+    )
+    const matchedCountries = base.by_country.filter(
+      (row) => row.country_code === country,
+    )
+    const sum = (field) =>
+      matchedCountries.reduce((total, row) => total + row[field], 0)
+    const observations = sum('observations')
+    const relationshipCounts = new Map()
+    for (const edge of matchedEdges) {
+      relationshipCounts.set(
+        edge.relationship,
+        (relationshipCounts.get(edge.relationship) ?? 0) + 1,
+      )
+    }
+    const byRelationship = [...relationshipCounts.entries()]
+      .sort((left, right) => left[0].localeCompare(right[0]))
+      .map(([relationship, edges]) => ({ relationship, edges }))
+    const bySource = base.by_source.map((row) =>
+      row.source_key === 'ROUTEVIEWS'
+        ? {
+            ...row,
+            asns: matchedAsns.length,
+            prefixes: matchedPrefixes.length,
+            edges: matchedEdges.length,
+            observations,
+          }
+        : {
+            ...row,
+            asns: 0,
+            prefixes: 0,
+            edges: 0,
+            observations: 0,
+          },
+    )
+    sendJson(response, {
+      ...base,
+      totals: {
+        asns: sum('asns'),
+        prefixes_v4: sum('prefixes_v4'),
+        prefixes_v6: sum('prefixes_v6'),
+        edges: sum('edges'),
+        peering_edges: matchedEdges.length,
+        observations,
+        collectors: observations > 0 ? 2 : 0,
+      },
+      by_country: matchedCountries,
+      by_relationship: byRelationship,
+      by_source: bySource,
     })
     return
   }

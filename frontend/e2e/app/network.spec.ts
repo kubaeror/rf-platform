@@ -237,7 +237,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(12)
+    await expect(sourceRows).toHaveCount(20)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -971,6 +971,239 @@ test.describe('network cities and infrastructure', () => {
     await expectNoSeriousAxeViolations(page)
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
+    issues.expectClean()
+  })
+})
+
+test.describe('network logical ASN routing tab', () => {
+  test('shows logical notice, ASN table, filters, detail panel, pending RIPE sources and validates fixture contract', async ({
+    page,
+    request,
+  }) => {
+    for (const path of [
+      '/api/infra/v1/network/asns?as_of=2026-01-01',
+      '/api/infra/v1/network/asns/64500?as_of=2026-01-01',
+      '/api/infra/v1/network/prefixes?as_of=2026-01-01',
+      '/api/infra/v1/network/peering?as_of=2026-01-01',
+      '/api/v1/analytics/network/routing?as_of=2026-01-01',
+    ]) {
+      const asOf = await request.get(path)
+      expect(asOf.status(), path).toBe(400)
+      expect(
+        ((await asOf.json()) as { error?: { message?: string } }).error
+          ?.message,
+      ).toBe('as_of is not supported for current data')
+    }
+    const missingAsn = await request.get(
+      '/api/infra/v1/network/asns/999999',
+    )
+    expect(missingAsn.status()).toBe(404)
+    const invalidPrefix = await request.get(
+      `/api/infra/v1/network/prefixes?prefix=${encodeURIComponent("198.51.100.0/24' OR 1=1")}`,
+    )
+    expect(invalidPrefix.status()).toBe(400)
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=routing')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'ASN i routing' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('tab', { name: 'ASN i routing', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+
+    await expect(
+      page.getByText(
+        'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(
+      page.getByText(
+        'RouteViews (CC BY 4.0, University of Oregon); PeeringDB (AUP, research/non-commercial)',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(
+      page.getByText(
+        'RIPE RIS / RIPEstat oczekują na weryfikację warunków — dane nie są wyświetlane.',
+        { exact: true },
+      ),
+    ).toBeVisible()
+    await expect(page.getByText(/Brak aktywnego źródła RPKI/)).toBeVisible()
+
+    await expect(page.getByTestId('network-routing-kpi-asns')).toContainText(
+      '2',
+    )
+    await expect(
+      page.getByTestId('network-routing-kpi-prefixes-v4'),
+    ).toContainText('1')
+    await expect(
+      page.getByTestId('network-routing-kpi-prefixes-v6'),
+    ).toContainText('1')
+    await expect(page.getByTestId('network-routing-kpi-edges')).toContainText(
+      '2',
+    )
+    await expect(
+      page.getByTestId('network-routing-kpi-observations'),
+    ).toContainText('2')
+
+    const asnRows = page.getByTestId('network-asn-row')
+    await expect(asnRows).toHaveCount(2)
+    const as64500Row = asnRows.filter({ hasText: 'AS64500' })
+    const as64501Row = asnRows.filter({ hasText: 'AS64501' })
+    await expect(as64500Row).toContainText('Test AS')
+    await expect(as64500Row).toContainText('PL')
+    await expect(as64500Row).toContainText('AS64500 Test Network')
+    await expect(as64500Row).toContainText('RouteViews')
+    await expect(as64501Row).toContainText('Test Peer')
+    await expect(as64501Row).toContainText('DE')
+    await expect(as64501Row).toContainText('Brak danych')
+
+    const peeringRows = page.getByTestId('network-routing-peering-row')
+    await expect(peeringRows).toHaveCount(3)
+    await expect(
+      peeringRows.filter({ has: page.getByText('Upstream', { exact: true }) }),
+    ).toHaveCount(1)
+    await expect(
+      peeringRows.filter({
+        has: page.getByText('Downstream', { exact: true }),
+      }),
+    ).toHaveCount(1)
+    await expect(
+      peeringRows.filter({ has: page.getByText('Peer', { exact: true }) }),
+    ).toHaveCount(1)
+    await expect(page.locator('body')).not.toContainText('UPSTREAM')
+
+    const prefixRows = page.getByTestId('network-routing-prefix-row')
+    await expect(prefixRows).toHaveCount(2)
+    await expect(prefixRows.filter({ hasText: '198.51.100.0/24' })).toContainText(
+      'IPv4',
+    )
+    await expect(prefixRows.filter({ hasText: '2001:db8::/32' })).toContainText(
+      'IPv6',
+    )
+    await expect(prefixRows.first()).toContainText('Nieznany')
+
+    const sourceRows = page.getByTestId('network-routing-source-row')
+    await expect(sourceRows).toHaveCount(8)
+    const routeviewsRow = sourceRows.filter({ hasText: 'RouteViews' })
+    await expect(routeviewsRow).toContainText('Aktywne')
+    await expect(routeviewsRow).toContainText('Dane dostępne')
+    const ripeRisRow = sourceRows.filter({ hasText: 'RIPE NCC Routing Information Service' })
+    await expect(ripeRisRow).toContainText('Oczekuje na zgodę')
+    await expect(ripeRisRow).toContainText('Brak danych')
+    const ripestatRow = sourceRows.filter({ hasText: 'RIPE NCC RIPEstat' })
+    await expect(ripestatRow).toContainText('Oczekuje na zgodę')
+    await expect(ripestatRow).toContainText('Brak danych')
+    for (const forbidden of ['198.51.100.77', 'as_path', 'peer_ip', 'next_hop']) {
+      await expect(page.locator('body')).not.toContainText(forbidden)
+    }
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await selectOption(page, 'Filtr relacji', 'Peer')
+    await expect
+      .poll(() => searchParam(page, 'relationship'))
+      .toBe('PEER')
+    await expect(peeringRows).toHaveCount(1)
+    await expect(peeringRows.first()).toContainText('Peer')
+    await expect(peeringRows.first()).toContainText('Test Peer')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect
+      .poll(() => searchParam(page, 'relationship'))
+      .toBeNull()
+    await expect(peeringRows).toHaveCount(3)
+
+    const country = page.getByLabel('Kraj (ISO2)')
+    await country.fill('pl')
+    await expect.poll(() => searchParam(page, 'routing_country')).toBe('PL')
+    await expect(asnRows).toHaveCount(1)
+    await expect(asnRows.first()).toContainText('AS64500')
+    await expect(page.getByTestId('network-routing-kpi-asns')).toContainText(
+      '1',
+    )
+    await country.fill('')
+    await expect.poll(() => searchParam(page, 'routing_country')).toBeNull()
+    await expect(asnRows).toHaveCount(2)
+
+    const searchbox = page.getByRole('searchbox', { name: 'Szukaj ASN' })
+    await searchbox.fill('Peer')
+    await expect.poll(() => searchParam(page, 'q')).toBe('Peer')
+    await expect(asnRows).toHaveCount(1)
+    await expect(asnRows.first()).toContainText('AS64501')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'q')).toBeNull()
+    await expect(asnRows).toHaveCount(2)
+
+    const prefix = page.getByLabel('Prefiks', { exact: true })
+    await prefix.fill('198.51.100.0/24')
+    await expect
+      .poll(() => searchParam(page, 'prefix'))
+      .toBe('198.51.100.0/24')
+    await expect(prefixRows).toHaveCount(1)
+    await expect(prefixRows.first()).toContainText('198.51.100.0/24')
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await expect.poll(() => searchParam(page, 'prefix')).toBeNull()
+    await expect(prefixRows).toHaveCount(2)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await as64500Row.getByRole('link', { name: 'Obecność IXP' }).click()
+    await expect.poll(() => searchParam(page, 'asn')).toBe('64500')
+    const panel = page.getByTestId('asn-detail-panel')
+    await expect(panel).toBeVisible()
+    await expect(
+      panel.getByRole('heading', { name: 'AS64500 — Test AS' }),
+    ).toBeVisible()
+    await expect(panel).toContainText(
+      'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    )
+    await expect(panel).toContainText(
+      'RouteViews (CC BY 4.0, University of Oregon); PeeringDB (AUP, research/non-commercial)',
+    )
+    await expect(panel).toContainText('198.51.100.0/24')
+    await expect(panel).toContainText('2001:db8::/32')
+    await expect(panel).toContainText('IPv4')
+    await expect(panel).toContainText('IPv6')
+    await expect(panel).toContainText('Nieznany')
+    await expect(
+      panel.getByRole('heading', { level: 3, name: 'Obecność IXP' }),
+    ).toBeVisible()
+    await expect(panel).toContainText('TEST-IX-A')
+    await expect(panel).toContainText('Testowo')
+    await expect(panel).toContainText('Miasto')
+    await expect(panel).toContainText('Upstream')
+    await expect(panel).toContainText('Test Peer')
+    await expect(panel).not.toContainText('as_path')
+    await expect(panel).not.toContainText('peer_ip')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await panel.getByRole('button', { name: 'Zamknij panel' }).click()
+    await expect(panel).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'asn')).toBeNull()
+    await expect.poll(() => searchParam(page, 'tab')).toBe('routing')
+
+    await page
+      .getByTestId('network-asn-row')
+      .filter({ hasText: 'AS64501' })
+      .getByRole('link', { name: 'Obecność IXP' })
+      .click()
+    await expect.poll(() => searchParam(page, 'asn')).toBe('64501')
+    await expect(
+      page.getByTestId('asn-detail-panel').getByRole('heading', {
+        name: 'AS64501 — Test Peer',
+      }),
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('asn-detail-panel')).toHaveCount(0)
+    await expect.poll(() => searchParam(page, 'asn')).toBeNull()
+    await expect.poll(() => searchParam(page, 'tab')).toBe('routing')
+    await expectNoHorizontalOverflow(page)
     issues.expectClean()
   })
 })

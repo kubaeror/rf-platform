@@ -4,14 +4,20 @@ import { apiFetch } from '@/lib/api'
 import type {
   CityConnectivityResponse,
   NetworkAnalyticsResponse,
+  NetworkAsnDetail,
+  NetworkAsnSummary,
   NetworkBackboneAnalyticsResponse,
   NetworkBandwidthAnalyticsResponse,
   NetworkCityDetail,
   NetworkFacilitySummary,
   NetworkIxpSummary,
   NetworkLandingPointSummary,
+  NetworkPeeringEdgeSummary,
+  NetworkPrefixSummary,
   NetworkRouteDetail,
   NetworkRouteSummary,
+  NetworkRoutingAnalyticsResponse,
+  NetworkRoutingPage,
   NetworkSourcesResponse,
   Page,
 } from '@/types/api'
@@ -95,6 +101,36 @@ export interface NetworkBandwidthParams {
   network_kind?: string
   year?: number
   limit?: number
+}
+
+export interface NetworkAsnsParams {
+  country?: string
+  q?: string
+  has_ixp?: boolean
+  has_prefix?: boolean
+  relationship?: string
+  limit?: number
+  offset?: number
+}
+
+export interface NetworkPrefixesParams {
+  prefix?: string
+  origin_asn?: number
+  country?: string
+  rpki_status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface NetworkPeeringParams {
+  asn?: number
+  relationship?: string
+  limit?: number
+  offset?: number
+}
+
+export interface NetworkRoutingAnalyticsParams {
+  country?: string
 }
 
 /** Network data sources and licence status from `/api/infra/v1/network/sources`. */
@@ -247,5 +283,70 @@ export function useNetworkBandwidth(params: NetworkBandwidthParams = {}) {
         { query: params, signal },
       ),
     placeholderData: keepPreviousData,
+  })
+}
+
+/** Paginated gated logical ASN list. */
+export function useNetworkAsns(params: NetworkAsnsParams = {}) {
+  return useQuery<NetworkRoutingPage<NetworkAsnSummary>>({
+    queryKey: ['network', 'asns', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkRoutingPage<NetworkAsnSummary>>(
+        '/api/infra/v1/network/asns',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** One gated ASN detail with prefixes, peering edges and IXP presence. */
+export function useNetworkAsn(asn: number | null | undefined) {
+  return useQuery<NetworkAsnDetail>({
+    queryKey: ['network', 'asn', asn],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkAsnDetail>(`/api/infra/v1/network/asns/${asn}`, {
+        signal,
+      }),
+    enabled: typeof asn === 'number' && Number.isInteger(asn) && asn > 0,
+  })
+}
+
+/** Paginated gated logical prefix list. */
+export function useNetworkPrefixes(params: NetworkPrefixesParams = {}) {
+  return useQuery<NetworkRoutingPage<NetworkPrefixSummary>>({
+    queryKey: ['network', 'prefixes', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkRoutingPage<NetworkPrefixSummary>>(
+        '/api/infra/v1/network/prefixes',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Paginated gated logical peering edge list. */
+export function useNetworkPeering(params: NetworkPeeringParams = {}) {
+  return useQuery<NetworkRoutingPage<NetworkPeeringEdgeSummary>>({
+    queryKey: ['network', 'peering', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkRoutingPage<NetworkPeeringEdgeSummary>>(
+        '/api/infra/v1/network/peering',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Logical routing KPIs, countries, relationships, sources and freshness. */
+export function useNetworkRoutingAnalytics(
+  params: NetworkRoutingAnalyticsParams = {},
+) {
+  return useQuery<NetworkRoutingAnalyticsResponse>({
+    queryKey: ['analytics', 'network', 'routing', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkRoutingAnalyticsResponse>(
+        '/api/v1/analytics/network/routing',
+        { query: params, signal },
+      ),
   })
 }

@@ -3404,3 +3404,113 @@ export interface NetworkBandwidthAnalyticsResponse {
   by_source: NetworkBandwidthSourceStats[]
   freshness: NetworkSource[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 logical ASN routing, prefixes, peering and routing analytics
+// ---------------------------------------------------------------------------
+
+export interface NetworkAsnSummary {
+  id: number
+  asn: number
+  name: string
+  country_code: string | null
+  operator_id: number | null
+  operator_name: string | null
+  ixp_count: number
+  city_count: number
+  prefix_count_v4: number
+  prefix_count_v6: number
+  prefix_count_invalid_rpki: number
+  sources: string[]
+  observed_at: string | null
+}
+
+export interface NetworkPrefixSummary {
+  prefix: string
+  af: number
+  origin_asn: number | null
+  origin_name: string | null
+  country_code: string | null
+  rpki_status: string
+  observed_at: string
+  source_key: string
+}
+
+export interface NetworkPeeringEdgeSummary {
+  from_asn: number
+  from_name: string
+  to_asn: number
+  to_name: string
+  relationship: string
+  collectors_count: number
+  observed_at: string
+  source_key: string
+}
+
+export interface NetworkAsnIxpPresence {
+  ix_name: string
+  city_name: string | null
+  country_code: string | null
+  location_precision: string
+}
+
+export interface NetworkAsnDetail {
+  asn: NetworkAsnSummary
+  prefixes: NetworkPrefixSummary[]
+  edges: NetworkPeeringEdgeSummary[]
+  ixps: NetworkAsnIxpPresence[]
+  logical_notice: string
+}
+
+/**
+ * Routing list pages flatten `Page<T>` and add the mandatory logical-topology
+ * notice (`NetworkRoutingPage<T>` on the Rust API side).
+ */
+export interface NetworkRoutingPage<T> extends Page<T> {
+  logical_notice: string
+}
+
+export interface NetworkRoutingTotals {
+  asns: number
+  prefixes_v4: number
+  prefixes_v6: number
+  edges: number
+  peering_edges: number
+  observations: number
+  collectors: number
+}
+
+export interface NetworkRoutingCountryStats {
+  country_code: string
+  country_name_pl: string
+  asns: number
+  prefixes_v4: number
+  prefixes_v6: number
+  edges: number
+  observations: number
+}
+
+export interface NetworkRoutingRelationshipStats {
+  relationship: string
+  edges: number
+}
+
+export interface NetworkRoutingSourceStats {
+  source_key: string
+  asns: number
+  prefixes: number
+  edges: number
+  observations: number
+  data_available: boolean
+}
+
+export interface NetworkRoutingAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  logical_notice: string
+  totals: NetworkRoutingTotals
+  by_country: NetworkRoutingCountryStats[]
+  by_relationship: NetworkRoutingRelationshipStats[]
+  by_source: NetworkRoutingSourceStats[]
+  freshness: NetworkSource[]
+}

@@ -23,6 +23,8 @@ import {
   GISCO_SOURCE,
   PEERINGDB_SOURCE,
   makeAnalytics,
+  makeAsnDetail,
+  makeAsnSummary,
   makeBackboneAnalytics,
   makeBandwidthAnalytics,
   makeCityConnectivity,
@@ -32,8 +34,11 @@ import {
   makeIxp,
   makeLanding,
   makePage,
+  makePeeringEdge,
+  makePrefix,
   makeRoute,
   makeRouteDetail,
+  makeRoutingAnalytics,
 } from './testFixtures'
 
 const requests = {
@@ -135,6 +140,62 @@ function sourcesHandler(
   })
 }
 
+function routingAnalyticsHandler() {
+  return http.get('/api/v1/analytics/network/routing', () =>
+    HttpResponse.json(makeRoutingAnalytics()),
+  )
+}
+
+function routingAsnsHandler() {
+  return http.get('/api/infra/v1/network/asns', () =>
+    HttpResponse.json({
+      ...makePage([
+        makeAsnSummary(),
+        makeAsnSummary({
+          id: 2,
+          asn: 64501,
+          name: 'Test Peer',
+          country_code: 'DE',
+          operator_id: null,
+          operator_name: null,
+          ixp_count: 0,
+          city_count: 0,
+          prefix_count_v4: 0,
+          prefix_count_v6: 0,
+        }),
+      ]),
+      logical_notice:
+        'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    }),
+  )
+}
+
+function routingAsnDetailHandler() {
+  return http.get('/api/infra/v1/network/asns/:asn', () =>
+    HttpResponse.json(makeAsnDetail()),
+  )
+}
+
+function routingPrefixesHandler() {
+  return http.get('/api/infra/v1/network/prefixes', () =>
+    HttpResponse.json({
+      ...makePage([makePrefix()]),
+      logical_notice:
+        'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    }),
+  )
+}
+
+function routingPeeringHandler() {
+  return http.get('/api/infra/v1/network/peering', () =>
+    HttpResponse.json({
+      ...makePage([makePeeringEdge()]),
+      logical_notice:
+        'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    }),
+  )
+}
+
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.setPointerCapture = () => {}
@@ -156,6 +217,11 @@ beforeEach(() => {
     ixpsHandler(),
     analyticsHandler(),
     sourcesHandler(),
+    routingAnalyticsHandler(),
+    routingAsnsHandler(),
+    routingAsnDetailHandler(),
+    routingPrefixesHandler(),
+    routingPeeringHandler(),
     http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) =>
       HttpResponse.json(
         makeCityConnectivity({ city_id: Number(params.id), routes: [] }),
@@ -532,6 +598,7 @@ describe('NetworkPage', () => {
       'Łączność',
       'Przepustowość',
       'Analityka',
+      'ASN i routing',
       'Źródła',
     ])
 
@@ -576,6 +643,40 @@ describe('NetworkPage', () => {
         name: 'Deklarowana pojemność portów IXP (PeeringDB)',
       }),
     ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: 'ASN i routing' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'routing',
+      ),
+    )
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'ASN i routing' }),
+    ).toBeInTheDocument()
+    expect((await screen.findAllByText('AS64500')).length).toBeGreaterThan(0)
+  })
+
+  it('opens the ASN detail panel from tab=routing&asn= deep link and closing preserves filters', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route: '/network?tab=routing&routing_country=PL&asn=64500',
+    })
+
+    expect(
+      await screen.findByRole('heading', { name: 'AS64500 — Test AS' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Zamknij panel',
+      }),
+    )
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('asn')).toBeNull()
+      expect(params.get('tab')).toBe('routing')
+      expect(params.get('routing_country')).toBe('PL')
+    })
   })
 
   it('opens the route detail panel from tab=routes&route= deep link and closing preserves filters', async () => {

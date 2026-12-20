@@ -4,15 +4,21 @@ import type {
   NetworkBackboneAnalyticsResponse,
   NetworkBandwidthAnalyticsResponse,
   NetworkCityBoundarySummary,
+  NetworkAsnDetail,
+  NetworkAsnIxpPresence,
+  NetworkAsnSummary,
   NetworkCityDetail,
   NetworkCitySummary,
   NetworkFacilitySummary,
   NetworkIxpSummary,
   NetworkLandingPointSummary,
   NetworkOperatorSummary,
+  NetworkPeeringEdgeSummary,
+  NetworkPrefixSummary,
   NetworkRouteDetail,
   NetworkRouteSegmentSummary,
   NetworkRouteSummary,
+  NetworkRoutingAnalyticsResponse,
   NetworkSource,
 } from '@/types/api'
 
@@ -602,6 +608,218 @@ export function makeBandwidthAnalytics(
       MLAB_SOURCE,
       OOKLA_SOURCE,
     ],
+    ...overrides,
+  }
+}
+
+export const ROUTEVIEWS_SOURCE = makeNetworkSource({
+  key: 'ROUTEVIEWS',
+  name: 'RouteViews BGP observations',
+  license: 'CC BY 4.0',
+  attribution: 'RouteViews (University of Oregon)',
+  terms_url: 'https://www.routeviews.org/routeviews/',
+  data_freshness: 'WEEKLY',
+  record_count: 9,
+})
+
+export const RIPE_RIS_SOURCE = makeNetworkSource({
+  key: 'RIPE_RIS',
+  name: 'RIPE NCC Routing Information Service (RIS)',
+  license: 'RIPE NCC RIS Terms (research/non-commercial)',
+  attribution: 'RIPE NCC RIS',
+  terms_url:
+    'https://www.ripe.net/about-us/legal/ripe-data-repository-terms-and-conditions',
+  enabled: false,
+  license_status: 'pending',
+  last_success_at: null,
+  stale: true,
+  record_count: 0,
+  data_available: false,
+})
+
+export const RIPESTAT_SOURCE = makeNetworkSource({
+  key: 'RIPESTAT',
+  name: 'RIPE NCC RIPEstat',
+  license: 'RIPE NCC RIPEstat Terms (research/analysis; no redistribution)',
+  attribution: 'RIPE NCC RIPEstat',
+  terms_url:
+    'https://www.ripe.net/about-us/legal/ripestat-service-terms-and-conditions',
+  enabled: false,
+  license_status: 'pending',
+  data_freshness: 'DAILY',
+  last_success_at: null,
+  stale: true,
+  record_count: 0,
+  data_available: false,
+})
+
+export const ROUTING_SOURCE_FIXTURES = [
+  ROUTEVIEWS_SOURCE,
+  RIPE_RIS_SOURCE,
+  RIPESTAT_SOURCE,
+] as const
+
+export function makeAsnSummary(
+  overrides: Partial<NetworkAsnSummary> = {},
+): NetworkAsnSummary {
+  return {
+    id: 1,
+    asn: 64500,
+    name: 'Test AS',
+    country_code: 'PL',
+    operator_id: 300,
+    operator_name: 'AS64500 Test Network',
+    ixp_count: 1,
+    city_count: 1,
+    prefix_count_v4: 1,
+    prefix_count_v6: 1,
+    prefix_count_invalid_rpki: 0,
+    sources: ['ROUTEVIEWS'],
+    observed_at: '2026-12-10',
+    ...overrides,
+  }
+}
+
+export function makePrefix(
+  overrides: Partial<NetworkPrefixSummary> = {},
+): NetworkPrefixSummary {
+  return {
+    prefix: '198.51.100.0/24',
+    af: 4,
+    origin_asn: 64500,
+    origin_name: 'Test AS',
+    country_code: 'PL',
+    rpki_status: 'UNKNOWN',
+    observed_at: '2026-12-10',
+    source_key: 'ROUTEVIEWS',
+    ...overrides,
+  }
+}
+
+export function makePeeringEdge(
+  overrides: Partial<NetworkPeeringEdgeSummary> = {},
+): NetworkPeeringEdgeSummary {
+  return {
+    from_asn: 64500,
+    from_name: 'Test AS',
+    to_asn: 64501,
+    to_name: 'Test Peer',
+    relationship: 'UPSTREAM',
+    collectors_count: 5,
+    observed_at: '2026-12-10',
+    source_key: 'ROUTEVIEWS',
+    ...overrides,
+  }
+}
+
+export function makeIxpPresence(
+  overrides: Partial<NetworkAsnIxpPresence> = {},
+): NetworkAsnIxpPresence {
+  return {
+    ix_name: 'TEST-IX-A',
+    city_name: 'Testowo',
+    country_code: 'PL',
+    location_precision: 'CITY',
+    ...overrides,
+  }
+}
+
+export function makeAsnDetail(
+  overrides: Partial<NetworkAsnDetail> = {},
+): NetworkAsnDetail {
+  const asn = overrides.asn ?? makeAsnSummary()
+  return {
+    asn,
+    prefixes: [
+      makePrefix({
+        origin_asn: asn.asn,
+        origin_name: asn.name,
+        country_code: asn.country_code,
+      }),
+      makePrefix({
+        prefix: '2001:db8::/32',
+        af: 6,
+        origin_asn: asn.asn,
+        origin_name: asn.name,
+        country_code: asn.country_code,
+      }),
+    ],
+    edges: [makePeeringEdge()],
+    ixps: asn.ixp_count > 0 ? [makeIxpPresence()] : [],
+    logical_notice:
+      'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    ...overrides,
+  }
+}
+
+export function makeRoutingAnalytics(
+  overrides: Partial<NetworkRoutingAnalyticsResponse> = {},
+): NetworkRoutingAnalyticsResponse {
+  return {
+    generated_at: '2026-12-01T03:00:00Z',
+    gated: false,
+    logical_notice:
+      'Logiczna topologia BGP — nie oznacza fizycznego przebiegu trasy ani pojemności łącza.',
+    totals: {
+      asns: 2,
+      prefixes_v4: 1,
+      prefixes_v6: 1,
+      edges: 2,
+      peering_edges: 2,
+      observations: 2,
+      collectors: 2,
+    },
+    by_country: [
+      {
+        country_code: 'PL',
+        country_name_pl: 'Polska',
+        asns: 1,
+        prefixes_v4: 1,
+        prefixes_v6: 1,
+        edges: 2,
+        observations: 2,
+      },
+      {
+        country_code: 'DE',
+        country_name_pl: 'Niemcy',
+        asns: 1,
+        prefixes_v4: 0,
+        prefixes_v6: 0,
+        edges: 2,
+        observations: 0,
+      },
+    ],
+    by_relationship: [
+      { relationship: 'PEER', edges: 1 },
+      { relationship: 'UPSTREAM', edges: 1 },
+    ],
+    by_source: [
+      {
+        source_key: 'ROUTEVIEWS',
+        asns: 2,
+        prefixes: 2,
+        edges: 2,
+        observations: 2,
+        data_available: true,
+      },
+      {
+        source_key: 'RIPE_RIS',
+        asns: 0,
+        prefixes: 0,
+        edges: 0,
+        observations: 0,
+        data_available: false,
+      },
+      {
+        source_key: 'RIPESTAT',
+        asns: 0,
+        prefixes: 0,
+        edges: 0,
+        observations: 0,
+        data_available: false,
+      },
+    ],
+    freshness: [ROUTEVIEWS_SOURCE, RIPE_RIS_SOURCE, RIPESTAT_SOURCE],
     ...overrides,
   }
 }

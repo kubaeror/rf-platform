@@ -9,6 +9,8 @@ import { server } from '@/test/msw'
 import {
   useCityConnectivity,
   useNetworkAnalytics,
+  useNetworkAsn,
+  useNetworkAsns,
   useNetworkBackboneAnalytics,
   useNetworkBandwidth,
   useNetworkCities,
@@ -16,13 +18,18 @@ import {
   useNetworkFacilities,
   useNetworkIxps,
   useNetworkLandings,
+  useNetworkPeering,
+  useNetworkPrefixes,
   useNetworkRoute,
   useNetworkRoutes,
+  useNetworkRoutingAnalytics,
   useNetworkSources,
 } from './useNetwork'
 import {
   GEONAMES_SOURCE,
   makeAnalytics,
+  makeAsnDetail,
+  makeAsnSummary,
   makeBackboneAnalytics,
   makeBandwidthAnalytics,
   makeCityConnectivity,
@@ -32,8 +39,11 @@ import {
   makeIxp,
   makeLanding,
   makePage,
+  makePeeringEdge,
+  makePrefix,
   makeRoute,
   makeRouteDetail,
+  makeRoutingAnalytics,
 } from './testFixtures'
 
 function createClient() {
@@ -507,6 +517,231 @@ describe('network query hooks', () => {
         queryKey: ['analytics', 'network', 'bandwidth', bandwidthParams],
       }),
     ).toBeDefined()
+  })
+
+  it('fetches routing ASNs, detail, prefixes, peering and analytics with exact keys and params', async () => {
+    const client = createClient()
+    const asnRequests: URL[] = []
+    const detailRequests: string[] = []
+    const prefixRequests: URL[] = []
+    const peeringRequests: URL[] = []
+    const analyticsRequests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/asns', ({ request }) => {
+        asnRequests.push(new URL(request.url))
+        return HttpResponse.json({
+          ...makePage([makeAsnSummary()]),
+          logical_notice: 'notice',
+        })
+      }),
+      http.get('/api/infra/v1/network/asns/:asn', ({ params }) => {
+        detailRequests.push(String(params.asn))
+        return HttpResponse.json(makeAsnDetail())
+      }),
+      http.get('/api/infra/v1/network/prefixes', ({ request }) => {
+        prefixRequests.push(new URL(request.url))
+        return HttpResponse.json({
+          ...makePage([makePrefix()]),
+          logical_notice: 'notice',
+        })
+      }),
+      http.get('/api/infra/v1/network/peering', ({ request }) => {
+        peeringRequests.push(new URL(request.url))
+        return HttpResponse.json({
+          ...makePage([makePeeringEdge()]),
+          logical_notice: 'notice',
+        })
+      }),
+      http.get('/api/v1/analytics/network/routing', ({ request }) => {
+        analyticsRequests.push(new URL(request.url))
+        return HttpResponse.json(makeRoutingAnalytics())
+      }),
+    )
+    const asnsParams = {
+      country: 'PL',
+      q: 'Test',
+      has_ixp: true,
+      has_prefix: true,
+      relationship: 'UPSTREAM',
+      limit: 50,
+      offset: 50,
+    }
+    const prefixParams = {
+      prefix: '198.51.100.0/24',
+      origin_asn: 64500,
+      country: 'PL',
+      rpki_status: 'UNKNOWN',
+      limit: 50,
+      offset: 0,
+    }
+    const peeringParams = {
+      asn: 64500,
+      relationship: 'PEER',
+      limit: 50,
+      offset: 0,
+    }
+    const analyticsParams = { country: 'PL' }
+
+    const asnsHook = renderHook(() => useNetworkAsns(asnsParams), {
+      wrapper: wrapperFor(client),
+    })
+    const detailHook = renderHook(() => useNetworkAsn(64500), {
+      wrapper: wrapperFor(client),
+    })
+    const prefixesHook = renderHook(() => useNetworkPrefixes(prefixParams), {
+      wrapper: wrapperFor(client),
+    })
+    const peeringHook = renderHook(() => useNetworkPeering(peeringParams), {
+      wrapper: wrapperFor(client),
+    })
+    const analyticsHook = renderHook(
+      () => useNetworkRoutingAnalytics(analyticsParams),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() =>
+      expect(asnsHook.result.current.data?.items[0]?.asn).toBe(64500),
+    )
+    await waitFor(() =>
+      expect(detailHook.result.current.data?.asn.asn).toBe(64500),
+    )
+    await waitFor(() =>
+      expect(prefixesHook.result.current.data?.items[0]?.prefix).toBe(
+        '198.51.100.0/24',
+      ),
+    )
+    await waitFor(() =>
+      expect(peeringHook.result.current.data?.items[0]?.from_asn).toBe(64500),
+    )
+    await waitFor(() =>
+      expect(analyticsHook.result.current.data?.totals.asns).toBe(2),
+    )
+
+    const asnUrl = asnRequests[0]
+    expect(asnUrl?.searchParams.get('country')).toBe('PL')
+    expect(asnUrl?.searchParams.get('q')).toBe('Test')
+    expect(asnUrl?.searchParams.get('has_ixp')).toBe('true')
+    expect(asnUrl?.searchParams.get('has_prefix')).toBe('true')
+    expect(asnUrl?.searchParams.get('relationship')).toBe('UPSTREAM')
+    expect(asnUrl?.searchParams.get('limit')).toBe('50')
+    expect(asnUrl?.searchParams.get('offset')).toBe('50')
+    expect(detailRequests).toEqual(['64500'])
+    expect(prefixRequests[0]?.searchParams.get('prefix')).toBe(
+      '198.51.100.0/24',
+    )
+    expect(prefixRequests[0]?.searchParams.get('origin_asn')).toBe('64500')
+    expect(prefixRequests[0]?.searchParams.get('country')).toBe('PL')
+    expect(prefixRequests[0]?.searchParams.get('rpki_status')).toBe('UNKNOWN')
+    expect(peeringRequests[0]?.searchParams.get('asn')).toBe('64500')
+    expect(peeringRequests[0]?.searchParams.get('relationship')).toBe('PEER')
+    expect(analyticsRequests[0]?.searchParams.get('country')).toBe('PL')
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'asns', asnsParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'asn', 64500],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'prefixes', prefixParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'peering', peeringParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['analytics', 'network', 'routing', analyticsParams],
+      }),
+    ).toBeDefined()
+  })
+
+  it('keeps previous routing ASN pages and guards missing ASN details', async () => {
+    const client = createClient()
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    let detailCalls = 0
+    server.use(
+      http.get('/api/infra/v1/network/asns', async ({ request }) => {
+        const url = new URL(request.url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        if (offset === 50) {
+          await second
+        }
+        return HttpResponse.json({
+          ...makePage(
+            [makeAsnSummary({ asn: offset === 0 ? 64500 : 64501 })],
+            120,
+            offset,
+          ),
+          logical_notice: 'notice',
+        })
+      }),
+      http.get('/api/infra/v1/network/asns/:asn', () => {
+        detailCalls += 1
+        return HttpResponse.json(makeAsnDetail())
+      }),
+    )
+    const { result, rerender } = renderHook(
+      ({ value }) => useNetworkAsns(value),
+      {
+        initialProps: { value: { limit: 50, offset: 0 } },
+        wrapper: wrapperFor(client),
+      },
+    )
+    await waitFor(() =>
+      expect(result.current.data?.items[0]?.asn).toBe(64500),
+    )
+    rerender({ value: { limit: 50, offset: 50 } })
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(true))
+    expect(result.current.data?.items[0]?.asn).toBe(64500)
+    releaseSecond?.()
+    await waitFor(() =>
+      expect(result.current.data?.items[0]?.asn).toBe(64501),
+    )
+
+    const detailHook = renderHook(() => useNetworkAsn(null), {
+      wrapper: wrapperFor(client),
+    })
+    expect(detailHook.result.current.fetchStatus).toBe('idle')
+    expect(detailCalls).toBe(0)
+  })
+
+  it('propagates AbortSignal for routing queries when unmounted', async () => {
+    const client = createClient()
+    let observedSignal: AbortSignal | undefined
+    server.use(
+      http.get('/api/infra/v1/network/asns', async ({ request }) => {
+        observedSignal = request.signal
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) {
+            resolve()
+            return
+          }
+          request.signal.addEventListener('abort', () => resolve(), {
+            once: true,
+          })
+        })
+        return HttpResponse.json({
+          ...makePage([]),
+          logical_notice: 'notice',
+        })
+      }),
+    )
+    const { unmount } = renderHook(() => useNetworkAsns({}), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(observedSignal).toBeDefined())
+    unmount()
+    await waitFor(() => expect(observedSignal?.aborted).toBe(true))
   })
 
   it('propagates the request AbortSignal to the fetch when unmounted', async () => {
