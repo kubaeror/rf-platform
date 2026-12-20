@@ -3,6 +3,7 @@ pub mod manual;
 pub mod network_geo;
 pub mod network_refs;
 pub mod network_routes;
+pub mod network_routes_import;
 pub mod run;
 pub mod sources;
 pub mod xlsx_stream;
