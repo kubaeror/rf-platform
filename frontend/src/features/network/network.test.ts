@@ -676,7 +676,16 @@ describe('Wave 7 country coverage constants and helpers', () => {
     expect(formatCoverageValue(80, 'percent')).toBe('80%')
     expect(formatCoverageValue(88.5, 'percent')).toBe('88,5%')
     expect(formatCoverageValue(940.5, 'Mbps')).toBe('940,5 Mbps')
-    expect(formatCoverageValue(1200, 'premises')).toMatch(/^1\s?200 lokale$/)
+    expect(formatCoverageValue(1, 'premises')).toBe('1 lokal')
+    expect(formatCoverageValue(2, 'premises')).toBe('2 lokale')
+    expect(formatCoverageValue(4, 'premises')).toBe('4 lokale')
+    expect(formatCoverageValue(5, 'premises')).toBe('5 lokali')
+    expect(formatCoverageValue(12, 'premises')).toBe('12 lokali')
+    expect(formatCoverageValue(21, 'premises')).toBe('21 lokali')
+    expect(formatCoverageValue(22, 'premises')).toBe('22 lokale')
+    expect(formatCoverageValue(102, 'premises')).toBe('102 lokale')
+    expect(formatCoverageValue(0, 'premises')).toBe('0 lokali')
+    expect(formatCoverageValue(1200, 'premises')).toMatch(/^1\s?200 lokali$/)
     expect(formatCoverageValue(Number.NaN, 'percent')).toBe('Brak danych')
     expect(formatCoverageValue(12.5, 'unknown')).toBe(
       '12,5 (nieznana jednostka)',

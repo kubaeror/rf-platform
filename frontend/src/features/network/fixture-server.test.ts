@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -1314,6 +1315,117 @@ describe('fixture server country coverage endpoints', () => {
     })
     child.kill('SIGTERM')
     await exited
+  })
+
+  it('keeps the static networkCoverageAnalytics fixture equal to the computed default response', async () => {
+    const fixtureModule = (await import(
+      pathToFileURL(resolve(process.cwd(), 'scripts/fixtures/data.mjs')).href
+    )) as { networkCoverageAnalytics: unknown }
+    const response = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/coverage',
+    )
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual(fixtureModule.networkCoverageAnalytics)
+  })
+
+  it('returns empty data and hides an allowlisted coverage pack when its source is gated inactive', async () => {
+    const disabledPort = await getFreePort()
+    const disabledChild = spawn(
+      process.execPath,
+      [FIXTURE_SERVER, '--port', String(disabledPort)],
+      {
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          FIXTURE_DISABLED_COVERAGE_SOURCE: 'ARCEP_COVERAGE',
+        },
+      },
+    )
+    try {
+      await waitForHealth(disabledPort)
+
+      const filtered = await fixtureGet(
+        disabledPort,
+        '/api/infra/v1/network/coverage?source=ARCEP_COVERAGE',
+      )
+      expect(filtered.status).toBe(200)
+      expect(filtered.body.total).toBe(0)
+      expect(filtered.body.items).toEqual([])
+
+      const unfiltered = await fixtureGet(
+        disabledPort,
+        '/api/infra/v1/network/coverage?limit=200',
+      )
+      expect(unfiltered.status).toBe(200)
+      expect(unfiltered.body.total).toBe(9)
+      expect(JSON.stringify(unfiltered.body)).not.toContain('ARCEP_COVERAGE')
+      expect(
+        (
+          unfiltered.body.items as Array<{ country_code: string }>
+        ).some((item) => item.country_code === 'FR'),
+      ).toBe(false)
+
+      const ofcom = await fixtureGet(
+        disabledPort,
+        '/api/infra/v1/network/coverage?source=OFCOM_CONNECTED_NATIONS',
+      )
+      expect(ofcom.status).toBe(200)
+      expect(ofcom.body.total).toBe(3)
+
+      const packs = await fixtureGet(
+        disabledPort,
+        '/api/infra/v1/network/coverage/packs',
+      )
+      expect(packs.status).toBe(200)
+      const expectedKeys = [
+        'ANACOM_COVERAGE',
+        'OFCOM_CONNECTED_NATIONS',
+        'RTR_BROADBAND_ATLAS',
+      ]
+      expect(
+        (packs.body as unknown as Array<{ source_key: string }>).map(
+          (pack) => pack.source_key,
+        ),
+      ).toEqual(expectedKeys)
+
+      const analytics = await fixtureGet(
+        disabledPort,
+        '/api/v1/analytics/network/coverage',
+      )
+      expect(analytics.status).toBe(200)
+      expect(analytics.body.available).toBe(true)
+      expect(analytics.body.gated).toBe(false)
+      expect(
+        (analytics.body.packs as Array<{ source_key: string }>).map(
+          (pack) => pack.source_key,
+        ),
+      ).toEqual(expectedKeys)
+      expect(
+        (
+          analytics.body.by_country as Array<{ country_code: string }>
+        ).map((row) => row.country_code),
+      ).toEqual(['AT', 'GB', 'PT'])
+      expect(
+        (
+          analytics.body.by_source as Array<Record<string, unknown>>
+        ).find((row) => row.source_key === 'ARCEP_COVERAGE'),
+      ).toEqual({
+        source_key: 'ARCEP_COVERAGE',
+        units: 0,
+        stats: 0,
+        latest_period: null,
+        data_available: false,
+      })
+    } finally {
+      if (disabledChild.exitCode === null) {
+        const exited = new Promise<void>((resolveExit) => {
+          disabledChild.once('exit', () => resolveExit())
+        })
+        disabledChild.kill('SIGTERM')
+        await exited
+      }
+    }
   })
 
   it('serves latest-period coverage units with filters, sorting, pagination and validation', async () => {

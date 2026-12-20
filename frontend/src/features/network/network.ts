@@ -806,6 +806,24 @@ export function coverageUnitLabel(value: unknown): string {
   return lookupLabel(COVERAGE_UNIT_LABELS, value)
 }
 
+function coveragePremisesNoun(value: number): string {
+  const absolute = Math.abs(value)
+  const integer = Math.trunc(absolute)
+  if (Number.isInteger(absolute) && integer === 1) {
+    return 'lokal'
+  }
+  const lastTwo = integer % 100
+  const last = integer % 10
+  if (
+    last >= 2 &&
+    last <= 4 &&
+    (lastTwo < 12 || lastTwo > 14)
+  ) {
+    return 'lokale'
+  }
+  return 'lokali'
+}
+
 /** Format a coverage value together with its explicit contract unit. */
 export function formatCoverageValue(
   value: number | null | undefined,
@@ -824,7 +842,7 @@ export function formatCoverageValue(
     case 'percent':
       return `${formatted}%`
     case 'premises':
-      return `${formatted} lokale`
+      return `${formatted} ${coveragePremisesNoun(value)}`
     case 'Mbps':
       return `${formatted} Mbps`
     default:

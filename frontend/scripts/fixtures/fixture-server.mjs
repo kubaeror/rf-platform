@@ -1969,6 +1969,10 @@ const COVERAGE_METRIC_VALUES = [
 ]
 const COVERAGE_LEVEL_VALUES = ['COUNTRY', 'NUTS', 'LAU', 'MUNICIPALITY']
 const COVERAGE_GEOGRAPHY_VALUES = ['PREMISES', 'OUTDOOR', 'INDOOR']
+// Test-only fixture hook: simulate an allowlisted coverage pack whose catalog
+// source is temporarily gated inactive (no production behavior unless set).
+const DISABLED_COVERAGE_SOURCE =
+  (process.env.FIXTURE_DISABLED_COVERAGE_SOURCE ?? '').trim() || null
 const COVERAGE_COUNTRY_NAMES = {
   AT: 'Austria',
   FR: 'Francja',
@@ -2031,7 +2035,9 @@ function fixtureCoverageActiveSources() {
     fixtures.networkSources
       .filter(
         (source) =>
-          source.enabled && source.license_status === 'approved',
+          source.enabled &&
+          source.license_status === 'approved' &&
+          source.key !== DISABLED_COVERAGE_SOURCE,
       )
       .map((source) => source.key),
   )
