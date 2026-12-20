@@ -40,6 +40,13 @@ pub const NETWORK_IXPS_MIN_ZOOM: u32 = 4;
 pub const NETWORK_ROUTES_MIN_ZOOM: u32 = 2;
 pub const NETWORK_LANDING_POINTS_MIN_ZOOM: u32 = 4;
 
+/// Wave 7 network enrichment layers (performance, coverage, logical ASN
+/// presence and outage events) are current-only and zoom-gated.
+pub const NETWORK_PERFORMANCE_MIN_ZOOM: u32 = 4;
+pub const NETWORK_COVERAGE_MIN_ZOOM: u32 = 5;
+pub const NETWORK_ASN_PRESENCE_MIN_ZOOM: u32 = 4;
+pub const NETWORK_OUTAGE_EVENTS_MIN_ZOOM: u32 = 3;
+
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileLayer {
@@ -78,6 +85,10 @@ pub enum TileLayer {
     NetworkIxps,
     NetworkRoutes,
     NetworkLandingPoints,
+    NetworkPerformance,
+    NetworkCoverage,
+    NetworkAsnPresence,
+    NetworkOutageEvents,
 }
 
 impl TileLayer {
@@ -118,6 +129,10 @@ impl TileLayer {
             Self::NetworkIxps => "network_ixps",
             Self::NetworkRoutes => "network_routes",
             Self::NetworkLandingPoints => "network_landing_points",
+            Self::NetworkPerformance => "network_performance",
+            Self::NetworkCoverage => "network_coverage",
+            Self::NetworkAsnPresence => "network_asn_presence",
+            Self::NetworkOutageEvents => "network_outage_events",
         }
     }
 
@@ -166,6 +181,10 @@ impl TileLayer {
                     | Self::NetworkIxps
                     | Self::NetworkRoutes
                     | Self::NetworkLandingPoints
+                    | Self::NetworkPerformance
+                    | Self::NetworkCoverage
+                    | Self::NetworkAsnPresence
+                    | Self::NetworkOutageEvents
             )
     }
 
@@ -207,6 +226,10 @@ impl TileLayer {
             "network_ixps" => Some(Self::NetworkIxps),
             "network_routes" => Some(Self::NetworkRoutes),
             "network_landing_points" => Some(Self::NetworkLandingPoints),
+            "network_performance" => Some(Self::NetworkPerformance),
+            "network_coverage" => Some(Self::NetworkCoverage),
+            "network_asn_presence" => Some(Self::NetworkAsnPresence),
+            "network_outage_events" => Some(Self::NetworkOutageEvents),
             _ => None,
         }
     }
@@ -316,6 +339,10 @@ pub async fn tile(
         (TileLayer::NetworkIxps, false) => CURRENT_NETWORK_IXPS_SQL,
         (TileLayer::NetworkRoutes, false) => CURRENT_NETWORK_ROUTES_SQL,
         (TileLayer::NetworkLandingPoints, false) => CURRENT_NETWORK_LANDING_POINTS_SQL,
+        (TileLayer::NetworkPerformance, false) => CURRENT_NETWORK_PERFORMANCE_SQL,
+        (TileLayer::NetworkCoverage, false) => CURRENT_NETWORK_COVERAGE_SQL,
+        (TileLayer::NetworkAsnPresence, false) => CURRENT_NETWORK_ASN_PRESENCE_SQL,
+        (TileLayer::NetworkOutageEvents, false) => CURRENT_NETWORK_OUTAGE_EVENTS_SQL,
         (TileLayer::SatellitePositions, false) => {
             unreachable!("satellite_positions is handled before the SQL match")
         }
@@ -358,7 +385,11 @@ pub async fn tile(
             | TileLayer::NetworkFacilities
             | TileLayer::NetworkIxps
             | TileLayer::NetworkRoutes
-            | TileLayer::NetworkLandingPoints,
+            | TileLayer::NetworkLandingPoints
+            | TileLayer::NetworkPerformance
+            | TileLayer::NetworkCoverage
+            | TileLayer::NetworkAsnPresence
+            | TileLayer::NetworkOutageEvents,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -384,6 +415,10 @@ pub async fn tile(
         TileLayer::NetworkIxps => coords.z < NETWORK_IXPS_MIN_ZOOM,
         TileLayer::NetworkRoutes => coords.z < NETWORK_ROUTES_MIN_ZOOM,
         TileLayer::NetworkLandingPoints => coords.z < NETWORK_LANDING_POINTS_MIN_ZOOM,
+        TileLayer::NetworkPerformance => coords.z < NETWORK_PERFORMANCE_MIN_ZOOM,
+        TileLayer::NetworkCoverage => coords.z < NETWORK_COVERAGE_MIN_ZOOM,
+        TileLayer::NetworkAsnPresence => coords.z < NETWORK_ASN_PRESENCE_MIN_ZOOM,
+        TileLayer::NetworkOutageEvents => coords.z < NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
         _ => false,
     };
     if network_below_min_zoom {
@@ -1795,6 +1830,327 @@ const CURRENT_NETWORK_LANDING_POINTS_SQL: &str = tile_sql!(
         LIMIT 2000 \
     ) \
     SELECT ST_AsMVT(features.*, 'network_landing_points', 4096, 'geom') FROM features"
+);
+
+// Wave 7 network performance layer: city points combining declared IXP
+// capacity (gated active IXP members/memberships) with measured performance
+// samples from M-Lab/Ookla. Declared and measured values come from separate
+// per-city aggregates so a city with only one section still renders and the
+// sections never multiply rows or fabricate zeroes for missing data.
+const CURRENT_NETWORK_PERFORMANCE_SQL: &str = tile_sql!(
+    r#"declared AS (
+        SELECT ix.city_id,
+               SUM(m.declared_speed_mbps)::bigint AS declared_ixp_speed_mbps,
+               SUM(m.port_count)::bigint AS declared_ixp_port_count,
+               string_agg(DISTINCT m.source_key, ',' ORDER BY m.source_key) AS source_keys
+        FROM network_ixps ix
+        JOIN source_catalog isc ON isc.key = ix.source_key
+         AND isc.enabled AND isc.license_status = 'approved'
+        JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
+        JOIN source_catalog msc ON msc.key = m.source_key
+         AND msc.enabled AND msc.license_status = 'approved'
+        WHERE ix.active AND ix.city_id IS NOT NULL
+        GROUP BY ix.city_id
+    ),
+    measured_candidates AS (
+        SELECT p.city_id, p.period_end, p.median_download_mbps,
+               p.median_upload_mbps, p.median_latency_ms, p.sample_count,
+               p.source_key
+        FROM network_performance_samples p
+        JOIN source_catalog psc ON psc.key = p.source_key
+         AND psc.enabled AND psc.license_status = 'approved'
+        WHERE p.active
+          AND p.city_id IS NOT NULL
+          AND p.source_key IN ('MLAB_NDT', 'OOKLA_OPEN')
+    ),
+    measured_latest AS (
+        SELECT city_id, MAX(period_end) AS period_end
+        FROM measured_candidates
+        GROUP BY city_id
+    ),
+    measured AS (
+        SELECT p.city_id,
+               ROUND(
+                   SUM(p.median_download_mbps * p.sample_count)
+                   / NULLIF(SUM(CASE WHEN p.median_download_mbps IS NOT NULL
+                                     THEN p.sample_count ELSE 0 END), 0),
+                   3
+               )::numeric(12, 3) AS measured_median_download_mbps,
+               ROUND(
+                   SUM(p.median_upload_mbps * p.sample_count)
+                   / NULLIF(SUM(CASE WHEN p.median_upload_mbps IS NOT NULL
+                                     THEN p.sample_count ELSE 0 END), 0),
+                   3
+               )::numeric(12, 3) AS measured_median_upload_mbps,
+               ROUND(
+                   SUM(p.median_latency_ms * p.sample_count)
+                   / NULLIF(SUM(CASE WHEN p.median_latency_ms IS NOT NULL
+                                     THEN p.sample_count ELSE 0 END), 0),
+                   3
+               )::numeric(12, 3) AS measured_median_latency_ms,
+               SUM(p.sample_count)::bigint AS measured_sample_count,
+               MAX(p.period_end) AS measured_period_end,
+               string_agg(DISTINCT p.source_key, ',' ORDER BY p.source_key) AS source_keys
+        FROM measured_candidates p
+        JOIN measured_latest l
+          ON l.city_id = p.city_id AND l.period_end = p.period_end
+        GROUP BY p.city_id
+    ),
+    features AS (
+        SELECT c.id AS city_id, c.name,
+               c.country_code::text AS country_code,
+               d.declared_ixp_speed_mbps, d.declared_ixp_port_count,
+               m.measured_median_download_mbps,
+               m.measured_median_upload_mbps,
+               m.measured_median_latency_ms,
+               m.measured_sample_count,
+               to_char(m.measured_period_end, 'YYYY-MM-DD') AS measured_period_end,
+               (
+                   SELECT string_agg(DISTINCT sources.src, ',' ORDER BY sources.src)
+                   FROM unnest(
+                       string_to_array(
+                           concat_ws(',', d.source_keys, m.source_keys), ','
+                       )
+                   ) AS sources(src)
+               ) AS source_keys,
+               ST_AsMVTGeom(
+                   ST_Transform(c.location::geometry, 3857),
+                   bounds.geom, 4096, 64, true
+               ) AS geom
+        FROM network_cities c
+        JOIN source_catalog sc ON sc.key = c.source_key
+         AND sc.enabled AND sc.license_status = 'approved'
+        LEFT JOIN declared d ON d.city_id = c.id
+        LEFT JOIN measured m ON m.city_id = c.id
+        CROSS JOIN bounds
+        WHERE c.active
+          AND (d.city_id IS NOT NULL OR m.city_id IS NOT NULL)
+          AND ST_Intersects(c.location::geometry, bounds.geom4326)
+        ORDER BY c.id
+        LIMIT 2000
+    )
+    SELECT ST_AsMVT(features.*, 'network_performance', 4096, 'geom') FROM features"#
+);
+
+// Wave 7 coverage layer: source-gated coverage polygons with the latest
+// active+gated COVERAGE_PCT statistics per unit pivoted into the four target
+// technology percentages. Units without geometry are never rendered, and the
+// polygon is simplified per zoom before the Web Mercator transform.
+const CURRENT_NETWORK_COVERAGE_SQL: &str = tile_sql!(
+    r#"latest AS (
+        SELECT s.unit_id, MAX(s.period_date) AS period_date
+        FROM network_coverage_stats s
+        JOIN source_catalog ssc ON ssc.key = s.source_key
+         AND ssc.enabled AND ssc.license_status = 'approved'
+        WHERE s.active
+          AND s.metric = 'COVERAGE_PCT'
+          AND s.technology IN ('GIGABIT', 'FTTH', '5G', 'FWA')
+        GROUP BY s.unit_id
+    ),
+    pivoted AS (
+        SELECT s.unit_id,
+               MAX(s.period_date) AS period_date,
+               MAX(s.value) FILTER (WHERE s.technology = 'GIGABIT') AS gigabit_pct,
+               MAX(s.value) FILTER (WHERE s.technology = 'FTTH') AS ftth_pct,
+               MAX(s.value) FILTER (WHERE s.technology = '5G') AS "5g_pct",
+               MAX(s.value) FILTER (WHERE s.technology = 'FWA') AS fwa_pct
+        FROM network_coverage_stats s
+        JOIN latest l ON l.unit_id = s.unit_id AND l.period_date = s.period_date
+        JOIN source_catalog ssc ON ssc.key = s.source_key
+         AND ssc.enabled AND ssc.license_status = 'approved'
+        WHERE s.active
+          AND s.metric = 'COVERAGE_PCT'
+          AND s.technology IN ('GIGABIT', 'FTTH', '5G', 'FWA')
+        GROUP BY s.unit_id
+    ),
+    features AS (
+        SELECT u.id AS unit_id, u.unit_code,
+               u.country_code::text AS country_code,
+               to_char(p.period_date, 'YYYY-MM-DD') AS period_date,
+               p.gigabit_pct, p.ftth_pct, p."5g_pct" AS "5g_pct", p.fwa_pct,
+               ST_AsMVTGeom(
+                   ST_Transform(
+                       ST_SimplifyPreserveTopology(
+                           u.geom,
+                           CASE WHEN bounds.z <= 7 THEN 0.02::double precision
+                                WHEN bounds.z <= 10 THEN 0.005::double precision
+                                ELSE 0.001::double precision END
+                       ),
+                       3857
+                   ),
+                   bounds.geom, 4096, 64, true
+               ) AS geom
+        FROM network_coverage_units u
+        JOIN source_catalog usc ON usc.key = u.source_key
+         AND usc.enabled AND usc.license_status = 'approved'
+        JOIN pivoted p ON p.unit_id = u.id
+        CROSS JOIN bounds
+        WHERE u.active
+          AND u.geom IS NOT NULL
+          AND ST_Intersects(u.geom, bounds.geom4326)
+        ORDER BY u.id
+        LIMIT 2000
+    )
+    SELECT ST_AsMVT(features.*, 'network_coverage', 4096, 'geom') FROM features"#
+);
+
+// Wave 7 logical ASN presence layer: one point per ASN+city where the ASN's
+// operator has an active gated IXP membership in a gated city. No BGP edges or
+// physical routes are drawn. Observed gated prefix rows take precedence for
+// prefix_count; when none are present the operator's declared prefix metadata
+// is used instead.
+const CURRENT_NETWORK_ASN_PRESENCE_SQL: &str = tile_sql!(
+    r#"asn_base AS (
+        SELECT a.id AS asn_id, a.asn, a.name,
+               a.country_code AS asn_country_code,
+               op.id AS operator_id,
+               COALESCE(op.info_prefixes4, 0)::bigint AS declared_prefixes4,
+               COALESCE(op.info_prefixes6, 0)::bigint AS declared_prefixes6
+        FROM network_asns a
+        JOIN source_catalog ac ON ac.key = a.source_key
+         AND ac.enabled AND ac.license_status = 'approved'
+        LEFT JOIN LATERAL (
+            SELECT op.id, op.info_prefixes4, op.info_prefixes6
+            FROM network_operators op
+            JOIN source_catalog osc ON osc.key = op.source_key
+             AND osc.enabled AND osc.license_status = 'approved'
+            WHERE op.active
+              AND (
+                  op.id = a.operator_id
+                  OR (a.operator_id IS NULL AND op.asn = a.asn)
+              )
+            ORDER BY CASE WHEN op.id = a.operator_id THEN 0 ELSE 1 END, op.id
+            LIMIT 1
+        ) op ON true
+        WHERE a.active
+    ),
+    presence AS (
+        SELECT b.asn_id, b.asn, b.name, b.asn_country_code,
+               c.id AS city_id, c.name AS city_name,
+               c.country_code AS city_country_code,
+               count(DISTINCT ix.id)::bigint AS ixp_count
+        FROM asn_base b
+        JOIN network_ixp_members m ON m.operator_id = b.operator_id AND m.active
+        JOIN source_catalog msc ON msc.key = m.source_key
+         AND msc.enabled AND msc.license_status = 'approved'
+        JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+        JOIN source_catalog isc ON isc.key = ix.source_key
+         AND isc.enabled AND isc.license_status = 'approved'
+        JOIN network_cities c ON c.id = ix.city_id AND c.active
+        JOIN source_catalog csc ON csc.key = c.source_key
+         AND csc.enabled AND csc.license_status = 'approved'
+        WHERE b.operator_id IS NOT NULL
+        GROUP BY b.asn_id, b.asn, b.name, b.asn_country_code,
+                 c.id, c.name, c.country_code
+    ),
+    prefix_counts AS (
+        SELECT b.asn_id, count(p.id)::bigint AS observed_prefixes
+        FROM asn_base b
+        JOIN network_prefixes p
+          ON p.active
+         AND (
+             p.origin_asn_id = b.asn_id
+             OR (p.origin_asn_id IS NULL AND p.origin_asn = b.asn)
+         )
+        JOIN source_catalog psc ON psc.key = p.source_key
+         AND psc.enabled AND psc.license_status = 'approved'
+        GROUP BY b.asn_id
+    ),
+    features AS (
+        SELECT pr.asn, pr.name,
+               c.country_code::text AS country_code,
+               pr.city_id, pr.city_name, pr.ixp_count,
+               CASE WHEN COALESCE(pc.observed_prefixes, 0) > 0
+                    THEN COALESCE(pc.observed_prefixes, 0)
+                    ELSE b.declared_prefixes4 + b.declared_prefixes6
+               END AS prefix_count,
+               'CITY'::text AS location_precision,
+               ST_AsMVTGeom(
+                   ST_Transform(c.location::geometry, 3857),
+                   bounds.geom, 4096, 64, true
+               ) AS geom
+        FROM presence pr
+        JOIN asn_base b ON b.asn_id = pr.asn_id
+        LEFT JOIN prefix_counts pc ON pc.asn_id = pr.asn_id
+        JOIN network_cities c ON c.id = pr.city_id
+        CROSS JOIN bounds
+        WHERE ST_Intersects(c.location::geometry, bounds.geom4326)
+        ORDER BY pr.asn, pr.city_id
+        LIMIT 2000
+    )
+    SELECT ST_AsMVT(features.*, 'network_asn_presence', 4096, 'geom') FROM features"#
+);
+
+// Wave 7 outage event layer: source-gated active events mapped only when they
+// resolve to a recognized city or IXP location. Events without a location are
+// never geocoded or fabricated. Title HTML tags are stripped and bounded to
+// 300 characters; source URLs and raw payloads are not exposed.
+const CURRENT_NETWORK_OUTAGE_EVENTS_SQL: &str = tile_sql!(
+    r#"events AS (
+        SELECT ev.id AS event_id, ev.title, ev.scope,
+               ev.country_code, ev.asn, ev.severity,
+               ev.detected_at, ev.source_key, ev.city_id, ev.ixp_id
+        FROM network_outage_events ev
+        JOIN source_catalog esc ON esc.key = ev.source_key
+         AND esc.enabled AND esc.license_status = 'approved'
+        WHERE ev.active
+    ),
+    located AS (
+        SELECT e.event_id, e.title, e.scope, e.country_code, e.asn,
+               e.severity, e.detected_at, e.source_key,
+               COALESCE(city_direct.location, ix.location, ix_city.location) AS location
+        FROM events e
+        LEFT JOIN network_cities city_direct
+          ON city_direct.id = e.city_id
+         AND city_direct.active
+         AND EXISTS (
+             SELECT 1 FROM source_catalog csc
+             WHERE csc.key = city_direct.source_key
+               AND csc.enabled AND csc.license_status = 'approved'
+         )
+        LEFT JOIN network_ixps ix
+          ON ix.id = e.ixp_id
+         AND ix.active
+         AND EXISTS (
+             SELECT 1 FROM source_catalog isc
+             WHERE isc.key = ix.source_key
+               AND isc.enabled AND isc.license_status = 'approved'
+         )
+        LEFT JOIN network_cities ix_city
+          ON ix_city.id = ix.city_id
+         AND ix_city.active
+         AND EXISTS (
+             SELECT 1 FROM source_catalog icsc
+             WHERE icsc.key = ix_city.source_key
+               AND icsc.enabled AND icsc.license_status = 'approved'
+         )
+    ),
+    features AS (
+        SELECT l.event_id,
+               left(
+                   btrim(regexp_replace(l.title, '<[^>]*>', '', 'g')),
+                   300
+               ) AS title,
+               l.scope,
+               l.country_code::text AS country_code,
+               l.asn, l.severity,
+               to_char(
+                   l.detected_at AT TIME ZONE 'UTC',
+                   'YYYY-MM-DD"T"HH24:MI:SS"Z"'
+               ) AS detected_at,
+               l.source_key,
+               ST_AsMVTGeom(
+                   ST_Transform(l.location::geometry, 3857),
+                   bounds.geom, 4096, 64, true
+               ) AS geom
+        FROM located l
+        CROSS JOIN bounds
+        WHERE l.location IS NOT NULL
+          AND ST_Intersects(l.location::geometry, bounds.geom4326)
+        ORDER BY l.detected_at DESC, l.event_id DESC
+        LIMIT 1000
+    )
+    SELECT ST_AsMVT(features.*, 'network_outage_events', 4096, 'geom') FROM features"#
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {
