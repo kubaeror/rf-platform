@@ -13,6 +13,7 @@ use worker_runtime::network_refs::ImportIssue;
 use worker_runtime::network_routing::{
     MIN_EDGE_COLLECTORS, RoutingAsnRow, RoutingImportBatch, RoutingImportFormat,
     RoutingImportOptions, import_routing, parse_routing_csv, parse_routing_json,
+    record_failed_routing_run,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -28,6 +29,14 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+fn csv_source_sha256(obs: &[u8], edges: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(obs);
+    hasher.update([0u8]);
+    hasher.update(edges);
+    hex::encode(hasher.finalize())
 }
 
 fn codes(issues: &[ImportIssue]) -> Vec<&str> {
@@ -255,7 +264,6 @@ fn csv_validates_asn_prefix_path_origin_collector_time_and_edges() {
     let long_path = vec!["64500"; 65].join(" ");
     for (path, code) in [
         (long_path.as_str(), "invalid_as_path"),
-        ("", "invalid_as_path"),
         ("64500 0", "invalid_as_path"),
         ("64500 nope", "invalid_as_path"),
     ] {
@@ -272,17 +280,17 @@ fn csv_validates_asn_prefix_path_origin_collector_time_and_edges() {
         assert!(codes(&issues).contains(&code), "{path}: {issues:?}");
     }
 
-    let csv = row(
-        "route-views2",
-        "64500",
-        "203.0.113.0/24",
-        "64599",
-        "64500 64501",
-        "2026-12-18T12:00:00Z",
+    let exact_64_path = vec!["64500"; 64].join(" ");
+    let accepted_csv = format!(
+        "{header}route-views2,64500,203.0.113.0/24,64599,,2026-12-18T12:00:00Z\nroute-views2,64500,198.51.100.0/24,64500,{exact_64_path},2026-12-18T12:05:00Z\n"
     );
-    let (batch, issues) = parse_routing_csv(csv.as_bytes(), None).unwrap();
-    assert!(batch.observations.is_empty());
-    assert_eq!(codes(&issues), vec!["origin_in_path"]);
+    let (batch, issues) = parse_routing_csv(accepted_csv.as_bytes(), None).unwrap();
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(batch.observations.len(), 2);
+    assert!(batch.observations[0].as_path.is_empty());
+    assert_eq!(batch.observations[0].origin_asn, Some(64599));
+    assert_eq!(batch.observations[1].as_path.len(), 64);
+    assert_eq!(batch.observations[1].origin_asn, Some(64500));
 
     let bad_collector = "a".repeat(33);
     for collector in [bad_collector.as_str(), "", "rrc00 bad", "rrc00;drop"] {
@@ -356,14 +364,6 @@ fn json_validates_rows_and_shapes_without_leaking_values() {
                 "origin_asn": 64500,
                 "as_path": [64500],
                 "observed_at": "bad-time"
-            },
-            {
-                "collector": "rrc00",
-                "peer_asn": 64500,
-                "prefix": "203.0.113.0/24",
-                "origin_asn": 64599,
-                "as_path": [64500],
-                "observed_at": "2026-12-18T12:00:00Z"
             }
         ],
         "edges": [
@@ -396,7 +396,6 @@ fn json_validates_rows_and_shapes_without_leaking_values() {
         "invalid_collector",
         "invalid_prefix",
         "invalid_observed_at",
-        "origin_in_path",
         "invalid_edge",
         "invalid_relationship",
         "invalid_collectors_count",
@@ -423,6 +422,45 @@ fn json_validates_rows_and_shapes_without_leaking_values() {
             .expect("missing name allowed");
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(with_fallback.asns[0].name, "AS64500");
+}
+
+#[test]
+fn json_allows_empty_and_exact_64_as_paths_and_off_path_origin() {
+    let exact_64 = vec![64500; 64];
+    let payload = json!({
+        "observations": [
+            {
+                "collector": "rrc00",
+                "peer_asn": 64500,
+                "prefix": "203.0.113.0/24",
+                "origin_asn": 64599,
+                "as_path": [],
+                "observed_at": "2026-12-18T12:00:00Z"
+            },
+            {
+                "collector": "rrc00",
+                "peer_asn": 64500,
+                "prefix": "198.51.100.0/24",
+                "origin_asn": 64500,
+                "as_path": exact_64,
+                "observed_at": "2026-12-18T12:05:00Z"
+            }
+        ],
+        "edges": []
+    });
+    let (batch, issues) =
+        parse_routing_json(&serde_json::to_vec(&payload).unwrap()).expect("valid paths");
+    assert!(issues.is_empty(), "{issues:?}");
+    assert_eq!(batch.observations.len(), 2);
+    assert!(batch.observations[0].as_path.is_empty());
+    assert_eq!(batch.observations[0].origin_asn, Some(64599));
+    assert_eq!(batch.observations[1].as_path.len(), 64);
+    assert!(
+        batch.observations[1]
+            .as_path
+            .iter()
+            .all(|asn| *asn == 64500)
+    );
 }
 
 async fn count(pool: &PgPool, table: &str) -> i64 {
@@ -739,10 +777,36 @@ async fn routeviews_json_import_writes_tables_audit_and_soft_deletes_only_own_ro
     assert_eq!(run.6, "SUCCEEDED");
     assert_eq!(run.7, None);
     assert!(run.8.is_some());
+    let (started_at, finished_at): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT started_at, finished_at FROM network_import_runs
+         WHERE source_key = 'ROUTEVIEWS' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let finished_at = finished_at.expect("successful run has finished_at");
+    assert!(
+        finished_at >= started_at,
+        "audit finished_at {finished_at} must not precede started_at {started_at}"
+    );
     assert_eq!(routing_counts(&pool).await, [3, 2, 1, 2, 1]);
     assert_eq!(untouched_counts(&pool).await, untouched_before);
 
     seed_other_source_rows(&pool).await;
+    for table in [
+        "network_asns",
+        "network_prefixes",
+        "network_peering_edges",
+        "network_routing_observations",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET fetched_at = now() + interval '1 hour'
+             WHERE source_key = 'ROUTEVIEWS'"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     let second = json!({
         "asns": [
             {"asn": 64500, "name": "Synthetic Transit Alpha", "country_code": "PL"},
@@ -828,6 +892,18 @@ async fn routeviews_json_import_writes_tables_audit_and_soft_deletes_only_own_ro
     assert_eq!(run2.0.as_deref(), Some(sha256_hex(&second_bytes).as_str()));
     assert_eq!(run2.1, json!({"asns": 2, "observations": 1, "edges": 0}));
     assert_eq!(run2.2, "SUCCEEDED");
+    let (run2_started, run2_finished): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT started_at, finished_at FROM network_import_runs
+         WHERE source_key = 'ROUTEVIEWS' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let run2_finished = run2_finished.expect("second run finished_at");
+    assert!(
+        run2_finished >= run2_started,
+        "second audit finished_at {run2_finished} must not precede started_at {run2_started}"
+    );
     let total_runs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM network_import_runs WHERE source_key='ROUTEVIEWS'",
     )
@@ -901,12 +977,101 @@ async fn routeviews_csv_import_with_edges_records_sha_and_counts(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(run.0.as_deref(), Some(sha256_hex(&obs).as_str()));
+    let expected_sha = csv_source_sha256(&obs, &edges);
+    assert_ne!(expected_sha, sha256_hex(&obs));
+    assert_eq!(run.0.as_deref(), Some(expected_sha.as_str()));
     assert_eq!(run.1, json!({"asns": 3, "observations": 2, "edges": 2}));
     assert_eq!(run.2, "SUCCEEDED");
     assert_eq!(run.3, "ROUTING");
     assert_eq!(routing_counts(&pool).await, [3, 2, 2, 2, 1]);
     assert_eq!(untouched_counts(&pool).await, untouched_before);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn fallback_asn_name_preserves_curated_name(pool: PgPool) {
+    sqlx::query(
+        "INSERT INTO network_asns
+             (asn, name, normalized_name, country_code, source_key, fetched_at, active)
+         VALUES (64500, 'Curated Network Operator', 'curated network operator', 'PL',
+                 'ROUTEVIEWS', now() - interval '1 day', true)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let obs = fixture("routeviews_observations.csv");
+    let (batch, issues) = parse_routing_csv(&obs, None).expect("parse csv");
+    assert!(issues.is_empty());
+    let summary = import_routing(
+        &pool,
+        RoutingImportOptions {
+            source_key: "ROUTEVIEWS",
+            format: RoutingImportFormat::Csv,
+            dataset_name: "curated-asn-name",
+            dataset_version: None,
+            dry_run: false,
+        },
+        &batch,
+    )
+    .await
+    .expect("csv import");
+    assert_eq!(summary.accepted, 2);
+    let rows: Vec<(i64, String, String, bool)> = sqlx::query_as(
+        "SELECT asn, name, normalized_name, active FROM network_asns
+         WHERE source_key = 'ROUTEVIEWS' ORDER BY asn",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                64500,
+                "Curated Network Operator".to_string(),
+                "curated network operator".to_string(),
+                true
+            ),
+            (64501, "AS64501".to_string(), "as64501".to_string(), true),
+            (64502, "AS64502".to_string(), "as64502".to_string(), true),
+        ]
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn failed_routing_audit_redacts_urls_emails_and_secrets(pool: PgPool) {
+    let sha = "a".repeat(64);
+    record_failed_routing_run(
+        &pool,
+        json_options("ROUTEVIEWS", "redact-audit", None, false),
+        Some(&sha),
+        "failed at https://secret.example/path mail leak@example.invalid password=hunter2 token=tok123 apikey=key987 secret=s3cr3t ok",
+    )
+    .await
+    .expect("record failed run");
+    let (error, started_at, finished_at): (Option<String>, DateTime<Utc>, Option<DateTime<Utc>>) =
+        sqlx::query_as(
+            "SELECT error, started_at, finished_at FROM network_import_runs
+             WHERE source_key = 'ROUTEVIEWS'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let error = error.expect("failed run error");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(error.contains("ok"), "{error}");
+    for forbidden in [
+        "https://secret.example/path",
+        "leak@example.invalid",
+        "hunter2",
+        "tok123",
+        "key987",
+        "s3cr3t",
+    ] {
+        assert!(!error.contains(forbidden), "leaked {forbidden}: {error}");
+    }
+    assert!(finished_at.is_some_and(|finished| finished >= started_at));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -1177,6 +1342,61 @@ async fn test_database_url(pool: &PgPool) -> String {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
+async fn cli_csv_with_edges_file_imports_and_hashes_primary_and_edges(pool: PgPool) {
+    let database_url = test_database_url(&pool).await;
+    let binary = env!("CARGO_BIN_EXE_network-routing-import");
+    let obs_path = fixture_path("routeviews_observations.csv");
+    let edges_path = fixture_path("routeviews_edges.csv");
+    let obs = fixture("routeviews_observations.csv");
+    let edges = fixture("routeviews_edges.csv");
+    let output = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "ROUTEVIEWS",
+            "--format",
+            "csv",
+            "--file",
+            obs_path.to_str().unwrap(),
+            "--edges-file",
+            edges_path.to_str().unwrap(),
+            "--dataset-name",
+            "cli-csv-edges",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["accepted"], 4);
+    assert_eq!(summary["rejected"], 0);
+    let run: (
+        Option<String>,
+        Value,
+        String,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+    ) = sqlx::query_as(
+        "SELECT file_sha256::text, record_counts, status, started_at, finished_at
+         FROM network_import_runs WHERE source_key = 'ROUTEVIEWS'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let expected = csv_source_sha256(&obs, &edges);
+    assert_eq!(run.0.as_deref(), Some(expected.as_str()));
+    assert_ne!(run.0.as_deref(), Some(sha256_hex(&obs).as_str()));
+    assert_eq!(run.1, json!({"asns": 3, "observations": 2, "edges": 2}));
+    assert_eq!(run.2, "SUCCEEDED");
+    assert!(run.4.is_some_and(|finished| finished >= run.3));
+    assert_eq!(routing_counts(&pool).await, [3, 2, 2, 2, 1]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
 async fn cli_validation_failure_budget_and_gate_exit_codes_without_sensitive_leaks(pool: PgPool) {
     let database_url = test_database_url(&pool).await;
     let binary = env!("CARGO_BIN_EXE_network-routing-import");
@@ -1284,6 +1504,114 @@ async fn cli_validation_failure_budget_and_gate_exit_codes_without_sensitive_lea
     assert_eq!(summary["rejected"], 0);
     assert_eq!(routing_counts(&pool).await, counts_before_dry);
 
+    let missing_dry = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "NO_SUCH_ROUTING",
+            "--format",
+            "json",
+            "--file",
+            valid_path.to_str().unwrap(),
+            "--dataset-name",
+            "cli-dry-missing",
+            "--dry-run",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .output()
+        .unwrap();
+    assert_eq!(missing_dry.status.code(), Some(1));
+    let missing_stderr = String::from_utf8_lossy(&missing_dry.stderr);
+    assert!(
+        missing_stderr.contains("source not found: NO_SUCH_ROUTING"),
+        "{missing_stderr}"
+    );
+    assert_eq!(routing_counts(&pool).await, counts_before_dry);
+
+    let empty_dataset = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "RIPE_RIS",
+            "--format",
+            "json",
+            "--file",
+            valid_path.to_str().unwrap(),
+            "--dataset-name",
+            "   ",
+            "--dry-run",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .output()
+        .unwrap();
+    assert_eq!(empty_dataset.status.code(), Some(1));
+    let dataset_stderr = String::from_utf8_lossy(&empty_dataset.stderr);
+    assert!(
+        dataset_stderr.contains("dataset_name must not be empty"),
+        "{dataset_stderr}"
+    );
+    assert_eq!(routing_counts(&pool).await, counts_before_dry);
+
+    let invalid_rows_path = dir.path().join("invalid-rows.csv");
+    std::fs::write(
+        &invalid_rows_path,
+        "collector,peer_asn,prefix,origin_asn,as_path,observed_at\n\
+         route-views2,64500,203.0.113.1/24,64500,64500,2026-12-18T12:00:00Z\n",
+    )
+    .unwrap();
+    let invalid_dry = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "RIPE_RIS",
+            "--format",
+            "csv",
+            "--file",
+            invalid_rows_path.to_str().unwrap(),
+            "--dataset-name",
+            "cli-dry-invalid-row",
+            "--dry-run",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .output()
+        .unwrap();
+    assert!(invalid_dry.status.success());
+    let invalid_summary: Value = serde_json::from_slice(&invalid_dry.stdout).unwrap();
+    assert_eq!(invalid_summary["rejected"], 1);
+    assert_eq!(invalid_summary["errors"][0]["code"], "invalid_prefix");
+    assert_eq!(routing_counts(&pool).await, counts_before_dry);
+
+    let forbidden_path = dir.path().join("forbidden.csv");
+    std::fs::write(
+        &forbidden_path,
+        "collector,peer_asn,prefix,origin_asn,as_path,observed_at,peer_ip\n\
+         route-views2,64500,203.0.113.0/24,64500,64500,2026-12-18T12:00:00Z,192.0.2.99\n",
+    )
+    .unwrap();
+    let forbidden_dry = std::process::Command::new(binary)
+        .args([
+            "--source",
+            "RIPE_RIS",
+            "--format",
+            "csv",
+            "--file",
+            forbidden_path.to_str().unwrap(),
+            "--dataset-name",
+            "cli-dry-forbidden",
+            "--dry-run",
+        ])
+        .env("DATABASE_URL", &database_url)
+        .output()
+        .unwrap();
+    assert_eq!(forbidden_dry.status.code(), Some(1));
+    let forbidden_stderr = String::from_utf8_lossy(&forbidden_dry.stderr);
+    assert!(
+        forbidden_stderr.contains("forbidden_field"),
+        "{forbidden_stderr}"
+    );
+    assert!(
+        !forbidden_stderr.contains("192.0.2.99"),
+        "{forbidden_stderr}"
+    );
+    assert_eq!(routing_counts(&pool).await, counts_before_dry);
+
     let blocked = std::process::Command::new(binary)
         .args([
             "--source",
@@ -1336,7 +1664,7 @@ async fn cli_validation_failure_budget_and_gate_exit_codes_without_sensitive_lea
 }
 
 #[test]
-fn cli_binary_help_version_and_dry_run_without_database() {
+fn cli_binary_help_version_and_dry_run_validates_dataset_name_without_database() {
     let binary = env!("CARGO_BIN_EXE_network-routing-import");
     let version = std::process::Command::new(binary)
         .arg("--version")
@@ -1397,7 +1725,7 @@ fn cli_binary_help_version_and_dry_run_without_database() {
     }
 
     let valid_path = fixture_path("routeviews_import.json");
-    let dry = std::process::Command::new(binary)
+    let empty_dataset = std::process::Command::new(binary)
         .args([
             "--source",
             "RIPE_RIS",
@@ -1406,73 +1734,16 @@ fn cli_binary_help_version_and_dry_run_without_database() {
             "--file",
             valid_path.to_str().unwrap(),
             "--dataset-name",
-            "dry-no-db",
+            "   ",
             "--dry-run",
         ])
         .env_remove("DATABASE_URL")
         .output()
         .unwrap();
+    assert_eq!(empty_dataset.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&empty_dataset.stderr);
     assert!(
-        dry.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&dry.stderr)
+        stderr.contains("dataset_name must not be empty"),
+        "{stderr}"
     );
-    let summary: Value = serde_json::from_slice(&dry.stdout).unwrap();
-    assert_eq!(summary["accepted"], 5);
-    assert_eq!(summary["rejected"], 0);
-
-    let dir = tempfile::tempdir().unwrap();
-    let forbidden_path = dir.path().join("forbidden.csv");
-    std::fs::write(
-        &forbidden_path,
-        "collector,peer_asn,prefix,origin_asn,as_path,observed_at,peer_ip\n\
-         route-views2,64500,203.0.113.0/24,64500,64500,2026-12-18T12:00:00Z,192.0.2.99\n",
-    )
-    .unwrap();
-    let forbidden = std::process::Command::new(binary)
-        .args([
-            "--source",
-            "RIPE_RIS",
-            "--format",
-            "csv",
-            "--file",
-            forbidden_path.to_str().unwrap(),
-            "--dataset-name",
-            "dry-forbidden",
-            "--dry-run",
-        ])
-        .env_remove("DATABASE_URL")
-        .output()
-        .unwrap();
-    assert_eq!(forbidden.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&forbidden.stderr);
-    assert!(stderr.contains("forbidden_field"), "{stderr}");
-    assert!(!stderr.contains("192.0.2.99"), "{stderr}");
-
-    let invalid_rows_path = dir.path().join("invalid-rows.csv");
-    std::fs::write(
-        &invalid_rows_path,
-        "collector,peer_asn,prefix,origin_asn,as_path,observed_at\n\
-         route-views2,64500,203.0.113.1/24,64500,64500,2026-12-18T12:00:00Z\n",
-    )
-    .unwrap();
-    let invalid_rows = std::process::Command::new(binary)
-        .args([
-            "--source",
-            "RIPE_RIS",
-            "--format",
-            "csv",
-            "--file",
-            invalid_rows_path.to_str().unwrap(),
-            "--dataset-name",
-            "dry-invalid-row",
-            "--dry-run",
-        ])
-        .env_remove("DATABASE_URL")
-        .output()
-        .unwrap();
-    assert!(invalid_rows.status.success());
-    let summary: Value = serde_json::from_slice(&invalid_rows.stdout).unwrap();
-    assert_eq!(summary["rejected"], 1);
-    assert_eq!(summary["errors"][0]["code"], "invalid_prefix");
 }

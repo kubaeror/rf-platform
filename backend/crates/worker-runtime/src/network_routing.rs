@@ -6,7 +6,7 @@
 //! allowlisted fields are parsed: collector identifiers and peer ASNs, never
 //! peer IP addresses, next hops, raw MRT/records, or contacts.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Mutex, OnceLock};
 
@@ -98,7 +98,11 @@ type RowResult<T> = std::result::Result<T, (&'static str, &'static str)>;
 type CsvRecordResult = std::result::Result<csv::StringRecord, ()>;
 type CsvColumns = HashMap<String, usize>;
 
-static BATCH_SOURCE_HASHES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+const MAX_PENDING_SOURCE_HASHES: usize = 256;
+
+type PendingSourceHash = (String, String);
+
+static PENDING_SOURCE_HASHES: OnceLock<Mutex<VecDeque<PendingSourceHash>>> = OnceLock::new();
 
 fn issue(row: Option<usize>, code: &str, message: &str) -> ImportIssue {
     ImportIssue {
@@ -112,31 +116,59 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn batch_fingerprint(batch: &RoutingImportBatch) -> String {
-    let bytes = serde_json::to_vec(batch).unwrap_or_default();
-    sha256_hex(&bytes)
-}
-
-fn remember_source_hash(batch: &RoutingImportBatch, bytes: &[u8]) {
-    let key = batch_fingerprint(batch);
-    if let Ok(mut map) = BATCH_SOURCE_HASHES
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-    {
-        if map.len() >= 128 {
-            map.clear();
-        }
-        map.insert(key, sha256_hex(bytes));
+/// Source hash for an import: a single file is hashed directly; CSV edges are
+/// domain-separated with a NUL byte between the primary and edges payloads.
+pub fn routing_source_sha256(primary: &[u8], edges: Option<&[u8]>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(primary);
+    if let Some(edges) = edges {
+        hasher.update([0u8]);
+        hasher.update(edges);
     }
+    hex::encode(hasher.finalize())
 }
 
-fn remembered_source_hash(batch: &RoutingImportBatch) -> Option<String> {
-    let key = batch_fingerprint(batch);
-    BATCH_SOURCE_HASHES
-        .get_or_init(|| Mutex::new(HashMap::new()))
+fn batch_fingerprint(batch: &RoutingImportBatch) -> Result<String> {
+    let bytes = serde_json::to_vec(batch)
+        .map_err(|_| anyhow!("cannot serialize routing batch for source fingerprint"))?;
+    Ok(sha256_hex(&bytes))
+}
+
+fn remember_source_hash(batch: &RoutingImportBatch, source_hash: String) -> Result<()> {
+    let key = batch_fingerprint(batch)?;
+    let mut pending = PENDING_SOURCE_HASHES
+        .get_or_init(|| Mutex::new(VecDeque::new()))
         .lock()
-        .ok()
-        .and_then(|map| map.get(&key).cloned())
+        .map_err(|_| anyhow!("pending routing source hash lock is poisoned"))?;
+    if pending.len() >= MAX_PENDING_SOURCE_HASHES {
+        pending.pop_front();
+    }
+    pending.push_back((key, source_hash));
+    Ok(())
+}
+
+fn take_remembered_source_hash(batch: &RoutingImportBatch) -> Result<Option<String>> {
+    let key = batch_fingerprint(batch)?;
+    let mut pending = PENDING_SOURCE_HASHES
+        .get_or_init(|| Mutex::new(VecDeque::new()))
+        .lock()
+        .map_err(|_| anyhow!("pending routing source hash lock is poisoned"))?;
+    let matching: Vec<usize> = pending
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (fingerprint, _))| (fingerprint == &key).then_some(index))
+        .collect();
+    let Some(first_index) = matching.first().copied() else {
+        return Ok(None);
+    };
+    let hash = pending[first_index].1.clone();
+    if matching.iter().any(|index| pending[*index].1 != hash) {
+        bail!(
+            "ambiguous_source_hash: multiple parsed inputs share this batch; use import_routing_with_bytes"
+        );
+    }
+    pending.remove(first_index);
+    Ok(Some(hash))
 }
 
 fn valid_asn(value: i64) -> bool {
@@ -237,7 +269,7 @@ fn parse_edge_date(raw: &str) -> Option<NaiveDate> {
 
 fn parse_csv_as_path(raw: &str) -> std::result::Result<Vec<i64>, ()> {
     let parts: Vec<&str> = raw.split_whitespace().collect();
-    if parts.is_empty() || parts.len() > MAX_AS_PATH_LEN {
+    if parts.len() > MAX_AS_PATH_LEN {
         return Err(());
     }
     let mut path = Vec::with_capacity(parts.len());
@@ -323,13 +355,12 @@ fn parse_observation_csv_record(
             "origin_asn must be an ASN between 1 and 4294967295",
         ))?)
     };
-    let as_path = parse_csv_as_path(csv_field(record, columns, "as_path"))
-        .map_err(|_| ("invalid_as_path", "as_path must contain 1-64 valid ASNs"))?;
-    if let Some(origin) = origin_asn
-        && !as_path.contains(&origin)
-    {
-        return Err(("origin_in_path", "origin_asn must be present in as_path"));
-    }
+    let as_path = parse_csv_as_path(csv_field(record, columns, "as_path")).map_err(|_| {
+        (
+            "invalid_as_path",
+            "as_path must contain at most 64 valid ASNs",
+        )
+    })?;
     let observed_at = parse_observed_at(csv_field(record, columns, "observed_at")).ok_or((
         "invalid_observed_at",
         "observed_at must be an RFC3339 timestamp",
@@ -436,7 +467,7 @@ pub fn parse_routing_csv(
         observations,
         edges,
     };
-    remember_source_hash(&batch, obs_csv);
+    remember_source_hash(&batch, routing_source_sha256(obs_csv, edges_csv))?;
     Ok((batch, issues))
 }
 
@@ -563,20 +594,17 @@ fn parse_json_observation_entry(
     let mut as_path = None;
     match object.get("as_path").and_then(Value::as_array) {
         Some(values)
-            if !values.is_empty()
-                && values.len() <= MAX_AS_PATH_LEN
+            if values.len() <= MAX_AS_PATH_LEN
                 && values
                     .iter()
                     .all(|item| item.as_i64().is_some_and(valid_asn)) =>
         {
             as_path = Some(values.iter().filter_map(Value::as_i64).collect::<Vec<_>>());
         }
-        _ => errors.push(("invalid_as_path", "as_path must contain 1-64 valid ASNs")),
-    }
-    if let (Some(origin), Some(path)) = (origin_asn, as_path.as_ref())
-        && !path.contains(&origin)
-    {
-        errors.push(("origin_in_path", "origin_asn must be present in as_path"));
+        _ => errors.push((
+            "invalid_as_path",
+            "as_path must contain at most 64 valid ASNs",
+        )),
     }
 
     let observed_at = match object.get("observed_at").and_then(Value::as_str) {
@@ -760,7 +788,7 @@ pub fn parse_routing_json(bytes: &[u8]) -> Result<(RoutingImportBatch, Vec<Impor
         observations,
         edges,
     };
-    remember_source_hash(&batch, bytes);
+    remember_source_hash(&batch, routing_source_sha256(bytes, None))?;
     Ok((batch, issues))
 }
 
@@ -789,19 +817,16 @@ fn validate_batch(batch: &RoutingImportBatch) -> Result<()> {
         if parse_cidr(&observation.prefix).is_none() {
             bail!("invalid_prefix: prefix must be a valid CIDR without host bits");
         }
-        if observation.as_path.is_empty() || observation.as_path.len() > MAX_AS_PATH_LEN {
-            bail!("invalid_as_path: as_path must contain 1-64 valid ASNs");
+        if observation.as_path.len() > MAX_AS_PATH_LEN {
+            bail!("invalid_as_path: as_path must contain at most 64 valid ASNs");
         }
         if !observation.as_path.iter().all(|asn| valid_asn(*asn)) {
-            bail!("invalid_as_path: as_path must contain 1-64 valid ASNs");
+            bail!("invalid_as_path: as_path must contain at most 64 valid ASNs");
         }
-        if let Some(origin) = observation.origin_asn {
-            if !valid_asn(origin) {
-                bail!("invalid_asn: origin_asn must be between 1 and 4294967295");
-            }
-            if !observation.as_path.contains(&origin) {
-                bail!("origin_in_path: origin_asn must be present in as_path");
-            }
+        if let Some(origin) = observation.origin_asn
+            && !valid_asn(origin)
+        {
+            bail!("invalid_asn: origin_asn must be between 1 and 4294967295");
         }
     }
     for edge in &batch.edges {
@@ -828,7 +853,8 @@ fn batch_row_count(batch: &RoutingImportBatch) -> usize {
 }
 
 fn sanitize_error(raw: &str) -> String {
-    raw.chars()
+    let cleaned: String = raw
+        .chars()
         .map(|character| {
             if character.is_control() {
                 ' '
@@ -836,15 +862,65 @@ fn sanitize_error(raw: &str) -> String {
                 character
             }
         })
-        .take(500)
-        .collect()
+        .collect();
+    let redacted = cleaned
+        .split_whitespace()
+        .map(|token| {
+            let lower = token.to_ascii_lowercase();
+            let sensitive = token.contains('@')
+                || lower.contains("://")
+                || lower.contains("password=")
+                || lower.contains("passwd=")
+                || lower.contains("secret=")
+                || lower.contains("token=")
+                || lower.contains("apikey=");
+            if sensitive { "[redacted]" } else { token }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    redacted.chars().take(500).collect()
 }
 
-fn validate_dataset_name(name: &str) -> Result<()> {
+pub fn validate_routing_dataset_name(name: &str) -> Result<()> {
     if name.trim().is_empty() {
         bail!("dataset_name must not be empty");
     }
     Ok(())
+}
+
+/// Checks that the source exists and, for writes, is approved+enabled(+consent).
+/// Dry runs allow pending/disabled sources but still reject missing sources.
+pub async fn check_routing_import_source(
+    pool: &PgPool,
+    source_key: &str,
+    dry_run: bool,
+) -> Result<SourceGate> {
+    let gate = check_routing_source_gate(pool, source_key).await?;
+    if gate == SourceGate::NotFound {
+        bail!("source not found: {source_key}");
+    }
+    if !dry_run && gate != SourceGate::Approved {
+        bail!("source gate blocked: {source_key}");
+    }
+    Ok(gate)
+}
+
+async fn prepare_routing_import(
+    pool: &PgPool,
+    options: RoutingImportOptions<'_>,
+    batch: &RoutingImportBatch,
+) -> Result<Option<ImportSummary>> {
+    validate_routing_dataset_name(options.dataset_name)?;
+    validate_batch(batch)?;
+    check_routing_import_source(pool, options.source_key, options.dry_run).await?;
+    if options.dry_run {
+        Ok(Some(ImportSummary {
+            accepted: batch_row_count(batch),
+            ..Default::default()
+        }))
+    } else {
+        Ok(None)
+    }
 }
 
 pub async fn import_routing(
@@ -852,25 +928,31 @@ pub async fn import_routing(
     options: RoutingImportOptions<'_>,
     batch: &RoutingImportBatch,
 ) -> Result<ImportSummary> {
-    validate_dataset_name(options.dataset_name)?;
-    validate_batch(batch)?;
-    let gate = check_routing_source_gate(pool, options.source_key).await?;
-    if gate == SourceGate::NotFound {
-        bail!("source not found: {}", options.source_key);
+    if let Some(summary) = prepare_routing_import(pool, options, batch).await? {
+        return Ok(summary);
     }
-    if !options.dry_run && gate != SourceGate::Approved {
-        bail!("source gate blocked: {}", options.source_key);
+    let sha256 = match take_remembered_source_hash(batch)? {
+        Some(hash) => hash,
+        None => {
+            let bytes = serde_json::to_vec(batch)
+                .map_err(|_| anyhow!("cannot serialize routing batch for audit hash"))?;
+            sha256_hex(&bytes)
+        }
+    };
+    import_routing_internal(pool, options, batch, &sha256).await
+}
+
+pub async fn import_routing_with_source_bytes(
+    pool: &PgPool,
+    options: RoutingImportOptions<'_>,
+    batch: &RoutingImportBatch,
+    primary_bytes: &[u8],
+    edges_bytes: Option<&[u8]>,
+) -> Result<ImportSummary> {
+    if let Some(summary) = prepare_routing_import(pool, options, batch).await? {
+        return Ok(summary);
     }
-    if options.dry_run {
-        return Ok(ImportSummary {
-            accepted: batch_row_count(batch),
-            ..Default::default()
-        });
-    }
-    let sha256 = remembered_source_hash(batch).unwrap_or_else(|| {
-        let bytes = serde_json::to_vec(batch).unwrap_or_default();
-        sha256_hex(&bytes)
-    });
+    let sha256 = routing_source_sha256(primary_bytes, edges_bytes);
     import_routing_internal(pool, options, batch, &sha256).await
 }
 
@@ -880,23 +962,7 @@ pub async fn import_routing_with_bytes(
     batch: &RoutingImportBatch,
     bytes: &[u8],
 ) -> Result<ImportSummary> {
-    validate_dataset_name(options.dataset_name)?;
-    validate_batch(batch)?;
-    let gate = check_routing_source_gate(pool, options.source_key).await?;
-    if gate == SourceGate::NotFound {
-        bail!("source not found: {}", options.source_key);
-    }
-    if !options.dry_run && gate != SourceGate::Approved {
-        bail!("source gate blocked: {}", options.source_key);
-    }
-    if options.dry_run {
-        return Ok(ImportSummary {
-            accepted: batch_row_count(batch),
-            ..Default::default()
-        });
-    }
-    let sha256 = sha256_hex(bytes);
-    import_routing_internal(pool, options, batch, &sha256).await
+    import_routing_with_source_bytes(pool, options, batch, bytes, None).await
 }
 
 async fn import_routing_internal(
@@ -906,8 +972,8 @@ async fn import_routing_internal(
     file_sha256: &str,
 ) -> Result<ImportSummary> {
     let mut tx = pool.begin().await?;
-    let run_started_at: DateTime<Utc> = sqlx::query_scalar(
-        "SELECT GREATEST(
+    let (audit_started_at, fetched_at): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT now(), GREATEST(
              now(),
              COALESCE((SELECT max(fetched_at) FROM network_asns WHERE source_key = $1), now()),
              COALESCE((SELECT max(fetched_at) FROM network_prefixes WHERE source_key = $1), now()),
@@ -930,16 +996,17 @@ async fn import_routing_internal(
     .bind(options.dataset_name)
     .bind(options.dataset_version)
     .bind(file_sha256)
-    .bind(run_started_at)
+    .bind(audit_started_at)
     .fetch_one(&mut *tx)
     .await?;
 
-    let result = write_routing_batch(&mut tx, options.source_key, batch, run_started_at).await;
+    let result = write_routing_batch(&mut tx, options.source_key, batch, fetched_at).await;
     match result {
         Ok((summary, record_counts)) => {
             sqlx::query(
                 "UPDATE network_import_runs
-                 SET status = 'SUCCEEDED', record_counts = $2, finished_at = now()
+                 SET status = 'SUCCEEDED', record_counts = $2,
+                     finished_at = GREATEST(clock_timestamp(), started_at)
                  WHERE id = $1",
             )
             .bind(run_id)
@@ -971,7 +1038,8 @@ pub async fn record_failed_routing_run(
         "INSERT INTO network_import_runs
              (source_key, import_kind, dataset_name, dataset_version,
               file_sha256, record_counts, status, error, started_at, finished_at)
-         VALUES ($1, 'ROUTING', $2, $3, $4, '{}'::jsonb, 'FAILED', $5, now(), now())",
+         VALUES ($1, 'ROUTING', $2, $3, $4, '{}'::jsonb, 'FAILED', $5,
+                 now(), GREATEST(clock_timestamp(), now()))",
     )
     .bind(options.source_key)
     .bind(options.dataset_name)
@@ -1038,8 +1106,18 @@ async fn write_routing_batch(
                       ORDER BY active DESC, id LIMIT 1),
                      $4, $5, true)
              ON CONFLICT (asn) DO UPDATE SET
-                 name = EXCLUDED.name,
-                 normalized_name = EXCLUDED.normalized_name,
+                 name = CASE
+                     WHEN EXCLUDED.name ~ '^AS[0-9]+$'
+                          AND network_asns.name !~ '^AS[0-9]+$'
+                     THEN network_asns.name
+                     ELSE EXCLUDED.name
+                 END,
+                 normalized_name = CASE
+                     WHEN EXCLUDED.name ~ '^AS[0-9]+$'
+                          AND network_asns.name !~ '^AS[0-9]+$'
+                     THEN network_asns.normalized_name
+                     ELSE EXCLUDED.normalized_name
+                 END,
                  country_code = EXCLUDED.country_code,
                  operator_id = EXCLUDED.operator_id,
                  source_key = EXCLUDED.source_key,
@@ -1209,4 +1287,77 @@ async fn write_routing_batch(
         "edges": batch.edges.len(),
     });
     Ok((summary, record_counts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_error_redacts_urls_emails_and_secret_tokens() {
+        let sanitized = sanitize_error(
+            "failed\nhttps://secret.example/path leak@example.invalid password=hunter2 passwd=pw token=tok123 apikey=key987 secret=s3cr3t ok",
+        );
+        assert!(sanitized.contains("[redacted]"));
+        assert!(sanitized.contains("ok"));
+        for forbidden in [
+            "https://secret.example/path",
+            "leak@example.invalid",
+            "hunter2",
+            "pw",
+            "tok123",
+            "key987",
+            "s3cr3t",
+            "\n",
+        ] {
+            assert!(
+                !sanitized.contains(forbidden),
+                "leaked {forbidden}: {sanitized}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_error_truncates_to_500_characters() {
+        let sanitized = sanitize_error(&"a".repeat(700));
+        assert_eq!(sanitized.len(), 500);
+    }
+
+    #[test]
+    fn routing_source_hash_separates_edges_from_primary_bytes() {
+        let primary = b"collector,peer_asn,prefix,origin_asn,as_path,observed_at\n";
+        let edges = b"from_asn,to_asn,relationship,collectors_count,observed_at\n";
+        assert_eq!(routing_source_sha256(primary, None), sha256_hex(primary));
+        let combined = routing_source_sha256(primary, Some(edges));
+        assert_ne!(combined, sha256_hex(primary));
+        assert_eq!(combined.len(), 64);
+    }
+
+    #[test]
+    fn remembered_source_hashes_are_consumed_and_ambiguous_inputs_fail() {
+        let batch = RoutingImportBatch::default();
+        let first = "a".repeat(64);
+        remember_source_hash(&batch, first.clone()).expect("remember hash");
+        assert_eq!(
+            take_remembered_source_hash(&batch).expect("take hash"),
+            Some(first)
+        );
+        assert_eq!(
+            take_remembered_source_hash(&batch).expect("consumed hash"),
+            None
+        );
+
+        remember_source_hash(&batch, "b".repeat(64)).expect("remember first");
+        remember_source_hash(&batch, "c".repeat(64)).expect("remember second");
+        let error = take_remembered_source_hash(&batch).expect_err("ambiguous inputs");
+        assert!(
+            error.to_string().contains("ambiguous_source_hash"),
+            "{error}"
+        );
+        PENDING_SOURCE_HASHES
+            .get_or_init(|| Mutex::new(VecDeque::new()))
+            .lock()
+            .expect("lock pending hashes")
+            .clear();
+    }
 }

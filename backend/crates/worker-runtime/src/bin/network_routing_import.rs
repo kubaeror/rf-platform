@@ -11,10 +11,11 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use worker_runtime::network_refs::{ImportSummary, SourceGate};
+use worker_runtime::network_refs::ImportSummary;
 use worker_runtime::network_routing::{
-    RoutingImportBatch, RoutingImportFormat, RoutingImportOptions, check_routing_source_gate,
-    import_routing_with_bytes, parse_routing_csv, parse_routing_json, record_failed_routing_run,
+    RoutingImportFormat, RoutingImportOptions, check_routing_import_source,
+    import_routing_with_source_bytes, parse_routing_csv, parse_routing_json,
+    record_failed_routing_run, routing_source_sha256, validate_routing_dataset_name,
 };
 
 #[derive(Debug, Parser)]
@@ -75,11 +76,6 @@ async fn main() -> ExitCode {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(bytes))
-}
-
 fn read_file(path: &Path, label: &str) -> Result<Vec<u8>> {
     std::fs::read(path).with_context(|| format!("cannot read {label} {}", path.display()))
 }
@@ -104,28 +100,23 @@ async fn run(cli: Cli) -> Result<ImportSummary> {
     if cli.format == RoutingImportFormat::Json && cli.edges_file.is_some() {
         bail!("edges-file is only supported with csv format");
     }
+    validate_routing_dataset_name(&cli.dataset_name)?;
 
-    let pool = if cli.dry_run {
-        None
-    } else {
-        let database_url = std::env::var("DATABASE_URL")
-            .context("DATABASE_URL must be set for network-routing-import")?;
-        let pool = connect(&database_url).await?;
-        let gate = check_routing_source_gate(&pool, &cli.source).await?;
-        if gate == SourceGate::NotFound {
-            bail!("source not found: {}", cli.source);
-        }
-        if gate != SourceGate::Approved {
-            bail!("source gate blocked: {}", cli.source);
-        }
-        Some(pool)
-    };
+    let database_url = std::env::var("DATABASE_URL")
+        .context("DATABASE_URL must be set for network-routing-import")?;
+    let pool = connect(&database_url).await?;
+    check_routing_import_source(&pool, &cli.source, cli.dry_run).await?;
 
     let bytes = read_file(&cli.file, "input file")?;
     let edges_bytes = match &cli.edges_file {
         Some(path) => Some(read_file(path, "edges file")?),
         None => None,
     };
+    let edges_payload = match cli.format {
+        RoutingImportFormat::Csv => edges_bytes.as_deref(),
+        RoutingImportFormat::Json => None,
+    };
+    let source_sha = routing_source_sha256(&bytes, edges_payload);
 
     let parsed = match cli.format {
         RoutingImportFormat::Csv => parse_routing_csv(&bytes, edges_bytes.as_deref()),
@@ -134,10 +125,14 @@ async fn run(cli: Cli) -> Result<ImportSummary> {
     let (batch, issues) = match parsed {
         Ok(parsed) => parsed,
         Err(error) => {
-            if let Some(pool) = &pool {
-                let sha = sha256_hex(&bytes);
-                let _ =
-                    record_failed_routing_run(pool, options, Some(&sha), &error.to_string()).await;
+            if !cli.dry_run {
+                let _ = record_failed_routing_run(
+                    &pool,
+                    options,
+                    Some(&source_sha),
+                    &error.to_string(),
+                )
+                .await;
             }
             return Err(error);
         }
@@ -157,25 +152,12 @@ async fn run(cli: Cli) -> Result<ImportSummary> {
             .collect::<Vec<_>>()
             .join("; ");
         let error = anyhow!("routing validation failed: {details}");
-        if let Some(pool) = &pool {
-            let sha = sha256_hex(&bytes);
-            let _ = record_failed_routing_run(pool, options, Some(&sha), &error.to_string()).await;
-        }
+        let _ =
+            record_failed_routing_run(&pool, options, Some(&source_sha), &error.to_string()).await;
         return Err(error);
     }
 
-    if cli.dry_run {
-        return Ok(dry_run_summary(&batch));
-    }
-    let pool = pool.expect("non-dry run has a pool");
-    import_routing_with_bytes(&pool, options, &batch, &bytes).await
-}
-
-fn dry_run_summary(batch: &RoutingImportBatch) -> ImportSummary {
-    ImportSummary {
-        accepted: batch.asns.len() + batch.observations.len() + batch.edges.len(),
-        ..Default::default()
-    }
+    import_routing_with_source_bytes(&pool, options, &batch, &bytes, edges_payload).await
 }
 
 #[cfg(test)]
