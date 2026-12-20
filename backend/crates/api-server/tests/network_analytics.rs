@@ -503,3 +503,62 @@ async fn network_analytics_traffic_classes_top_twenty_ordering_and_operator_type
         );
     }
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_analytics_requires_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.249",
+        "network-analytics-consent-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let ip = "198.51.100.249";
+    let _fixtures = seed(&pool).await;
+    set_complete_consent_keys(&state.db, &DATA_SOURCES).await;
+
+    let body = get_json(&app, ANALYTICS, &jar, ip).await;
+    assert_no_forbidden_keys(&body);
+    assert_eq!(body["gated"], false);
+    assert_eq!(body["totals"]["cities"], 2);
+    assert_eq!(body["totals"]["facilities"], 3);
+    assert_eq!(body["totals"]["ixps"], 2);
+    assert_eq!(body["totals"]["operators"], 3);
+    assert_eq!(body["totals"]["declared_ixp_speed_mbps"], 140_000);
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        for key in DATA_SOURCES {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        let body = get_json(&app, ANALYTICS, &jar, ip).await;
+        assert_no_forbidden_keys(&body);
+        assert_eq!(body["gated"], true, "variant {variant}");
+        for field in [
+            "cities",
+            "boundaries",
+            "facilities",
+            "ixps",
+            "operators",
+            "facility_operators",
+            "ixp_members",
+            "declared_ixp_speed_mbps",
+            "operational_ixp_speed_mbps",
+            "declared_ixp_port_count",
+        ] {
+            assert_eq!(body["totals"][field], 0, "{field} variant {variant}");
+        }
+        assert_eq!(body["traffic_classes"], serde_json::json!([]));
+        assert_eq!(body["by_country"], serde_json::json!([]));
+        assert_eq!(body["top_cities"], serde_json::json!([]));
+        for key in ["GEONAMES", "OSM", "PEERINGDB"] {
+            assert_eq!(by_source(&body, key)["data_available"], false, "{key}");
+            assert_eq!(freshness(&body, key)["data_available"], false, "{key}");
+        }
+    }
+}

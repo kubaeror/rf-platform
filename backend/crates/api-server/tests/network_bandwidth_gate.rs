@@ -297,3 +297,81 @@ async fn gated_true_when_all_four_sources_disabled(pool: PgPool) {
     assert_eq!(ungated["measured"].as_array().expect("measured").len(), 2);
     assert_eq!(ungated["measured"][0]["source_key"], "MLAB_NDT");
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn bandwidth_sections_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.247",
+        "network-bandwidth-consent-admin",
+        "network bandwidth consent password",
+    )
+    .await;
+    let ip = "198.51.100.247";
+    let _fixtures = seed(&pool).await;
+    let keys = [
+        "PEERINGDB",
+        "WORLD_BANK_BANDWIDTH",
+        "MLAB_NDT",
+        "OOKLA_OPEN",
+    ];
+    set_complete_consent_keys(&state.db, &keys).await;
+
+    let body = get_json(&app, BANDWIDTH, &jar, ip).await;
+    assert_no_forbidden_keys(&body);
+    assert_eq!(body["gated"], false);
+    assert_eq!(body["declared_ixp_available"], true);
+    assert_eq!(body["country_bandwidth_available"], true);
+    assert_eq!(body["measured_available"], true);
+    assert_eq!(body["declared_ixp"]["total_declared_speed_mbps"], 140_000);
+    assert_eq!(body["country_bandwidth"].as_array().expect("bw").len(), 4);
+    assert_eq!(body["measured"].as_array().expect("measured").len(), 4);
+    for key in keys {
+        assert!(
+            by_source(&body, key)["records"].as_i64().unwrap_or(0) > 0,
+            "{key}"
+        );
+        assert_eq!(by_source(&body, key)["data_available"], true, "{key}");
+    }
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        for key in keys {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        let body = get_json(&app, BANDWIDTH, &jar, ip).await;
+        assert_no_forbidden_keys(&body);
+        assert_eq!(body["gated"], true, "variant {variant}");
+        assert_eq!(body["declared_ixp_available"], false, "variant {variant}");
+        assert_eq!(
+            body["country_bandwidth_available"], false,
+            "variant {variant}"
+        );
+        assert_eq!(body["measured_available"], false, "variant {variant}");
+        assert_zero_declared(&body);
+        assert_eq!(body["country_bandwidth"], json!([]));
+        assert_eq!(body["measured"], json!([]));
+        for key in keys {
+            assert_eq!(
+                by_source(&body, key)["records"],
+                0,
+                "{key} variant {variant}"
+            );
+            assert_eq!(
+                by_source(&body, key)["data_available"],
+                false,
+                "{key} variant {variant}"
+            );
+            assert_eq!(
+                freshness(&body, key)["data_available"],
+                false,
+                "{key} variant {variant}"
+            );
+        }
+    }
+}

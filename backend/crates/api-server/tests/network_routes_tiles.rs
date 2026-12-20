@@ -1235,3 +1235,66 @@ async fn network_route_and_landing_tables_have_no_raw_or_contact_columns_and_rej
         Some("network_routes_owners_chk")
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_route_and_landing_tiles_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "203.0.113.201",
+        "network-routes-tiles-consent-admin",
+        "network routes tiles consent password",
+    )
+    .await;
+    let ip = "203.0.113.201";
+    let fixtures = seed(&pool).await;
+    set_complete_consent_keys(&state.db, &["OSM", "EMODNET_HA", "OPEN_FIBRE_DATA"]).await;
+
+    let layers = tile_layers(&app, ROUTES_LAYER, 21.03, 52.235, 8, &jar, ip).await;
+    let routes = layer(&layers, ROUTES_LAYER);
+    assert!(feature_by_id(routes, "route_id", fixtures.osm_route_id).is_some());
+    assert!(
+        feature_by_id(routes, "route_id", fixtures.pending_segment_route_id).is_some(),
+        "complete consent segment source renders its parent route"
+    );
+    let landing_layers = tile_layers(&app, LANDING_POINTS_LAYER, 21.03, 52.235, 5, &jar, ip).await;
+    assert!(
+        feature_by_id(
+            layer(&landing_layers, LANDING_POINTS_LAYER),
+            "landing_id",
+            fixtures.eu_landing_id
+        )
+        .is_some()
+    );
+    let external_layers = tile_layers(&app, LANDING_POINTS_LAYER, 29.9, 31.2, 5, &jar, ip).await;
+    assert!(
+        feature_by_id(
+            layer(&external_layers, LANDING_POINTS_LAYER),
+            "landing_id",
+            fixtures.external_landing_id
+        )
+        .is_some()
+    );
+
+    drop_consent_constraint(&state.db).await;
+    // The route parent stays consented, but the segment source is approved
+    // without complete written consent: the feature must disappear.
+    set_incomplete_consent_variant(&state.db, "OPEN_FIBRE_DATA", 0).await;
+    let layers = tile_layers(&app, ROUTES_LAYER, 21.03, 52.235, 8, &jar, ip).await;
+    let routes = layer(&layers, ROUTES_LAYER);
+    assert!(feature_by_id(routes, "route_id", fixtures.osm_route_id).is_some());
+    assert!(feature_by_id(routes, "route_id", fixtures.pending_segment_route_id).is_none());
+
+    for variant in 0..3 {
+        for key in ["OSM", "EMODNET_HA"] {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        assert_empty_tile(&app, ROUTES_LAYER, 21.03, 52.235, 8, &jar, ip).await;
+        assert_empty_tile(&app, LANDING_POINTS_LAYER, 21.03, 52.235, 5, &jar, ip).await;
+        assert_empty_tile(&app, LANDING_POINTS_LAYER, 29.9, 31.2, 5, &jar, ip).await;
+    }
+}

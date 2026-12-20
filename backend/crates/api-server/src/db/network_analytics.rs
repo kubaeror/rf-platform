@@ -30,6 +30,14 @@ const GATED_SQL: &str = r#"
         WHERE key IN ('GEONAMES', 'GHSL_UCDB', 'OSM', 'PEERINGDB', 'EUROSTAT_GISCO', 'WIKIDATA')
           AND enabled
           AND license_status = 'approved'
+          AND (
+              NOT consent_required
+              OR (
+                  consent_reference IS NOT NULL
+                  AND btrim(consent_reference) <> ''
+                  AND consent_date IS NOT NULL
+              )
+          )
     )
 "#;
 
@@ -44,76 +52,76 @@ fn totals_sql() -> String {
         (SELECT count(*)
          FROM network_cities c
          JOIN source_catalog sc ON sc.key = c.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          WHERE c.active AND {city}
            AND ($1::text IS NULL OR c.country_code::text = $1)) AS cities,
         (SELECT count(*)
          FROM network_city_boundaries b
          JOIN source_catalog sc ON sc.key = b.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          WHERE b.active
            AND ($1::text IS NULL OR b.country_code::text = $1)) AS boundaries,
         (SELECT count(*)
          FROM network_facilities f
          JOIN source_catalog sc ON sc.key = f.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          WHERE f.active AND {facility}
            AND ($1::text IS NULL OR f.country_code::text = $1)) AS facilities,
         (SELECT count(*)
          FROM network_ixps ix
          JOIN source_catalog sc ON sc.key = ix.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          WHERE ix.active AND {ixp}
            AND ($1::text IS NULL OR ix.country_code::text = $1)) AS ixps,
         (SELECT count(*)
          FROM network_operators op
          JOIN source_catalog sc ON sc.key = op.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          WHERE op.active AND {operator}
            AND ($1::text IS NULL OR op.country_code::text = $1)) AS operators,
         (SELECT count(*)
          FROM network_facility_operators fo
          JOIN source_catalog sc ON sc.key = fo.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          JOIN network_facilities f ON f.id = fo.facility_id AND f.active
          JOIN source_catalog fsc ON fsc.key = f.source_key
-          AND fsc.enabled AND fsc.license_status = 'approved'
+          AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
          WHERE fo.active AND {facility}
            AND ($1::text IS NULL OR f.country_code::text = $1)) AS facility_operators,
         (SELECT count(*)
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
-          AND isc.enabled AND isc.license_status = 'approved'
+          AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
            AND ($1::text IS NULL OR ix.country_code::text = $1)) AS ixp_members,
         (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
-          AND isc.enabled AND isc.license_status = 'approved'
+          AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
            AND ($1::text IS NULL OR ix.country_code::text = $1)) AS declared_ixp_speed_mbps,
         (SELECT COALESCE(SUM(m.operational_speed_mbps), 0)::bigint
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
-          AND isc.enabled AND isc.license_status = 'approved'
+          AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
            AND ($1::text IS NULL OR ix.country_code::text = $1)) AS operational_ixp_speed_mbps,
         (SELECT COALESCE(SUM(m.port_count), 0)::bigint
          FROM network_ixp_members m
          JOIN source_catalog sc ON sc.key = m.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
          JOIN source_catalog isc ON isc.key = ix.source_key
-          AND isc.enabled AND isc.license_status = 'approved'
+          AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          WHERE m.active AND {ixp}
            AND ($1::text IS NULL OR ix.country_code::text = $1)) AS declared_ixp_port_count
 "#,
@@ -130,7 +138,7 @@ fn traffic_classes_sql() -> String {
     SELECT op.info_traffic, count(*)::bigint AS networks
     FROM network_operators op
     JOIN source_catalog sc ON sc.key = op.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
     WHERE op.active
       AND {operator}
       AND ($1::text IS NULL OR op.country_code::text = $1)
@@ -157,35 +165,35 @@ fn by_country_sql() -> String {
         SELECT c.country_code::text AS country_code
         FROM network_cities c
         JOIN source_catalog sc ON sc.key = c.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE c.active AND {city}
           AND ($1::text IS NULL OR c.country_code::text = $1)
         UNION
         SELECT b.country_code::text
         FROM network_city_boundaries b
         JOIN source_catalog sc ON sc.key = b.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE b.active
           AND ($1::text IS NULL OR b.country_code::text = $1)
         UNION
         SELECT f.country_code::text
         FROM network_facilities f
         JOIN source_catalog sc ON sc.key = f.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE f.active AND f.country_code IS NOT NULL AND {facility}
           AND ($1::text IS NULL OR f.country_code::text = $1)
         UNION
         SELECT ix.country_code::text
         FROM network_ixps ix
         JOIN source_catalog sc ON sc.key = ix.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE ix.active AND ix.country_code IS NOT NULL AND {ixp}
           AND ($1::text IS NULL OR ix.country_code::text = $1)
         UNION
         SELECT op.country_code::text
         FROM network_operators op
         JOIN source_catalog sc ON sc.key = op.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE op.active AND op.country_code IS NOT NULL AND {operator}
           AND ($1::text IS NULL OR op.country_code::text = $1)
     )
@@ -194,35 +202,35 @@ fn by_country_sql() -> String {
            (SELECT count(*)
             FROM network_cities c
             JOIN source_catalog sc ON sc.key = c.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE c.active AND c.country_code::text = cc.country_code AND {city}) AS cities,
            (SELECT count(*)
             FROM network_city_boundaries b
             JOIN source_catalog sc ON sc.key = b.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE b.active AND b.country_code::text = cc.country_code) AS boundaries,
            (SELECT count(*)
             FROM network_facilities f
             JOIN source_catalog sc ON sc.key = f.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE f.active AND f.country_code::text = cc.country_code AND {facility}) AS facilities,
            (SELECT count(*)
             FROM network_ixps ix
             JOIN source_catalog sc ON sc.key = ix.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE ix.active AND ix.country_code::text = cc.country_code AND {ixp}) AS ixps,
            (SELECT count(*)
             FROM network_operators op
             JOIN source_catalog sc ON sc.key = op.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE op.active AND op.country_code::text = cc.country_code AND {operator}) AS operators,
            (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
             FROM network_ixp_members m
             JOIN source_catalog sc ON sc.key = m.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
             JOIN source_catalog isc ON isc.key = ix.source_key
-             AND isc.enabled AND isc.license_status = 'approved'
+             AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
             WHERE m.active AND ix.country_code::text = cc.country_code AND {ixp}) AS declared_ixp_speed_mbps
     FROM country_codes cc
     JOIN geo_countries gc ON gc.code::text = cc.country_code
@@ -245,25 +253,25 @@ fn top_city_ids_sql() -> String {
     SELECT c.id
     FROM network_cities c
     JOIN source_catalog sc ON sc.key = c.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
     WHERE c.active AND {city}
       AND ($1::text IS NULL OR c.country_code::text = $1)
     ORDER BY (
         (SELECT count(*)
          FROM network_facilities f
          JOIN source_catalog fsc ON fsc.key = f.source_key
-          AND fsc.enabled AND fsc.license_status = 'approved'
+          AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
          WHERE f.city_id = c.id AND f.active AND {facility})
         + (SELECT count(*)
            FROM network_ixps ix
            JOIN source_catalog isc ON isc.key = ix.source_key
-            AND isc.enabled AND isc.license_status = 'approved'
+            AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
            WHERE ix.city_id = c.id AND ix.active AND {ixp})
     ) DESC,
     (SELECT count(*)
      FROM network_facilities f
      JOIN source_catalog fsc ON fsc.key = f.source_key
-      AND fsc.enabled AND fsc.license_status = 'approved'
+      AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
      WHERE f.city_id = c.id AND f.active AND {facility}) DESC,
     c.id ASC
     LIMIT 20

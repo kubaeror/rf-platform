@@ -833,3 +833,199 @@ async fn export_resolves_merged_city_ids_and_excludes_hidden_operator_children(p
         .await
         .expect("deactivate city merge");
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn export_nested_route_segments_and_landings_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent, set_complete_consent_keys,
+        set_incomplete_consent_variant,
+    };
+
+    let fixture = seed(&pool).await;
+    let ip = "203.0.113.206";
+    let (state, app, jar) = logged_in(
+        &pool,
+        ip,
+        "network-export-consent-admin",
+        "admin password 123",
+    )
+    .await;
+
+    let route_seg: i64 = sqlx::query_scalar(
+        "INSERT INTO network_routes (
+             source_key, external_id, name, normalized_name, route_type, status,
+             cross_border, owners, length_km, capacity_gbps, fiber_pairs,
+             rfs_year, confidence, active
+         ) VALUES (
+             'GEONAMES', 'consent:route:seg', 'Consent Segment Route',
+             'consent segment route', 'TERRESTRIAL_FIBER', 'ACTIVE', true,
+             ARRAY['Consent Owner'], 10.0, 1.0, 2, 2026, 'HIGH', true
+         ) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert route using OSM segment");
+    sqlx::query(
+        "INSERT INTO network_route_segments (
+             route_id, source_key, external_id, from_city_id, to_city_id,
+             from_country_code, to_country_code, geometry_kind, is_approximate,
+             geom, confidence, active
+         ) VALUES (
+             $1, 'OSM', 'consent:seg:1', $2, $3, 'PL', 'DE', 'SOURCE_GEOMETRY',
+             false, ST_SetSRID(ST_MakeLine(ST_MakePoint(21.0, 52.2), ST_MakePoint(13.4, 52.5)), 4326),
+             'HIGH', true
+         )",
+    )
+    .bind(route_seg)
+    .bind(fixture.pl_city)
+    .bind(fixture.de_city)
+    .execute(&pool)
+    .await
+    .expect("insert OSM segment for consent route");
+
+    let route_land: i64 = sqlx::query_scalar(
+        "INSERT INTO network_routes (
+             source_key, external_id, name, normalized_name, route_type, status,
+             cross_border, owners, length_km, capacity_gbps, fiber_pairs,
+             rfs_year, confidence, active
+         ) VALUES (
+             'GEONAMES', 'consent:route:land', 'Consent Landing Route',
+             'consent landing route', 'SUBMARINE_CABLE', 'ACTIVE', true,
+             ARRAY['Consent Owner'], 20.0, 1.0, 2, 2026, 'HIGH', true
+         ) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert route using OSM landing relation");
+    let landing: i64 = sqlx::query_scalar(
+        "INSERT INTO network_landing_points (
+             source_key, external_id, name, city_id, city_name, country_code,
+             scope, location, location_precision, status, active
+         ) VALUES (
+             'OSM', 'consent:landing:1', 'Consent Landing', $1, 'Warszawa', 'PL',
+             'EUROPE', ST_SetSRID(ST_MakePoint(21.02, 52.23), 4326)::geography,
+             'EXACT_PUBLIC', 'ACTIVE', true
+         ) RETURNING id",
+    )
+    .bind(fixture.pl_city)
+    .fetch_one(&pool)
+    .await
+    .expect("insert OSM landing");
+    sqlx::query(
+        "INSERT INTO network_route_landings (route_id, landing_id, source_key, sequence, active)
+         VALUES ($1, $2, 'PEERINGDB', 1, true)",
+    )
+    .bind(route_land)
+    .bind(landing)
+    .execute(&pool)
+    .await
+    .expect("insert route landing relation");
+
+    set_complete_consent_keys(&state.db, &["GEONAMES", "OSM", "PEERINGDB"]).await;
+    let response = export(
+        &app,
+        &jar,
+        ip,
+        "dataset=routes&format=geojson&source=GEONAMES&country=PL",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let ids: Vec<i64> = body["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .map(|feature| feature["properties"]["id"].as_i64().expect("route id"))
+        .collect();
+    assert!(
+        ids.contains(&route_seg),
+        "complete consent segment route: {ids:?}"
+    );
+    assert!(
+        ids.contains(&route_land),
+        "complete consent landing route: {ids:?}"
+    );
+
+    let response = export(&app, &jar, ip, "dataset=landings&format=geojson&source=OSM").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let landings = body_json(response).await;
+    let landing_ids: Vec<i64> = landings["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .map(|feature| feature["properties"]["id"].as_i64().expect("landing id"))
+        .collect();
+    assert!(landing_ids.contains(&landing));
+    assert_eq!(landings["metadata"]["source_keys"], json!(["OSM"]));
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        set_incomplete_consent_variant(&state.db, "OSM", variant).await;
+        let response = export(
+            &app,
+            &jar,
+            ip,
+            "dataset=routes&format=geojson&source=GEONAMES&country=PL",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let ids: Vec<i64> = body["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| feature["properties"]["id"].as_i64().expect("route id"))
+            .collect();
+        assert!(
+            !ids.contains(&route_seg),
+            "missing OSM segment consent must hide filtered route, variant {variant}: {ids:?}"
+        );
+        assert!(
+            !ids.contains(&route_land),
+            "missing OSM landing consent must hide filtered route, variant {variant}: {ids:?}"
+        );
+        let response = export(&app, &jar, ip, "dataset=landings&format=geojson&source=OSM").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert!(body["features"].as_array().expect("features").is_empty());
+        assert_eq!(body["metadata"]["counts"]["rows"], 0);
+    }
+
+    set_complete_consent(&state.db, "OSM").await;
+    set_incomplete_consent_variant(&state.db, "PEERINGDB", 0).await;
+    let response = export(
+        &app,
+        &jar,
+        ip,
+        "dataset=routes&format=geojson&source=GEONAMES&country=PL",
+    )
+    .await;
+    let body = body_json(response).await;
+    let ids: Vec<i64> = body["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .map(|feature| feature["properties"]["id"].as_i64().expect("route id"))
+        .collect();
+    assert!(
+        ids.contains(&route_seg),
+        "OSM segment still consented: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&route_land),
+        "route_landing relation source consent is required: {ids:?}"
+    );
+
+    set_complete_consent(&state.db, "PEERINGDB").await;
+    set_incomplete_consent_variant(&state.db, "GEONAMES", 0).await;
+    let response = export(
+        &app,
+        &jar,
+        ip,
+        "dataset=routes&format=geojson&source=GEONAMES&country=PL",
+    )
+    .await;
+    let body = body_json(response).await;
+    assert!(body["features"].as_array().expect("features").is_empty());
+}

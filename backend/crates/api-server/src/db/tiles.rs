@@ -789,6 +789,7 @@ const CURRENT_MESH_NODES_SQL: &str = tile_sql!(
                   WHERE sc.key = 'MESHCORE' \
                     AND sc.enabled \
                     AND sc.license_status = 'approved' \
+                    AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
               ) \
           ) \
           AND NOT EXISTS ( \
@@ -826,6 +827,7 @@ const CURRENT_LORAWAN_GATEWAYS_SQL: &str = tile_sql!(
               WHERE sc.key = 'LORAWAN' \
                 AND sc.enabled \
                 AND sc.license_status = 'approved' \
+                AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
           ) \
           AND ST_DWithin(g.geom, bounds.center, bounds.radius) \
           AND ST_Intersects(g.geom::geometry, bounds.geom4326) \
@@ -929,7 +931,7 @@ const CURRENT_AIRPORTS_SQL: &str = tile_sql!(
             SELECT DISTINCT ON (COALESCE(x.icao, x.source || ':' || x.external_id)) x.* \
             FROM external_airports x \
             JOIN source_catalog sc ON sc.key = x.source \
-             AND sc.enabled AND sc.license_status = 'approved' \
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
             WHERE x.missing_since IS NULL AND x.location IS NOT NULL \
             ORDER BY COALESCE(x.icao, x.source || ':' || x.external_id), \
                      CASE x.source WHEN 'OURAIRPORTS' THEN 0 ELSE 1 END, \
@@ -960,7 +962,7 @@ const CURRENT_NAVAIDS_SQL: &str = tile_sql!(
                    ) x.* \
             FROM external_navaids x \
             JOIN source_catalog sc ON sc.key = x.source \
-             AND sc.enabled AND sc.license_status = 'approved' \
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
             WHERE x.missing_since IS NULL AND x.location IS NOT NULL \
             ORDER BY COALESCE(x.ident, x.external_id), x.frequency_hz, \
                      round(x.latitude::numeric, 2), round(x.longitude::numeric, 2), \
@@ -991,7 +993,7 @@ const CURRENT_AIRSPACES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_airspaces a \
         JOIN source_catalog sc ON sc.key = a.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE a.missing_since IS NULL \
           AND ST_Intersects(a.geometry, bounds.geom4326) \
@@ -1015,7 +1017,7 @@ const CURRENT_AIR_QUALITY_SQL: &str = tile_sql!(
                ) AS geom \
         FROM env_stations s \
         JOIN source_catalog sc ON sc.key = s.source_key \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         LEFT JOIN env_current c ON c.station_id = s.id AND c.variable = 'aqi' \
         CROSS JOIN bounds \
         WHERE s.source_key = 'GIOS' \
@@ -1047,7 +1049,7 @@ const CURRENT_BROADCAST_SITES_SQL: &str = tile_sql!(
                s.location AS location \
         FROM broadcast_sites s \
         JOIN source_catalog catalog ON catalog.key = s.source_key \
-         AND catalog.enabled AND catalog.license_status = 'approved' \
+         AND catalog.enabled AND catalog.license_status = 'approved' AND (NOT catalog.consent_required OR (catalog.consent_reference IS NOT NULL AND btrim(catalog.consent_reference) <> '' AND catalog.consent_date IS NOT NULL)) \
         JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
         JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
         JOIN broadcast_networks n ON n.id = m.network_id \
@@ -1087,7 +1089,7 @@ const CURRENT_BROADCAST_DVB_SITES_SQL: &str = tile_sql!(
                s.location AS location \
         FROM broadcast_sites s \
         JOIN source_catalog catalog ON catalog.key = s.source_key \
-         AND catalog.enabled AND catalog.license_status = 'approved' \
+         AND catalog.enabled AND catalog.license_status = 'approved' AND (NOT catalog.consent_required OR (catalog.consent_reference IS NOT NULL AND btrim(catalog.consent_reference) <> '' AND catalog.consent_date IS NOT NULL)) \
         JOIN broadcast_transmitters t ON t.site_id = s.id AND t.is_current \
         JOIN broadcast_multiplexes m ON m.id = t.multiplex_id \
         JOIN broadcast_networks n ON n.id = m.network_id \
@@ -1129,7 +1131,7 @@ const CURRENT_AMATEUR_NODES_SQL: &str = tile_sql!(
         JOIN amateur_networks net ON net.network_id = n.network_id \
          AND net.enabled \
         JOIN source_catalog sc ON sc.key = n.source_key \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE n.network_id = 'PZK' \
           AND n.location IS NOT NULL \
@@ -1163,7 +1165,7 @@ const CURRENT_MARITIME_ZONES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_maritime_features f \
         JOIN source_catalog sc ON sc.key = f.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE f.source = 'SIPAM' \
           AND f.feature_type IN ('EEZ', 'TERRITORIAL_SEA', 'CONTIGUOUS_ZONE', 'BASELINE', 'COASTLINE') \
@@ -1187,7 +1189,7 @@ const CURRENT_MARITIME_PORTS_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_maritime_features f \
         JOIN source_catalog sc ON sc.key = f.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE f.source = 'SIPAM' \
           AND f.feature_type IN ('PORT', 'ROADSTEAD', 'MARINA') \
@@ -1232,7 +1234,7 @@ const CURRENT_MARITIME_FEATURES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_maritime_features f \
         JOIN source_catalog sc ON sc.key = f.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE f.source = 'SIPAM' \
           AND f.feature_type IN ( \
@@ -1256,7 +1258,7 @@ const CURRENT_BATHYMETRY_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_bathymetry_contours c \
         JOIN source_catalog sc ON sc.key = c.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE c.source = 'EMODNET_BATHY' \
           AND c.retired_at IS NULL \
@@ -1277,7 +1279,7 @@ const CURRENT_SEABED_HABITATS_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_seabed_habitats h \
         JOIN source_catalog sc ON sc.key = h.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE h.source = 'EMODNET_HABITATS' \
           AND h.retired_at IS NULL \
@@ -1300,7 +1302,7 @@ const CURRENT_HUMAN_ACTIVITIES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM external_maritime_features f \
         JOIN source_catalog sc ON sc.key = f.source \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE f.source = 'EMODNET_HA' \
           AND f.feature_type IN ( \
@@ -1359,7 +1361,7 @@ const CURRENT_ATLAS_PROBES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM infra_atlas_probe p \
         JOIN source_catalog sc ON sc.key = 'RIPE_ATLAS' \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE p.active \
           AND p.country_code = 'PL' \
@@ -1386,7 +1388,7 @@ const CURRENT_CELL_SITES_SQL: &str = tile_sql!(
                ) AS geom \
         FROM cell_sites c \
         JOIN source_catalog sc ON sc.key = c.source_key \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE c.source_key = 'OPENCELLID' \
           AND c.active \
@@ -1430,7 +1432,7 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
                c.radio AS cell_radio \
         FROM bts_sites bs \
         JOIN source_catalog bts_gate ON bts_gate.key = 'BTS_MATCH' \
-         AND bts_gate.enabled AND bts_gate.license_status = 'approved' \
+         AND bts_gate.enabled AND bts_gate.license_status = 'approved' AND (NOT bts_gate.consent_required OR (bts_gate.consent_reference IS NOT NULL AND btrim(bts_gate.consent_reference) <> '' AND bts_gate.consent_date IS NOT NULL)) \
         JOIN bts_site_members m ON m.site_key = bs.site_key \
         LEFT JOIN network_sites n \
                ON n.id = m.network_site_id AND m.source_key = 'UKE' \
@@ -1442,6 +1444,7 @@ const CURRENT_BTS_SITES_SQL: &str = tile_sql!(
                   WHERE opencellid.key = 'OPENCELLID' \
                     AND opencellid.enabled \
                     AND opencellid.license_status = 'approved' \
+                    AND (NOT opencellid.consent_required OR (opencellid.consent_reference IS NOT NULL AND btrim(opencellid.consent_reference) <> '' AND opencellid.consent_date IS NOT NULL)) \
               ) \
         CROSS JOIN bounds \
         WHERE bs.location IS NOT NULL \
@@ -1544,7 +1547,7 @@ const CURRENT_BTS_CLUSTERS_SQL: &str = tile_sql!(
                ST_Y(bs.location::geometry)::float8 AS lat \
         FROM bts_sites bs \
         JOIN source_catalog bts_gate ON bts_gate.key = 'BTS_MATCH' \
-         AND bts_gate.enabled AND bts_gate.license_status = 'approved' \
+         AND bts_gate.enabled AND bts_gate.license_status = 'approved' AND (NOT bts_gate.consent_required OR (bts_gate.consent_reference IS NOT NULL AND btrim(bts_gate.consent_reference) <> '' AND bts_gate.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         CROSS JOIN cluster_grid cell \
         WHERE bs.location IS NOT NULL \
@@ -1568,6 +1571,7 @@ const CURRENT_BTS_CLUSTERS_SQL: &str = tile_sql!(
                         WHERE opencellid.key = 'OPENCELLID' \
                           AND opencellid.enabled \
                           AND opencellid.license_status = 'approved' \
+                          AND (NOT opencellid.consent_required OR (opencellid.consent_reference IS NOT NULL AND btrim(opencellid.consent_reference) <> '' AND opencellid.consent_date IS NOT NULL)) \
                     ) \
               ) \
           ) \
@@ -1644,7 +1648,7 @@ const CURRENT_NETWORK_COVERAGE_SQL: &str = tile_sql!(
         SELECT s.unit_id, MAX(s.period_date) AS period_date
         FROM network_coverage_stats s
         JOIN source_catalog ssc ON ssc.key = s.source_key
-         AND ssc.enabled AND ssc.license_status = 'approved'
+         AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL))
         WHERE s.active
           AND s.metric = 'COVERAGE_PCT'
           AND s.technology IN ('GIGABIT', 'FTTH', '5G', 'FWA')
@@ -1660,7 +1664,7 @@ const CURRENT_NETWORK_COVERAGE_SQL: &str = tile_sql!(
         FROM network_coverage_stats s
         JOIN latest l ON l.unit_id = s.unit_id AND l.period_date = s.period_date
         JOIN source_catalog ssc ON ssc.key = s.source_key
-         AND ssc.enabled AND ssc.license_status = 'approved'
+         AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL))
         WHERE s.active
           AND s.metric = 'COVERAGE_PCT'
           AND s.technology IN ('GIGABIT', 'FTTH', '5G', 'FWA')
@@ -1685,7 +1689,7 @@ const CURRENT_NETWORK_COVERAGE_SQL: &str = tile_sql!(
                ) AS geom
         FROM network_coverage_units u
         JOIN source_catalog usc ON usc.key = u.source_key
-         AND usc.enabled AND usc.license_status = 'approved'
+         AND usc.enabled AND usc.license_status = 'approved' AND (NOT usc.consent_required OR (usc.consent_reference IS NOT NULL AND btrim(usc.consent_reference) <> '' AND usc.consent_date IS NOT NULL))
         JOIN pivoted p ON p.unit_id = u.id
         CROSS JOIN bounds
         WHERE u.active
@@ -1729,10 +1733,10 @@ fn current_network_city_boundaries_sql() -> String {
                ) AS geom \
         FROM network_city_boundaries b \
         JOIN source_catalog sc ON sc.key = b.source_key \
-         AND sc.enabled AND sc.license_status = 'approved' \
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
         JOIN network_cities city ON city.id = b.city_id AND city.active \
         JOIN source_catalog csc ON csc.key = city.source_key \
-         AND csc.enabled AND csc.license_status = 'approved' \
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL)) \
         CROSS JOIN bounds \
         WHERE b.active \
           AND {city_visible} \
@@ -1764,7 +1768,7 @@ fn current_network_outage_events_sql() -> String {
                ev.detected_at, ev.source_key, ev.city_id, ev.ixp_id
         FROM network_outage_events ev
         JOIN source_catalog esc ON esc.key = ev.source_key
-         AND esc.enabled AND esc.license_status = 'approved'
+         AND esc.enabled AND esc.license_status = 'approved' AND (NOT esc.consent_required OR (esc.consent_reference IS NOT NULL AND btrim(esc.consent_reference) <> '' AND esc.consent_date IS NOT NULL))
         WHERE ev.active
     ),
     located AS (
@@ -1780,7 +1784,7 @@ fn current_network_outage_events_sql() -> String {
          AND EXISTS (
              SELECT 1 FROM source_catalog csc
              WHERE csc.key = city_direct.source_key
-               AND csc.enabled AND csc.license_status = 'approved'
+               AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
          )
         LEFT JOIN network_ixps ix
           ON ix.id = {ixp_resolved}
@@ -1790,7 +1794,7 @@ fn current_network_outage_events_sql() -> String {
          AND EXISTS (
              SELECT 1 FROM source_catalog isc
              WHERE isc.key = ix.source_key
-               AND isc.enabled AND isc.license_status = 'approved'
+               AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
          )
         LEFT JOIN network_cities ix_city
           ON ix_city.id = {ix_city_resolved}
@@ -1801,7 +1805,7 @@ fn current_network_outage_events_sql() -> String {
          AND EXISTS (
              SELECT 1 FROM source_catalog icsc
              WHERE icsc.key = ix_city.source_key
-               AND icsc.enabled AND icsc.license_status = 'approved'
+               AND icsc.enabled AND icsc.license_status = 'approved' AND (NOT icsc.consent_required OR (icsc.consent_reference IS NOT NULL AND btrim(icsc.consent_reference) <> '' AND icsc.consent_date IS NOT NULL))
          )
     ),
     features AS (
@@ -1856,27 +1860,27 @@ fn current_network_cities_sql() -> String {
                        (SELECT count(*) \
                         FROM network_facilities f \
                         JOIN source_catalog fsc ON fsc.key = f.source_key \
-                         AND fsc.enabled AND fsc.license_status = 'approved' \
+                         AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL)) \
                         WHERE {f_city_resolved} = c.id AND f.active AND {facility_visible})::bigint AS facility_count, \
                        (SELECT count(*) \
                         FROM network_ixps ix \
                         JOIN source_catalog isc ON isc.key = ix.source_key \
-                         AND isc.enabled AND isc.license_status = 'approved' \
+                         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL)) \
                         WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible})::bigint AS ixp_count, \
                        (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint \
                         FROM network_ixps ix \
                         JOIN source_catalog isc ON isc.key = ix.source_key \
-                         AND isc.enabled AND isc.license_status = 'approved' \
+                         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL)) \
                         JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active \
                         JOIN source_catalog msc ON msc.key = m.source_key \
-                         AND msc.enabled AND msc.license_status = 'approved' \
+                         AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL)) \
                         WHERE {ix_city_resolved} = c.id AND ix.active AND {ixp_visible}) AS declared_ixp_speed_mbps, \
                        CASE WHEN {approx} THEN NULL::geometry ELSE ST_AsMVTGeom( \
                            ST_Transform(c.location::geometry, 3857), bounds.geom, 4096, 64, true \
                        ) END AS geom \
                 FROM network_cities c \
                 JOIN source_catalog sc ON sc.key = c.source_key \
-                 AND sc.enabled AND sc.license_status = 'approved' \
+                 AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
                 CROSS JOIN bounds \
                 WHERE c.active \
                   AND {visible} \
@@ -1928,12 +1932,12 @@ fn current_network_facilities_sql() -> String {
                        ) END AS geom \
                 FROM network_facilities f \
                 JOIN source_catalog sc ON sc.key = f.source_key \
-                 AND sc.enabled AND sc.license_status = 'approved' \
+                 AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
                 LEFT JOIN LATERAL ( \
                     SELECT op.name \
                     FROM network_operators op \
                     JOIN source_catalog osc ON osc.key = op.source_key \
-                     AND osc.enabled AND osc.license_status = 'approved' \
+                     AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL)) \
                     WHERE op.id = {operator_resolved} AND op.active \
                       AND {operator_visible} \
                     LIMIT 1 \
@@ -1942,7 +1946,7 @@ fn current_network_facilities_sql() -> String {
                     SELECT c.id, c.name \
                     FROM network_cities c \
                     JOIN source_catalog csc ON csc.key = c.source_key \
-                     AND csc.enabled AND csc.license_status = 'approved' \
+                     AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL)) \
                     WHERE c.id = {city_resolved} AND c.active \
                       AND {city_visible} \
                     LIMIT 1 \
@@ -1954,14 +1958,14 @@ fn current_network_facilities_sql() -> String {
                              AS declared_ixp_port_count \
                     FROM network_ixp_facilities ixf \
                     JOIN source_catalog ixfc ON ixfc.key = ixf.source_key \
-                     AND ixfc.enabled AND ixfc.license_status = 'approved' \
+                     AND ixfc.enabled AND ixfc.license_status = 'approved' AND (NOT ixfc.consent_required OR (ixfc.consent_reference IS NOT NULL AND btrim(ixfc.consent_reference) <> '' AND ixfc.consent_date IS NOT NULL)) \
                     JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active \
                      AND {ixp_visible} \
                     JOIN source_catalog isc ON isc.key = ix.source_key \
-                     AND isc.enabled AND isc.license_status = 'approved' \
+                     AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL)) \
                     JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active \
                     JOIN source_catalog msc ON msc.key = m.source_key \
-                     AND msc.enabled AND msc.license_status = 'approved' \
+                     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL)) \
                     WHERE ixf.facility_id = f.id AND ixf.active \
                 ) agg ON true \
                 CROSS JOIN bounds \
@@ -2020,19 +2024,19 @@ fn current_network_ixps_sql() -> String {
                        ) END AS geom \
                 FROM network_ixps i \
                 JOIN source_catalog sc ON sc.key = i.source_key \
-                 AND sc.enabled AND sc.license_status = 'approved' \
+                 AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
                 LEFT JOIN network_cities c ON c.id = {city_resolved} AND c.active \
                  AND {city_visible} \
                  AND EXISTS ( \
                      SELECT 1 FROM source_catalog cs \
                      WHERE cs.key = c.source_key \
-                       AND cs.enabled AND cs.license_status = 'approved' \
+                       AND cs.enabled AND cs.license_status = 'approved' AND (NOT cs.consent_required OR (cs.consent_reference IS NOT NULL AND btrim(cs.consent_reference) <> '' AND cs.consent_date IS NOT NULL)) \
                  ) \
                 LEFT JOIN LATERAL ( \
                     SELECT op.name \
                     FROM network_operators op \
                     JOIN source_catalog osc ON osc.key = op.source_key \
-                     AND osc.enabled AND osc.license_status = 'approved' \
+                     AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL)) \
                     WHERE op.id = {operator_resolved} AND op.active \
                       AND {operator_visible} \
                     LIMIT 1 \
@@ -2045,7 +2049,7 @@ fn current_network_ixps_sql() -> String {
                            COALESCE(SUM(m.rs_peer_port_count), 0)::bigint AS rs_peer_port_count \
                     FROM network_ixp_members m \
                     JOIN source_catalog msc ON msc.key = m.source_key \
-                     AND msc.enabled AND msc.license_status = 'approved' \
+                     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL)) \
                     WHERE m.ixp_id = i.id AND m.active \
                 ) agg ON true \
                 CROSS JOIN bounds \
@@ -2094,9 +2098,9 @@ fn current_network_routes_sql() -> String {
                 FROM network_route_segments s \
                 JOIN network_routes r ON r.id = s.route_id AND r.active \
                 JOIN source_catalog sc ON sc.key = r.source_key \
-                 AND sc.enabled AND sc.license_status = 'approved' \
+                 AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
                 JOIN source_catalog ssc ON ssc.key = s.source_key \
-                 AND ssc.enabled AND ssc.license_status = 'approved' \
+                 AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL)) \
                 CROSS JOIN bounds \
                 WHERE s.active \
                   AND {visible} \
@@ -2133,11 +2137,11 @@ fn current_network_landing_points_sql() -> String {
                        ) END AS geom \
                 FROM network_landing_points lp \
                 JOIN source_catalog sc ON sc.key = lp.source_key \
-                 AND sc.enabled AND sc.license_status = 'approved' \
+                 AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL)) \
                 LEFT JOIN LATERAL ( \
                     SELECT c.id, c.name FROM network_cities c \
                     JOIN source_catalog csc ON csc.key = c.source_key \
-                     AND csc.enabled AND csc.license_status = 'approved' \
+                     AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL)) \
                     WHERE c.id = {city_resolved} AND c.active \
                       AND {city_visible} \
                     LIMIT 1 \
@@ -2174,9 +2178,9 @@ fn current_network_performance_sql() -> String {
         FROM network_ixp_members m
         JOIN network_ixps ix ON ix.id = {ixp_member_resolved} AND ix.active
         JOIN source_catalog isc ON isc.key = ix.source_key
-         AND isc.enabled AND isc.license_status = 'approved'
+         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
         JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
+         AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
         WHERE m.active
           AND ix.city_id IS NOT NULL
           AND {ixp_visible}
@@ -2204,7 +2208,7 @@ fn current_network_performance_sql() -> String {
                p.source_key
         FROM network_performance_samples p
         JOIN source_catalog psc ON psc.key = p.source_key
-         AND psc.enabled AND psc.license_status = 'approved'
+         AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
         WHERE p.active
           AND p.city_id IS NOT NULL
           AND p.source_key IN ('MLAB_NDT', 'OOKLA_OPEN')
@@ -2265,7 +2269,7 @@ fn current_network_performance_sql() -> String {
                ) END AS geom
         FROM network_cities c
         JOIN source_catalog sc ON sc.key = c.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         LEFT JOIN declared d ON d.city_id = c.id
         LEFT JOIN measured m ON m.city_id = c.id
         CROSS JOIN bounds
@@ -2311,12 +2315,12 @@ fn current_network_asn_presence_sql() -> String {
                op.info_prefixes6::bigint AS info_prefixes6
         FROM network_asns a
         JOIN source_catalog ac ON ac.key = a.source_key
-         AND ac.enabled AND ac.license_status = 'approved'
+         AND ac.enabled AND ac.license_status = 'approved' AND (NOT ac.consent_required OR (ac.consent_reference IS NOT NULL AND btrim(ac.consent_reference) <> '' AND ac.consent_date IS NOT NULL))
         LEFT JOIN LATERAL (
             SELECT op.id, op.info_prefixes4, op.info_prefixes6
             FROM network_operators op
             JOIN source_catalog osc ON osc.key = op.source_key
-             AND osc.enabled AND osc.license_status = 'approved'
+             AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
             WHERE op.active
               AND {op_visible}
               AND (
@@ -2336,13 +2340,13 @@ fn current_network_asn_presence_sql() -> String {
         FROM asn_base b
         JOIN network_ixp_members m ON {m_op_resolved} = b.operator_id AND m.active
         JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
+         AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
         JOIN network_ixps ix ON ix.id = {ixp_resolved} AND ix.active
         JOIN source_catalog isc ON isc.key = ix.source_key
-         AND isc.enabled AND isc.license_status = 'approved'
+         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
         JOIN network_cities c ON c.id = {city_resolved} AND c.active
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
         WHERE b.operator_id IS NOT NULL
           AND {city_visible}
           AND {ixp_visible}
@@ -2365,7 +2369,7 @@ fn current_network_asn_presence_sql() -> String {
              )
          )
         JOIN source_catalog psc ON psc.key = p.source_key
-         AND psc.enabled AND psc.license_status = 'approved'
+         AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
         GROUP BY b.asn_id
     ),
     features AS (

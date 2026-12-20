@@ -284,3 +284,104 @@ async fn disabling_peeringdb_hides_ixp_presence_only(pool: PgPool) {
     assert_eq!(restored["asn"]["ixp_count"], 1);
     assert_eq!(restored["ixps"].as_array().expect("ixps").len(), 1);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn routing_queries_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.248",
+        "network-routing-consent-admin",
+        "network routing consent password",
+    )
+    .await;
+    let ip = "198.51.100.248";
+    let _fixtures = seed(&pool).await;
+    set_complete_consent(&state.db, "ROUTEVIEWS").await;
+    set_complete_consent(&state.db, "PEERINGDB").await;
+
+    let asns = get_json(&app, ASNS, &jar, ip).await;
+    assert_eq!(asn_items(&asns), vec![64500, 64501, 64502]);
+    let prefixes = get_json(&app, PREFIXES, &jar, ip).await;
+    assert_eq!(prefixes["total"], 4);
+    let peering = get_json(&app, PEERING, &jar, ip).await;
+    assert_eq!(peering["total"], 3);
+    let detail = get_json(&app, &format!("{ASNS}/64500"), &jar, ip).await;
+    assert_eq!(detail["prefixes"].as_array().expect("prefixes").len(), 2);
+    assert_eq!(detail["edges"].as_array().expect("edges").len(), 3);
+    assert_eq!(detail["ixps"].as_array().expect("ixps").len(), 1);
+    let analytics = get_json(&app, ANALYTICS, &jar, ip).await;
+    assert_eq!(analytics["gated"], false);
+    assert_eq!(analytics["totals"]["asns"], 3);
+    assert_eq!(analytics["totals"]["prefixes_v4"], 3);
+    assert_eq!(analytics["totals"]["prefixes_v6"], 1);
+    assert_eq!(analytics["totals"]["edges"], 2);
+    assert_eq!(analytics["totals"]["peering_edges"], 3);
+    assert_eq!(analytics["totals"]["observations"], 2);
+    assert_eq!(analytics["totals"]["collectors"], 2);
+    assert_eq!(by_source(&analytics, "ROUTEVIEWS")["asns"], 3);
+    assert_eq!(by_source(&analytics, "ROUTEVIEWS")["data_available"], true);
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        set_incomplete_consent_variant(&state.db, "ROUTEVIEWS", variant).await;
+
+        let asns = get_json(&app, ASNS, &jar, ip).await;
+        assert_eq!(asns["total"], 0, "variant {variant}");
+        assert_eq!(asns["items"], json!([]));
+        let prefixes = get_json(&app, PREFIXES, &jar, ip).await;
+        assert_eq!(prefixes["total"], 0, "variant {variant}");
+        assert_eq!(prefixes["items"], json!([]));
+        let peering = get_json(&app, PEERING, &jar, ip).await;
+        assert_eq!(peering["total"], 0, "variant {variant}");
+        assert_eq!(peering["items"], json!([]));
+        for uri in [ASNS, PREFIXES, PEERING] {
+            let runtime = get_json(&app, &format!("{uri}?country=PL"), &jar, ip).await;
+            assert_eq!(runtime["total"], 0, "{uri} variant {variant}");
+        }
+        let (status, error) = get_error(&app, &format!("{ASNS}/64500"), &jar, ip).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "variant {variant}");
+        assert_eq!(error["error"]["code"], "not_found");
+
+        let analytics = get_json(&app, ANALYTICS, &jar, ip).await;
+        assert_eq!(analytics["gated"], true, "variant {variant}");
+        assert_eq!(analytics["totals"]["asns"], 0, "variant {variant}");
+        assert_eq!(analytics["totals"]["prefixes_v4"], 0, "variant {variant}");
+        assert_eq!(analytics["totals"]["prefixes_v6"], 0, "variant {variant}");
+        assert_eq!(analytics["totals"]["edges"], 0, "variant {variant}");
+        assert_eq!(analytics["totals"]["peering_edges"], 0, "variant {variant}");
+        assert_eq!(analytics["totals"]["observations"], 0, "variant {variant}");
+        assert_eq!(analytics["totals"]["collectors"], 0, "variant {variant}");
+        let ripe = by_source(&analytics, "ROUTEVIEWS");
+        assert_eq!(ripe["asns"], 0);
+        assert_eq!(ripe["prefixes"], 0);
+        assert_eq!(ripe["edges"], 0);
+        assert_eq!(ripe["observations"], 0);
+        assert_eq!(ripe["data_available"], false);
+    }
+
+    set_complete_consent(&state.db, "ROUTEVIEWS").await;
+    set_incomplete_consent_variant(&state.db, "PEERINGDB", 0).await;
+    let detail = get_json(&app, &format!("{ASNS}/64500"), &jar, ip).await;
+    assert_eq!(detail["asn"]["ixp_count"], 0);
+    assert_eq!(detail["asn"]["city_count"], 0);
+    assert_eq!(detail["ixps"], json!([]));
+    assert_eq!(detail["prefixes"].as_array().expect("prefixes").len(), 2);
+    assert_eq!(detail["edges"].as_array().expect("edges").len(), 3);
+    let list = get_json(&app, ASNS, &jar, ip).await;
+    let alpha = list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["asn"] == 64500)
+        .expect("asn 64500");
+    assert_eq!(alpha["ixp_count"], 0);
+    assert_eq!(alpha["city_count"], 0);
+    let analytics = get_json(&app, ANALYTICS, &jar, ip).await;
+    assert_eq!(analytics["gated"], false);
+    assert_eq!(analytics["totals"]["asns"], 3);
+}

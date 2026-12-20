@@ -41,6 +41,14 @@ const AVAILABILITY_SQL: &str = r#"
                 SELECT 1 FROM source_catalog
                 WHERE key = 'PEERINGDB'
                   AND enabled AND license_status = 'approved'
+                  AND (
+                      NOT consent_required
+                      OR (
+                          consent_reference IS NOT NULL
+                          AND btrim(consent_reference) <> ''
+                          AND consent_date IS NOT NULL
+                      )
+                  )
             )
         ) AS declared_ixp_available,
         (
@@ -49,6 +57,14 @@ const AVAILABILITY_SQL: &str = r#"
                 SELECT 1 FROM source_catalog
                 WHERE key = 'WORLD_BANK_BANDWIDTH'
                   AND enabled AND license_status = 'approved'
+                  AND (
+                      NOT consent_required
+                      OR (
+                          consent_reference IS NOT NULL
+                          AND btrim(consent_reference) <> ''
+                          AND consent_date IS NOT NULL
+                      )
+                  )
             )
         ) AS country_bandwidth_available,
         (
@@ -57,11 +73,27 @@ const AVAILABILITY_SQL: &str = r#"
                     SELECT 1 FROM source_catalog
                     WHERE key IN ('MLAB_NDT', 'OOKLA_OPEN')
                       AND enabled AND license_status = 'approved'
+                      AND (
+                          NOT consent_required
+                          OR (
+                              consent_reference IS NOT NULL
+                              AND btrim(consent_reference) <> ''
+                              AND consent_date IS NOT NULL
+                          )
+                      )
                 )
                 WHEN $1::text IN ('MLAB_NDT', 'OOKLA_OPEN') THEN EXISTS (
                     SELECT 1 FROM source_catalog
                     WHERE key = $1::text
                       AND enabled AND license_status = 'approved'
+                      AND (
+                          NOT consent_required
+                          OR (
+                              consent_reference IS NOT NULL
+                              AND btrim(consent_reference) <> ''
+                              AND consent_date IS NOT NULL
+                          )
+                      )
                 )
                 ELSE false
             END
@@ -79,10 +111,10 @@ fn declared_totals_sql() -> String {
         COUNT(DISTINCT ix.id)::bigint AS ixp_count
     FROM network_ixp_members m
     JOIN source_catalog msc ON msc.key = m.source_key
-     AND msc.enabled AND msc.license_status = 'approved'
+     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
     JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
     JOIN source_catalog isc ON isc.key = ix.source_key
-     AND isc.enabled AND isc.license_status = 'approved'
+     AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
     WHERE m.active
       AND {ixp_visible}
       AND m.source_key = 'PEERINGDB'
@@ -107,15 +139,15 @@ fn declared_top_ixps_sql() -> String {
            ix.source_key
     FROM network_ixp_members m
     JOIN source_catalog msc ON msc.key = m.source_key
-     AND msc.enabled AND msc.license_status = 'approved'
+     AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
     JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
     JOIN source_catalog isc ON isc.key = ix.source_key
-     AND isc.enabled AND isc.license_status = 'approved'
+     AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
     LEFT JOIN LATERAL (
         SELECT c.name
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
         WHERE c.id = {city_resolved} AND c.active
           AND {city_visible}
         LIMIT 1
@@ -142,7 +174,7 @@ const COUNTRY_BANDWIDTH_SQL: &str = r#"
                cb.value::float8 AS value, cb.unit, cb.source_key
         FROM network_country_bandwidth cb
         JOIN source_catalog sc ON sc.key = cb.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE cb.active
           AND cb.source_key = 'WORLD_BANK_BANDWIDTH'
           AND ($1::text IS NULL OR cb.country_code::text = $1)
@@ -182,12 +214,12 @@ fn measured_sql() -> String {
            p.median_latency_ms::float8 AS median_latency_ms
     FROM network_performance_samples p
     JOIN source_catalog sc ON sc.key = p.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
     LEFT JOIN LATERAL (
         SELECT c.id, c.name
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
         WHERE c.id = {city_resolved} AND c.active
           AND {city_visible}
         LIMIT 1
@@ -196,7 +228,7 @@ fn measured_sql() -> String {
         SELECT op.id, op.name
         FROM network_operators op
         JOIN source_catalog osc ON osc.key = op.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
+         AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
         WHERE op.id = {operator_resolved} AND op.active
           AND {operator_visible}
         LIMIT 1
@@ -228,10 +260,10 @@ fn source_record_counts_sql() -> String {
             SELECT count(*)::bigint
             FROM network_ixp_members m
             JOIN source_catalog msc ON msc.key = m.source_key
-             AND msc.enabled AND msc.license_status = 'approved'
+             AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
             JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
             JOIN source_catalog isc ON isc.key = ix.source_key
-             AND isc.enabled AND isc.license_status = 'approved'
+             AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
             WHERE m.active
               AND {ixp_visible}
               AND m.source_key = 'PEERINGDB'
@@ -241,21 +273,21 @@ fn source_record_counts_sql() -> String {
             SELECT count(*)::bigint
             FROM network_country_bandwidth cb
             JOIN source_catalog sc ON sc.key = cb.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE cb.active AND cb.source_key = 'WORLD_BANK_BANDWIDTH'
         ) AS world_bank_records,
         (
             SELECT count(*)::bigint
             FROM network_performance_samples p
             JOIN source_catalog sc ON sc.key = p.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE p.active AND p.source_key = 'MLAB_NDT'
         ) AS mlab_records,
         (
             SELECT count(*)::bigint
             FROM network_performance_samples p
             JOIN source_catalog sc ON sc.key = p.source_key
-             AND sc.enabled AND sc.license_status = 'approved'
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
             WHERE p.active AND p.source_key = 'OOKLA_OPEN'
         ) AS ookla_records
 "#,

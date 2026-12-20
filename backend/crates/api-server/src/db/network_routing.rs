@@ -63,6 +63,14 @@ const ROUTING_GATED_SQL: &str = r#"
         )
           AND enabled
           AND license_status = 'approved'
+          AND (
+              NOT consent_required
+              OR (
+                  consent_reference IS NOT NULL
+                  AND btrim(consent_reference) <> ''
+                  AND consent_date IS NOT NULL
+              )
+          )
     )
 "#;
 
@@ -96,10 +104,10 @@ fn asn_summary_cte() -> String {
                 SELECT count(DISTINCT ix.id)::bigint
                 FROM network_ixp_members m
                 JOIN source_catalog msc ON msc.key = m.source_key
-                 AND msc.enabled AND msc.license_status = 'approved'
+                 AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                 JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
                 JOIN source_catalog isc ON isc.key = ix.source_key
-                 AND isc.enabled AND isc.license_status = 'approved'
+                 AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
                 WHERE m.active AND op.id IS NOT NULL AND m.operator_id = op.id
                   AND {ixp_visible}
             ) AS ixp_count,
@@ -107,10 +115,10 @@ fn asn_summary_cte() -> String {
                 SELECT count(DISTINCT cc.id)::bigint
                 FROM network_ixp_members m
                 JOIN source_catalog msc ON msc.key = m.source_key
-                 AND msc.enabled AND msc.license_status = 'approved'
+                 AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                 JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
                 JOIN source_catalog isc ON isc.key = ix.source_key
-                 AND isc.enabled AND isc.license_status = 'approved'
+                 AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
                 JOIN network_cities cc ON cc.id = {city_resolved} AND cc.active
                 JOIN source_catalog ccs ON ccs.key = cc.source_key AND {city_source}
                 WHERE m.active AND op.id IS NOT NULL AND m.operator_id = op.id
@@ -121,21 +129,21 @@ fn asn_summary_cte() -> String {
                 SELECT count(*)::bigint
                 FROM network_prefixes p
                 JOIN source_catalog psc ON psc.key = p.source_key
-                 AND psc.enabled AND psc.license_status = 'approved'
+                 AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
                 WHERE p.active AND p.af = 4 AND {prefix_match}
             ) AS prefix_count_v4,
             (
                 SELECT count(*)::bigint
                 FROM network_prefixes p
                 JOIN source_catalog psc ON psc.key = p.source_key
-                 AND psc.enabled AND psc.license_status = 'approved'
+                 AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
                 WHERE p.active AND p.af = 6 AND {prefix_match}
             ) AS prefix_count_v6,
             (
                 SELECT count(*)::bigint
                 FROM network_prefixes p
                 JOIN source_catalog psc ON psc.key = p.source_key
-                 AND psc.enabled AND psc.license_status = 'approved'
+                 AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
                 WHERE p.active AND p.rpki_status = 'INVALID' AND {prefix_match}
             ) AS prefix_count_invalid_rpki,
             (
@@ -146,13 +154,13 @@ fn asn_summary_cte() -> String {
                     SELECT p.source_key
                     FROM network_prefixes p
                     JOIN source_catalog psc ON psc.key = p.source_key
-                     AND psc.enabled AND psc.license_status = 'approved'
+                     AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
                     WHERE p.active AND {prefix_match}
                     UNION
                     SELECT e.source_key
                     FROM network_peering_edges e
                     JOIN source_catalog esc ON esc.key = e.source_key
-                     AND esc.enabled AND esc.license_status = 'approved'
+                     AND esc.enabled AND esc.license_status = 'approved' AND (NOT esc.consent_required OR (esc.consent_reference IS NOT NULL AND btrim(esc.consent_reference) <> '' AND esc.consent_date IS NOT NULL))
                     JOIN network_asns other
                       ON other.id = CASE
                           WHEN {edge_from_resolved} = a.id THEN {edge_to_resolved}
@@ -160,7 +168,7 @@ fn asn_summary_cte() -> String {
                          END
                      AND other.active
                     JOIN source_catalog osc ON osc.key = other.source_key
-                     AND osc.enabled AND osc.license_status = 'approved'
+                     AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
                     WHERE e.active
                       AND (e.from_asn_id = a.id OR e.to_asn_id = a.id
                            OR e.from_asn_id IN {source_ids}
@@ -170,7 +178,7 @@ fn asn_summary_cte() -> String {
                     SELECT o.source_key
                     FROM network_routing_observations o
                     JOIN source_catalog osc ON osc.key = o.source_key
-                     AND osc.enabled AND osc.license_status = 'approved'
+                     AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
                     WHERE o.active
                       AND (o.origin_asn = a.asn OR o.peer_asn = a.asn
                            OR o.origin_asn IN {source_asns}
@@ -183,13 +191,13 @@ fn asn_summary_cte() -> String {
                     SELECT p.observed_at AS observed_day
                     FROM network_prefixes p
                     JOIN source_catalog psc ON psc.key = p.source_key
-                     AND psc.enabled AND psc.license_status = 'approved'
+                     AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
                     WHERE p.active AND {prefix_match}
                     UNION ALL
                     SELECT e.observed_at
                     FROM network_peering_edges e
                     JOIN source_catalog esc ON esc.key = e.source_key
-                     AND esc.enabled AND esc.license_status = 'approved'
+                     AND esc.enabled AND esc.license_status = 'approved' AND (NOT esc.consent_required OR (esc.consent_reference IS NOT NULL AND btrim(esc.consent_reference) <> '' AND esc.consent_date IS NOT NULL))
                     JOIN network_asns other
                       ON other.id = CASE
                           WHEN {edge_from_resolved} = a.id THEN {edge_to_resolved}
@@ -197,7 +205,7 @@ fn asn_summary_cte() -> String {
                          END
                      AND other.active
                     JOIN source_catalog osc ON osc.key = other.source_key
-                     AND osc.enabled AND osc.license_status = 'approved'
+                     AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
                     WHERE e.active
                       AND (e.from_asn_id = a.id OR e.to_asn_id = a.id
                            OR e.from_asn_id IN {source_ids}
@@ -207,7 +215,7 @@ fn asn_summary_cte() -> String {
                     SELECT (o.observed_at AT TIME ZONE 'UTC')::date
                     FROM network_routing_observations o
                     JOIN source_catalog osc ON osc.key = o.source_key
-                     AND osc.enabled AND osc.license_status = 'approved'
+                     AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
                     WHERE o.active
                       AND (o.origin_asn = a.asn OR o.peer_asn = a.asn
                            OR o.origin_asn IN {source_asns}
@@ -216,12 +224,12 @@ fn asn_summary_cte() -> String {
             ) AS observed_at
         FROM network_asns a
         JOIN source_catalog sc ON sc.key = a.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         LEFT JOIN LATERAL (
             SELECT op.id, op.name
             FROM network_operators op
             JOIN source_catalog osc ON osc.key = op.source_key
-             AND osc.enabled AND osc.license_status = 'approved'
+             AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
             WHERE op.active
               AND {operator_visible}
               AND (
@@ -276,13 +284,13 @@ fn asn_filters_sql() -> String {
               SELECT 1
               FROM network_peering_edges re
               JOIN source_catalog resc ON resc.key = re.source_key
-               AND resc.enabled AND resc.license_status = 'approved'
+               AND resc.enabled AND resc.license_status = 'approved' AND (NOT resc.consent_required OR (resc.consent_reference IS NOT NULL AND btrim(resc.consent_reference) <> '' AND resc.consent_date IS NOT NULL))
               JOIN network_asns fa ON fa.id = re.from_asn_id AND fa.active
               JOIN source_catalog fasc ON fasc.key = fa.source_key
-               AND fasc.enabled AND fasc.license_status = 'approved'
+               AND fasc.enabled AND fasc.license_status = 'approved' AND (NOT fasc.consent_required OR (fasc.consent_reference IS NOT NULL AND btrim(fasc.consent_reference) <> '' AND fasc.consent_date IS NOT NULL))
               JOIN network_asns ta ON ta.id = re.to_asn_id AND ta.active
               JOIN source_catalog tasc ON tasc.key = ta.source_key
-               AND tasc.enabled AND tasc.license_status = 'approved'
+               AND tasc.enabled AND tasc.license_status = 'approved' AND (NOT tasc.consent_required OR (tasc.consent_reference IS NOT NULL AND btrim(tasc.consent_reference) <> '' AND tasc.consent_date IS NOT NULL))
               WHERE re.active AND re.relationship = $5::text
                 AND {fa_visible}
                 AND {ta_visible}
@@ -300,12 +308,12 @@ fn prefix_from_sql() -> String {
         r#"
     FROM network_prefixes p
     JOIN source_catalog sc ON sc.key = p.source_key
-     AND sc.enabled AND sc.license_status = 'approved'
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
     LEFT JOIN LATERAL (
         SELECT a.id, a.asn, a.name, a.country_code
         FROM network_asns a
         JOIN source_catalog asrc ON asrc.key = a.source_key
-         AND asrc.enabled AND asrc.license_status = 'approved'
+         AND asrc.enabled AND asrc.license_status = 'approved' AND (NOT asrc.consent_required OR (asrc.consent_reference IS NOT NULL AND btrim(asrc.consent_reference) <> '' AND asrc.consent_date IS NOT NULL))
         WHERE a.active
           AND {asn_visible}
           AND (
@@ -365,13 +373,13 @@ fn peering_from_sql() -> String {
         r#"
     FROM network_peering_edges e
     JOIN source_catalog esc ON esc.key = e.source_key
-     AND esc.enabled AND esc.license_status = 'approved'
+     AND esc.enabled AND esc.license_status = 'approved' AND (NOT esc.consent_required OR (esc.consent_reference IS NOT NULL AND btrim(esc.consent_reference) <> '' AND esc.consent_date IS NOT NULL))
     JOIN network_asns fa ON fa.id = {from_resolved} AND fa.active
     JOIN source_catalog fasc ON fasc.key = fa.source_key
-     AND fasc.enabled AND fasc.license_status = 'approved'
+     AND fasc.enabled AND fasc.license_status = 'approved' AND (NOT fasc.consent_required OR (fasc.consent_reference IS NOT NULL AND btrim(fasc.consent_reference) <> '' AND fasc.consent_date IS NOT NULL))
     JOIN network_asns ta ON ta.id = {to_resolved} AND ta.active
     JOIN source_catalog tasc ON tasc.key = ta.source_key
-     AND tasc.enabled AND tasc.license_status = 'approved'
+     AND tasc.enabled AND tasc.license_status = 'approved' AND (NOT tasc.consent_required OR (tasc.consent_reference IS NOT NULL AND btrim(tasc.consent_reference) <> '' AND tasc.consent_date IS NOT NULL))
     WHERE {fa_visible}
       AND {ta_visible}
       AND fa.id <> ta.id
@@ -414,7 +422,7 @@ fn asn_ixp_presence_sql() -> String {
                     THEN 'CITY' ELSE 'UNKNOWN' END AS location_precision
         FROM network_asns a
         JOIN source_catalog asrc ON asrc.key = a.source_key
-         AND asrc.enabled AND asrc.license_status = 'approved'
+         AND asrc.enabled AND asrc.license_status = 'approved' AND (NOT asrc.consent_required OR (asrc.consent_reference IS NOT NULL AND btrim(asrc.consent_reference) <> '' AND asrc.consent_date IS NOT NULL))
         JOIN network_operators op
           ON op.active
          AND (
@@ -422,18 +430,18 @@ fn asn_ixp_presence_sql() -> String {
              OR (a.operator_id IS NULL AND op.asn = a.asn)
          )
         JOIN source_catalog osc ON osc.key = op.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
+         AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
         JOIN network_ixp_members m ON m.operator_id = op.id AND m.active
         JOIN source_catalog msc ON msc.key = m.source_key
-         AND msc.enabled AND msc.license_status = 'approved'
+         AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
         JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
         JOIN source_catalog isc ON isc.key = ix.source_key
-         AND isc.enabled AND isc.license_status = 'approved'
+         AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
         LEFT JOIN LATERAL (
             SELECT c.name
             FROM network_cities c
             JOIN source_catalog csc ON csc.key = c.source_key
-             AND csc.enabled AND csc.license_status = 'approved'
+             AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
             WHERE c.id = {city_resolved} AND c.active
               AND {city_visible}
             LIMIT 1
@@ -463,7 +471,7 @@ fn routing_cte() -> String {
         SELECT a.id, a.asn, a.country_code::text AS country_code, a.source_key
         FROM network_asns a
         JOIN source_catalog sc ON sc.key = a.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE a.active
           AND {asn_visible}
     ),
@@ -474,7 +482,7 @@ fn routing_cte() -> String {
                fa.country_code AS from_country, ta.country_code AS to_country
         FROM network_peering_edges e
         JOIN source_catalog esc ON esc.key = e.source_key
-         AND esc.enabled AND esc.license_status = 'approved'
+         AND esc.enabled AND esc.license_status = 'approved' AND (NOT esc.consent_required OR (esc.consent_reference IS NOT NULL AND btrim(esc.consent_reference) <> '' AND esc.consent_date IS NOT NULL))
         JOIN gated_asns fa ON fa.id = {from_resolved}
         JOIN gated_asns ta ON ta.id = {to_resolved}
         WHERE e.active AND fa.id <> ta.id
@@ -485,7 +493,7 @@ fn routing_cte() -> String {
                p.rpki_status, p.source_key, p.observed_at, oa.country_code
         FROM network_prefixes p
         JOIN source_catalog psc ON psc.key = p.source_key
-         AND psc.enabled AND psc.license_status = 'approved'
+         AND psc.enabled AND psc.license_status = 'approved' AND (NOT psc.consent_required OR (psc.consent_reference IS NOT NULL AND btrim(psc.consent_reference) <> '' AND psc.consent_date IS NOT NULL))
         LEFT JOIN LATERAL (
             SELECT a.asn, a.country_code
             FROM gated_asns a
@@ -518,7 +526,7 @@ fn routing_cte() -> String {
                o.observed_at, oa.country_code AS origin_country
         FROM network_routing_observations o
         JOIN source_catalog osc ON osc.key = o.source_key
-         AND osc.enabled AND osc.license_status = 'approved'
+         AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
         LEFT JOIN LATERAL (
             SELECT a.country_code
             FROM gated_asns a

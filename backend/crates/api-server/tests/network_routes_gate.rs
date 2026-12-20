@@ -317,3 +317,105 @@ async fn city_connectivity_requires_gated_active_city_source(pool: PgPool) {
     .await;
     assert_eq!(restored["routes"].as_array().expect("routes").len(), 2);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn routes_landings_and_connectivity_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_consent_evidence,
+        set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.246",
+        "network-routes-consent-admin",
+        "network routes consent password",
+    )
+    .await;
+    let ip = "198.51.100.246";
+    let fixtures = seed(&pool).await;
+
+    for key in ["OSM", "EMODNET_HA", "WIKIDATA"] {
+        set_complete_consent_keys(&state.db, &[key]).await;
+    }
+
+    let routes = get_json(&app, ROUTES, &jar, ip).await;
+    assert_eq!(
+        routes["total"], 3,
+        "complete consent keeps all routes visible"
+    );
+    assert!(ids(&routes).contains(&fixtures.route_a));
+    let landings = get_json(&app, &format!("{LANDINGS}?scope=ALL"), &jar, ip).await;
+    assert_eq!(
+        landings["total"], 4,
+        "complete consent keeps landings visible"
+    );
+    let connectivity = get_json(
+        &app,
+        &format!(
+            "/api/infra/v1/network/cities/{}/connectivity",
+            fixtures.pl_city
+        ),
+        &jar,
+        ip,
+    )
+    .await;
+    assert_eq!(connectivity["routes"].as_array().expect("routes").len(), 2);
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        set_incomplete_consent_variant(&state.db, "OSM", variant).await;
+
+        let routes = get_json(&app, ROUTES, &jar, ip).await;
+        assert_eq!(routes["total"], 2, "OSM routes hidden, variant {variant}");
+        assert!(!ids(&routes).contains(&fixtures.route_a));
+        assert_eq!(
+            item_named(&routes, "Delta Metadata Route")["landing_count"],
+            0,
+            "hidden OSM landing no longer counts in connectivity metadata"
+        );
+        let (status, error) =
+            get_error(&app, &format!("{ROUTES}/{}", fixtures.route_a), &jar, ip).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "variant {variant}");
+        assert_eq!(error["error"]["code"], "not_found");
+
+        let landings = get_json(&app, &format!("{LANDINGS}?scope=ALL"), &jar, ip).await;
+        assert_eq!(
+            landings["total"], 3,
+            "OSM landings hidden, variant {variant}"
+        );
+        assert!(!ids(&landings).contains(&fixtures.pl_landing));
+
+        let pl_connectivity = get_json(
+            &app,
+            &format!(
+                "/api/infra/v1/network/cities/{}/connectivity",
+                fixtures.pl_city
+            ),
+            &jar,
+            ip,
+        )
+        .await;
+        assert_eq!(
+            pl_connectivity["routes"],
+            json!([]),
+            "hidden OSM landing no longer matches city connectivity, variant {variant}"
+        );
+        let sources = get_json(&app, SOURCES, &jar, ip).await;
+        assert_eq!(source(&sources, "OSM")["data_available"], false);
+    }
+
+    set_consent_evidence(
+        &state.db,
+        "OSM",
+        true,
+        Some("TEST-CONSENT-REF"),
+        Some("2026-12-18"),
+    )
+    .await;
+    let restored = get_json(&app, ROUTES, &jar, ip).await;
+    assert_eq!(restored["total"], 3);
+    let restored_landings = get_json(&app, &format!("{LANDINGS}?scope=ALL"), &jar, ip).await;
+    assert_eq!(restored_landings["total"], 4);
+}

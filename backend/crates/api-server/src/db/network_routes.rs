@@ -160,20 +160,20 @@ fn route_select_sql() -> String {
            EXISTS (
                SELECT 1 FROM network_route_segments hs
                JOIN source_catalog hssc ON hssc.key = hs.source_key
-                AND hssc.enabled AND hssc.license_status = 'approved'
+                AND hssc.enabled AND hssc.license_status = 'approved' AND (NOT hssc.consent_required OR (hssc.consent_reference IS NOT NULL AND btrim(hssc.consent_reference) <> '' AND hssc.consent_date IS NOT NULL))
                WHERE hs.route_id = r.id AND hs.active AND hs.is_approximate
            ) AS has_approximate_segments,
            (SELECT count(*) FROM network_route_segments cs
             JOIN source_catalog cssc ON cssc.key = cs.source_key
-             AND cssc.enabled AND cssc.license_status = 'approved'
+             AND cssc.enabled AND cssc.license_status = 'approved' AND (NOT cssc.consent_required OR (cssc.consent_reference IS NOT NULL AND btrim(cssc.consent_reference) <> '' AND cssc.consent_date IS NOT NULL))
             WHERE cs.route_id = r.id AND cs.active) AS segment_count,
            (SELECT count(*) FROM network_route_landings rl
             JOIN source_catalog rlsc ON rlsc.key = rl.source_key
-             AND rlsc.enabled AND rlsc.license_status = 'approved'
+             AND rlsc.enabled AND rlsc.license_status = 'approved' AND (NOT rlsc.consent_required OR (rlsc.consent_reference IS NOT NULL AND btrim(rlsc.consent_reference) <> '' AND rlsc.consent_date IS NOT NULL))
             JOIN network_landing_points lp
               ON lp.id = {landing_resolved} AND lp.active
             JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-             AND lpsc.enabled AND lpsc.license_status = 'approved'
+             AND lpsc.enabled AND lpsc.license_status = 'approved' AND (NOT lpsc.consent_required OR (lpsc.consent_reference IS NOT NULL AND btrim(lpsc.consent_reference) <> '' AND lpsc.consent_date IS NOT NULL))
             WHERE rl.route_id = r.id AND rl.active AND {landing_visible}) AS landing_count,
            r.active"#,
         landing_resolved = resolved_target_sql("LANDING", "rl.landing_id"),
@@ -184,7 +184,7 @@ fn route_select_sql() -> String {
 const ROUTE_FROM: &str = "\
     FROM network_routes r
     JOIN source_catalog sc ON sc.key = r.source_key
-     AND sc.enabled AND sc.license_status = 'approved'";
+     AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))";
 
 fn push_route_filters(query: &mut QueryBuilder<Postgres>, filters: &RouteFilters) {
     query.push(" WHERE r.active AND ");
@@ -196,7 +196,7 @@ fn push_route_filters(query: &mut QueryBuilder<Postgres>, filters: &RouteFilters
                 EXISTS (
                     SELECT 1 FROM network_route_segments fs
                     JOIN source_catalog fssc ON fssc.key = fs.source_key
-                     AND fssc.enabled AND fssc.license_status = 'approved'
+                     AND fssc.enabled AND fssc.license_status = 'approved' AND (NOT fssc.consent_required OR (fssc.consent_reference IS NOT NULL AND btrim(fssc.consent_reference) <> '' AND fssc.consent_date IS NOT NULL))
                     WHERE fs.route_id = r.id AND fs.active
                       AND (fs.from_country_code::text = ",
         );
@@ -209,11 +209,11 @@ fn push_route_filters(query: &mut QueryBuilder<Postgres>, filters: &RouteFilters
                 OR EXISTS (
                     SELECT 1 FROM network_route_landings frl
                     JOIN source_catalog frlsc ON frlsc.key = frl.source_key
-                     AND frlsc.enabled AND frlsc.license_status = 'approved'
+                     AND frlsc.enabled AND frlsc.license_status = 'approved' AND (NOT frlsc.consent_required OR (frlsc.consent_reference IS NOT NULL AND btrim(frlsc.consent_reference) <> '' AND frlsc.consent_date IS NOT NULL))
                     JOIN network_landing_points flp
                       ON flp.id = {flp_resolved} AND flp.active
                     JOIN source_catalog flpsc ON flpsc.key = flp.source_key
-                     AND flpsc.enabled AND flpsc.license_status = 'approved'
+                     AND flpsc.enabled AND flpsc.license_status = 'approved' AND (NOT flpsc.consent_required OR (flpsc.consent_reference IS NOT NULL AND btrim(flpsc.consent_reference) <> '' AND flpsc.consent_date IS NOT NULL))
                     WHERE frl.route_id = r.id AND frl.active
                       AND {flp_visible}
                       AND flp.country_code::text = ",
@@ -263,7 +263,7 @@ fn push_route_filters(query: &mut QueryBuilder<Postgres>, filters: &RouteFilters
             " AND EXISTS (
                 SELECT 1 FROM network_route_segments bs
                 JOIN source_catalog bssc ON bssc.key = bs.source_key
-                 AND bssc.enabled AND bssc.license_status = 'approved'
+                 AND bssc.enabled AND bssc.license_status = 'approved' AND (NOT bssc.consent_required OR (bssc.consent_reference IS NOT NULL AND btrim(bssc.consent_reference) <> '' AND bssc.consent_date IS NOT NULL))
                 WHERE bs.route_id = r.id AND bs.active
                   AND ST_Intersects(bs.geom, ST_MakeEnvelope(",
         );
@@ -418,11 +418,11 @@ fn route_segments_sql() -> String {
                      ELSE ST_AsGeoJSON(s.geom, 5)::json END AS geometry
          FROM network_route_segments s
          JOIN source_catalog ssc ON ssc.key = s.source_key
-          AND ssc.enabled AND ssc.license_status = 'approved'
+          AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL))
          LEFT JOIN LATERAL (
              SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {from_city_resolved} AND c.active
                AND {city_vis}
              LIMIT 1
@@ -430,7 +430,7 @@ fn route_segments_sql() -> String {
          LEFT JOIN LATERAL (
              SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {to_city_resolved} AND c.active
                AND {city_vis}
              LIMIT 1
@@ -438,7 +438,7 @@ fn route_segments_sql() -> String {
          LEFT JOIN LATERAL (
              SELECT lp.id, lp.name FROM network_landing_points lp
              JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-              AND lpsc.enabled AND lpsc.license_status = 'approved'
+              AND lpsc.enabled AND lpsc.license_status = 'approved' AND (NOT lpsc.consent_required OR (lpsc.consent_reference IS NOT NULL AND btrim(lpsc.consent_reference) <> '' AND lpsc.consent_date IS NOT NULL))
              WHERE lp.id = {from_landing_resolved} AND lp.active
                AND {landing_vis}
              LIMIT 1
@@ -446,7 +446,7 @@ fn route_segments_sql() -> String {
          LEFT JOIN LATERAL (
              SELECT lp.id, lp.name FROM network_landing_points lp
              JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-              AND lpsc.enabled AND lpsc.license_status = 'approved'
+              AND lpsc.enabled AND lpsc.license_status = 'approved' AND (NOT lpsc.consent_required OR (lpsc.consent_reference IS NOT NULL AND btrim(lpsc.consent_reference) <> '' AND lpsc.consent_date IS NOT NULL))
              WHERE lp.id = {to_landing_resolved} AND lp.active
                AND {landing_vis}
              LIMIT 1
@@ -527,11 +527,11 @@ fn landing_from_sql() -> String {
     format!(
         " FROM network_landing_points lp
          JOIN source_catalog sc ON sc.key = lp.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          LEFT JOIN LATERAL (
              SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {city_resolved} AND c.active
                AND {city_vis}
              LIMIT 1
@@ -742,15 +742,15 @@ fn route_landings_sql() -> String {
                 lp.source_key
          FROM network_route_landings rl
          JOIN source_catalog rlsc ON rlsc.key = rl.source_key
-          AND rlsc.enabled AND rlsc.license_status = 'approved'
+          AND rlsc.enabled AND rlsc.license_status = 'approved' AND (NOT rlsc.consent_required OR (rlsc.consent_reference IS NOT NULL AND btrim(rlsc.consent_reference) <> '' AND rlsc.consent_date IS NOT NULL))
          JOIN network_landing_points lp
            ON lp.id = {landing_resolved} AND lp.active
          JOIN source_catalog sc ON sc.key = lp.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          LEFT JOIN LATERAL (
              SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {city_resolved} AND c.active
                AND {city_vis}
              LIMIT 1
@@ -805,6 +805,8 @@ async fn route_attribution(pool: &PgPool, source_key: &str) -> Result<RouteAttri
         "SELECT key AS source_key, license, attribution, terms_url
          FROM source_catalog
          WHERE key = $1 AND enabled AND license_status = 'approved'
+           AND (NOT consent_required OR (consent_reference IS NOT NULL
+                AND btrim(consent_reference) <> '' AND consent_date IS NOT NULL))
          LIMIT 1",
     )
     .bind(source_key)
@@ -859,7 +861,7 @@ fn city_connectivity_sql() -> String {
                OR EXISTS (
                    SELECT 1 FROM network_landing_points sfp
                    JOIN source_catalog sfpsc ON sfpsc.key = sfp.source_key
-                    AND sfpsc.enabled AND sfpsc.license_status = 'approved'
+                    AND sfpsc.enabled AND sfpsc.license_status = 'approved' AND (NOT sfpsc.consent_required OR (sfpsc.consent_reference IS NOT NULL AND btrim(sfpsc.consent_reference) <> '' AND sfpsc.consent_date IS NOT NULL))
                    WHERE sfp.id = {from_landing_self_resolved}
                      AND {from_landing_city_resolved} = $1
                      AND sfp.active AND {from_landing_visible}
@@ -870,7 +872,7 @@ fn city_connectivity_sql() -> String {
                OR EXISTS (
                    SELECT 1 FROM network_landing_points stp
                    JOIN source_catalog stpsc ON stpsc.key = stp.source_key
-                    AND stpsc.enabled AND stpsc.license_status = 'approved'
+                    AND stpsc.enabled AND stpsc.license_status = 'approved' AND (NOT stpsc.consent_required OR (stpsc.consent_reference IS NOT NULL AND btrim(stpsc.consent_reference) <> '' AND stpsc.consent_date IS NOT NULL))
                    WHERE stp.id = {to_landing_self_resolved}
                      AND {to_landing_city_resolved} = $1
                      AND stp.active AND {to_landing_visible}
@@ -885,13 +887,13 @@ fn city_connectivity_sql() -> String {
     FROM network_route_segments s
     JOIN network_routes r ON r.id = s.route_id AND r.active
     JOIN source_catalog rsc ON rsc.key = r.source_key
-     AND rsc.enabled AND rsc.license_status = 'approved'
+     AND rsc.enabled AND rsc.license_status = 'approved' AND (NOT rsc.consent_required OR (rsc.consent_reference IS NOT NULL AND btrim(rsc.consent_reference) <> '' AND rsc.consent_date IS NOT NULL))
     JOIN source_catalog ssc ON ssc.key = s.source_key
-     AND ssc.enabled AND ssc.license_status = 'approved'
+     AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL))
     LEFT JOIN LATERAL (
         SELECT c.id, c.name, c.country_code FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
         WHERE c.id = {from_city_join_resolved} AND c.active
           AND {city_visible}
         LIMIT 1
@@ -899,7 +901,7 @@ fn city_connectivity_sql() -> String {
     LEFT JOIN LATERAL (
         SELECT c.id, c.name, c.country_code FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
-         AND csc.enabled AND csc.license_status = 'approved'
+         AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
         WHERE c.id = {to_city_join_resolved} AND c.active
           AND {city_visible}
         LIMIT 1
@@ -907,7 +909,7 @@ fn city_connectivity_sql() -> String {
     LEFT JOIN LATERAL (
         SELECT lp.id, lp.name FROM network_landing_points lp
         JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-         AND lpsc.enabled AND lpsc.license_status = 'approved'
+         AND lpsc.enabled AND lpsc.license_status = 'approved' AND (NOT lpsc.consent_required OR (lpsc.consent_reference IS NOT NULL AND btrim(lpsc.consent_reference) <> '' AND lpsc.consent_date IS NOT NULL))
         WHERE lp.id = {from_landing_join_resolved} AND lp.active
           AND {landing_visible}
         LIMIT 1
@@ -915,7 +917,7 @@ fn city_connectivity_sql() -> String {
     LEFT JOIN LATERAL (
         SELECT lp.id, lp.name FROM network_landing_points lp
         JOIN source_catalog lpsc ON lpsc.key = lp.source_key
-         AND lpsc.enabled AND lpsc.license_status = 'approved'
+         AND lpsc.enabled AND lpsc.license_status = 'approved' AND (NOT lpsc.consent_required OR (lpsc.consent_reference IS NOT NULL AND btrim(lpsc.consent_reference) <> '' AND lpsc.consent_date IS NOT NULL))
         WHERE lp.id = {to_landing_join_resolved} AND lp.active
           AND {landing_visible}
         LIMIT 1
@@ -928,7 +930,7 @@ fn city_connectivity_sql() -> String {
           OR EXISTS (
               SELECT 1 FROM network_landing_points clp1
               JOIN source_catalog clpsc ON clpsc.key = clp1.source_key
-               AND clpsc.enabled AND clpsc.license_status = 'approved'
+               AND clpsc.enabled AND clpsc.license_status = 'approved' AND (NOT clpsc.consent_required OR (clpsc.consent_reference IS NOT NULL AND btrim(clpsc.consent_reference) <> '' AND clpsc.consent_date IS NOT NULL))
               WHERE clp1.id = {from_landing_where_resolved}
                 AND {where_from_landing_city_resolved} = $1
                 AND clp1.active AND {where_from_landing_visible}
@@ -936,7 +938,7 @@ fn city_connectivity_sql() -> String {
           OR EXISTS (
               SELECT 1 FROM network_landing_points clp2
               JOIN source_catalog clpsc2 ON clpsc2.key = clp2.source_key
-               AND clpsc2.enabled AND clpsc2.license_status = 'approved'
+               AND clpsc2.enabled AND clpsc2.license_status = 'approved' AND (NOT clpsc2.consent_required OR (clpsc2.consent_reference IS NOT NULL AND btrim(clpsc2.consent_reference) <> '' AND clpsc2.consent_date IS NOT NULL))
               WHERE clp2.id = {to_landing_where_resolved}
                 AND {where_to_landing_city_resolved} = $1
                 AND clp2.active AND {where_to_landing_visible}
@@ -1053,7 +1055,7 @@ pub async fn city_connectivity(
     let city_sql = format!(
         "SELECT c.id FROM network_cities c
          JOIN source_catalog sc ON sc.key = c.source_key
-          AND sc.enabled AND sc.license_status = 'approved'
+          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
          WHERE c.id = $1 AND c.active AND {}
          LIMIT 1",
         visible_clause("CITY", "c.id")

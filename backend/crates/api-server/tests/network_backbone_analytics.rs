@@ -576,3 +576,76 @@ async fn backbone_analytics_gated_true_when_all_backbone_sources_unavailable(poo
     assert_eq!(osm_off["data_available"], false);
     assert_eq!(by_source(&restored, "OSM")["data_available"], true);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn backbone_analytics_requires_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "198.51.100.250",
+        "network-backbone-consent-admin",
+        ADMIN_PASSWORD,
+    )
+    .await;
+    let ip = "198.51.100.250";
+    let _fixtures = seed(&pool).await;
+    let keys = ["OSM", "EMODNET_HA", "WIKIDATA"];
+    set_complete_consent_keys(&state.db, &keys).await;
+
+    let body = get_json(&app, BACKBONE, &jar, ip).await;
+    assert_no_forbidden_keys(&body);
+    assert_eq!(body["gated"], false);
+    assert_eq!(body["totals"]["routes"], 3);
+    assert_eq!(body["totals"]["active_routes"], 1);
+    assert_eq!(body["totals"]["landing_points"], 4);
+    assert_eq!(body["totals"]["segments"], 2);
+    assert!(approx(&body["known_length_km"], 120.5));
+    assert_eq!(by_source(&body, "OSM")["routes"], 1);
+    assert_eq!(by_source(&body, "OSM")["landings"], 1);
+    assert_eq!(by_source(&body, "OSM")["data_available"], true);
+    assert_eq!(by_source(&body, "EMODNET_HA")["routes"], 1);
+    assert_eq!(by_source(&body, "EMODNET_HA")["landings"], 3);
+    assert_eq!(by_source(&body, "EMODNET_HA")["data_available"], true);
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        for key in keys {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        let body = get_json(&app, BACKBONE, &jar, ip).await;
+        assert_no_forbidden_keys(&body);
+        assert_eq!(body["gated"], true, "variant {variant}");
+        assert_zero_totals(&body);
+        assert_eq!(body["known_length_km"], Value::Null);
+        assert_eq!(body["by_country"], json!([]));
+        assert_eq!(body["by_status"], json!([]));
+        assert_eq!(body["by_type"], json!([]));
+        assert_eq!(body["top_owners"], json!([]));
+        for key in ["OSM", "EMODNET_HA", "WIKIDATA"] {
+            assert_eq!(
+                by_source(&body, key)["routes"],
+                0,
+                "{key} variant {variant}"
+            );
+            assert_eq!(
+                by_source(&body, key)["landings"],
+                0,
+                "{key} variant {variant}"
+            );
+            assert_eq!(
+                by_source(&body, key)["data_available"],
+                false,
+                "{key} variant {variant}"
+            );
+            assert_eq!(
+                freshness(&body, key)["data_available"],
+                false,
+                "{key} variant {variant}"
+            );
+        }
+    }
+}

@@ -2849,3 +2849,202 @@ async fn existing_external_landing_properties_are_preserved(pool: PgPool) {
     );
     assert!(value(&props, "country_code").is_none());
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_performance_tiles_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "203.0.113.202",
+        "network-enrichment-performance-consent-admin",
+        "network enrichment performance consent password",
+    )
+    .await;
+    let ip = "203.0.113.202";
+    let (warsaw, krakow, _gdansk, _poznan) = seed_performance(&pool).await;
+    let keys = [
+        "GEONAMES",
+        "PEERINGDB",
+        "PCH_IXP_DIRECTORY",
+        "MLAB_NDT",
+        "OOKLA_OPEN",
+    ];
+    set_complete_consent_keys(&state.db, &keys).await;
+
+    let layers = tile_layers(&app, PERFORMANCE_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+    let performance = layer(&layers, PERFORMANCE_LAYER);
+    let (_, props) =
+        feature_by_id(performance, "city_id", warsaw).expect("Warsaw performance feature");
+    assert_eq!(
+        value(&props, "source_keys").and_then(MvtValue::as_str),
+        Some("MLAB_NDT,OOKLA_OPEN,PEERINGDB")
+    );
+    let krakow_layers = tile_layers(&app, PERFORMANCE_LAYER, KRAKOW.0, KRAKOW.1, 8, &jar, ip).await;
+    assert!(feature_by_id(layer(&krakow_layers, PERFORMANCE_LAYER), "city_id", krakow).is_some());
+
+    drop_consent_constraint(&state.db).await;
+    set_incomplete_consent_variant(&state.db, "MLAB_NDT", 0).await;
+    assert_empty_tile(&app, PERFORMANCE_LAYER, KRAKOW.0, KRAKOW.1, 8, &jar, ip).await;
+    let layers = tile_layers(&app, PERFORMANCE_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+    let (_, props) = feature_by_id(layer(&layers, PERFORMANCE_LAYER), "city_id", warsaw)
+        .expect("Warsaw measured feature remains");
+    assert_eq!(
+        value(&props, "source_keys").and_then(MvtValue::as_str),
+        Some("OOKLA_OPEN,PEERINGDB")
+    );
+
+    for variant in 0..3 {
+        for key in keys {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        assert_empty_tile(&app, PERFORMANCE_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+        assert_empty_tile(&app, PERFORMANCE_LAYER, GDANSK.0, GDANSK.1, 8, &jar, ip).await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_coverage_tiles_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "203.0.113.203",
+        "network-enrichment-coverage-consent-admin",
+        "network enrichment coverage consent password",
+    )
+    .await;
+    let ip = "203.0.113.203";
+    let (paris_unit, _, _, _, _madrid_unit) = seed_coverage(&pool).await;
+    let keys = ["ARCEP_COVERAGE", "RTR_BROADBAND_ATLAS"];
+    set_complete_consent_keys(&state.db, &keys).await;
+
+    let layers = tile_layers(&app, COVERAGE_LAYER, PARIS.0, PARIS.1, 8, &jar, ip).await;
+    let coverage = layer(&layers, COVERAGE_LAYER);
+    assert!(feature_by_id(coverage, "unit_id", paris_unit).is_some());
+    assert!(coverage.features.iter().any(|tags| {
+        let props = properties(coverage, tags);
+        value(&props, "unit_code").and_then(MvtValue::as_str) == Some("FR-TEST-STAT-SOURCE")
+    }));
+
+    drop_consent_constraint(&state.db).await;
+    set_incomplete_consent_variant(&state.db, "RTR_BROADBAND_ATLAS", 0).await;
+    let layers = tile_layers(&app, COVERAGE_LAYER, PARIS.0, PARIS.1, 8, &jar, ip).await;
+    let coverage = layer(&layers, COVERAGE_LAYER);
+    assert!(feature_by_id(coverage, "unit_id", paris_unit).is_some());
+    assert!(coverage.features.iter().all(|tags| {
+        let props = properties(coverage, tags);
+        value(&props, "unit_code").and_then(MvtValue::as_str) != Some("FR-TEST-STAT-SOURCE")
+    }));
+
+    for variant in 0..3 {
+        for key in keys {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        assert_empty_tile(&app, COVERAGE_LAYER, PARIS.0, PARIS.1, 8, &jar, ip).await;
+        assert_empty_tile(&app, COVERAGE_LAYER, MADRID.0, MADRID.1, 8, &jar, ip).await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_asn_presence_tiles_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent_keys, set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "203.0.113.204",
+        "network-enrichment-asn-consent-admin",
+        "network enrichment asn consent password",
+    )
+    .await;
+    let ip = "203.0.113.204";
+    let _fixtures = seed_asn_presence(&pool).await;
+    let keys = ["GEONAMES", "PEERINGDB", "ROUTEVIEWS"];
+    set_complete_consent_keys(&state.db, &keys).await;
+
+    let layers = tile_layers(&app, ASN_PRESENCE_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+    let presence = layer(&layers, ASN_PRESENCE_LAYER);
+    let (_, props) = feature_by_id(presence, "asn", 64500).expect("AS64500 Warsaw feature");
+    assert_eq!(value(&props, "ixp_count").and_then(as_i64), Some(2));
+    assert_eq!(value(&props, "prefix_count").and_then(as_i64), Some(3));
+    let berlin_layers =
+        tile_layers(&app, ASN_PRESENCE_LAYER, BERLIN.0, BERLIN.1, 8, &jar, ip).await;
+    assert!(feature_by_id(layer(&berlin_layers, ASN_PRESENCE_LAYER), "asn", 64501).is_some());
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        for key in keys {
+            set_incomplete_consent_variant(&state.db, key, variant).await;
+        }
+        assert_empty_tile(&app, ASN_PRESENCE_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+        assert_empty_tile(&app, ASN_PRESENCE_LAYER, BERLIN.0, BERLIN.1, 8, &jar, ip).await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn network_outage_event_tiles_require_written_consent_evidence(pool: PgPool) {
+    use common::network_consent::{
+        drop_consent_constraint, set_complete_consent, set_complete_consent_keys,
+        set_incomplete_consent_variant,
+    };
+
+    let (state, app, jar) = logged_in(
+        &pool,
+        "203.0.113.205",
+        "network-enrichment-outage-consent-admin",
+        "network enrichment outage consent password",
+    )
+    .await;
+    let ip = "203.0.113.205";
+    let (
+        _city_event,
+        ixp_geo_event,
+        _ixp_city_event,
+        _no_location_event,
+        _ixp_no_loc_event,
+        _inactive_event,
+        _pending_event,
+        berlin_event,
+    ) = seed_outages(&pool).await;
+    let keys = ["GEONAMES", "PEERINGDB", "CLOUDFLARE_RADAR"];
+    set_complete_consent_keys(&state.db, &keys).await;
+
+    let layers = tile_layers(&app, OUTAGE_EVENTS_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+    assert_eq!(layer(&layers, OUTAGE_EVENTS_LAYER).features.len(), 3);
+    let berlin_layers =
+        tile_layers(&app, OUTAGE_EVENTS_LAYER, BERLIN.0, BERLIN.1, 8, &jar, ip).await;
+    assert!(
+        feature_by_id(
+            layer(&berlin_layers, OUTAGE_EVENTS_LAYER),
+            "event_id",
+            berlin_event
+        )
+        .is_some()
+    );
+
+    drop_consent_constraint(&state.db).await;
+    for variant in 0..3 {
+        set_incomplete_consent_variant(&state.db, "CLOUDFLARE_RADAR", variant).await;
+        assert_empty_tile(&app, OUTAGE_EVENTS_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+        assert_empty_tile(&app, OUTAGE_EVENTS_LAYER, BERLIN.0, BERLIN.1, 8, &jar, ip).await;
+    }
+
+    set_complete_consent(&state.db, "CLOUDFLARE_RADAR").await;
+    for variant in 0..3 {
+        set_incomplete_consent_variant(&state.db, "GEONAMES", variant).await;
+        let layers = tile_layers(&app, OUTAGE_EVENTS_LAYER, WARSAW.0, WARSAW.1, 8, &jar, ip).await;
+        let no_city = layer(&layers, OUTAGE_EVENTS_LAYER);
+        assert_eq!(no_city.features.len(), 1);
+        assert!(feature_by_id(no_city, "event_id", ixp_geo_event).is_some());
+    }
+}

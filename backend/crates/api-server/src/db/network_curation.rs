@@ -1355,18 +1355,18 @@ async fn export_routes(
                OR EXISTS (
                    SELECT 1 FROM network_route_segments fs
                    JOIN source_catalog fssc ON fssc.key = fs.source_key
-                    AND fssc.enabled AND fssc.license_status = 'approved'
+                    AND fssc.enabled AND fssc.license_status = 'approved' AND (NOT fssc.consent_required OR (fssc.consent_reference IS NOT NULL AND btrim(fssc.consent_reference) <> '' AND fssc.consent_date IS NOT NULL))
                    WHERE fs.route_id = r.id AND fs.active
                      AND (fs.from_country_code::text = $2 OR fs.to_country_code::text = $2)
                )
                OR EXISTS (
                    SELECT 1 FROM network_route_landings frl
                    JOIN source_catalog frlsc ON frlsc.key = frl.source_key
-                    AND frlsc.enabled AND frlsc.license_status = 'approved'
+                    AND frlsc.enabled AND frlsc.license_status = 'approved' AND (NOT frlsc.consent_required OR (frlsc.consent_reference IS NOT NULL AND btrim(frlsc.consent_reference) <> '' AND frlsc.consent_date IS NOT NULL))
                    JOIN network_landing_points flp
                      ON flp.id = {landing_resolved} AND flp.active
                    JOIN source_catalog flpsc ON flpsc.key = flp.source_key
-                    AND flpsc.enabled AND flpsc.license_status = 'approved'
+                    AND flpsc.enabled AND flpsc.license_status = 'approved' AND (NOT flpsc.consent_required OR (flpsc.consent_reference IS NOT NULL AND btrim(flpsc.consent_reference) <> '' AND flpsc.consent_date IS NOT NULL))
                    WHERE frl.route_id = r.id AND frl.active
                      AND {landing_visible}
                      AND (flp.country_code::text = $2 OR flp.external_country_code::text = $2)
@@ -1493,7 +1493,7 @@ async fn export_landings(
          LEFT JOIN LATERAL (
              SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {city_resolved} AND c.active
                AND {city_visible}
              LIMIT 1
@@ -1636,7 +1636,7 @@ async fn export_facilities(
          LEFT JOIN LATERAL (
              SELECT op.name FROM network_operators op
              JOIN source_catalog osc ON osc.key = op.source_key
-              AND osc.enabled AND osc.license_status = 'approved'
+              AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
              WHERE op.id = {operator_resolved} AND op.active
                AND {operator_visible}
              LIMIT 1
@@ -1644,7 +1644,7 @@ async fn export_facilities(
          LEFT JOIN LATERAL (
              SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {city_resolved} AND c.active
                AND {city_visible}
              LIMIT 1
@@ -1655,14 +1655,14 @@ async fn export_facilities(
                     COALESCE(SUM(m.port_count), 0)::bigint AS declared_ixp_port_count
              FROM network_ixp_facilities ixf
              JOIN source_catalog ixfc ON ixfc.key = ixf.source_key
-              AND ixfc.enabled AND ixfc.license_status = 'approved'
+              AND ixfc.enabled AND ixfc.license_status = 'approved' AND (NOT ixfc.consent_required OR (ixfc.consent_reference IS NOT NULL AND btrim(ixfc.consent_reference) <> '' AND ixfc.consent_date IS NOT NULL))
              JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active
               AND {ixp_visible}
              JOIN source_catalog isc ON isc.key = ix.source_key
-              AND isc.enabled AND isc.license_status = 'approved'
+              AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
              JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
              JOIN source_catalog msc ON msc.key = m.source_key
-              AND msc.enabled AND msc.license_status = 'approved'
+              AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
              WHERE ixf.facility_id = f.id AND ixf.active
          ) agg ON true
          WHERE f.active
@@ -1843,7 +1843,7 @@ async fn export_ixps(
          LEFT JOIN LATERAL (
              SELECT op.name FROM network_operators op
              JOIN source_catalog osc ON osc.key = op.source_key
-              AND osc.enabled AND osc.license_status = 'approved'
+              AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
              WHERE op.id = {operator_resolved} AND op.active
                AND {operator_visible}
              LIMIT 1
@@ -1851,7 +1851,7 @@ async fn export_ixps(
          LEFT JOIN LATERAL (
              SELECT c.id, c.name, c.location FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
-              AND csc.enabled AND csc.license_status = 'approved'
+              AND csc.enabled AND csc.license_status = 'approved' AND (NOT csc.consent_required OR (csc.consent_reference IS NOT NULL AND btrim(csc.consent_reference) <> '' AND csc.consent_date IS NOT NULL))
              WHERE c.id = {city_resolved} AND c.active
                AND {city_visible}
              LIMIT 1
@@ -1864,7 +1864,7 @@ async fn export_ixps(
                     COALESCE(SUM(m.rs_peer_port_count), 0)::bigint AS rs_peer_port_count
              FROM network_ixp_members m
              JOIN source_catalog msc ON msc.key = m.source_key
-              AND msc.enabled AND msc.license_status = 'approved'
+              AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
              WHERE m.ixp_id = ix.id AND m.active
          ) agg ON true
          WHERE ix.active
@@ -2018,13 +2018,13 @@ async fn export_operators(
                 (SELECT count(DISTINCT f.id)
                  FROM network_facilities f
                  JOIN source_catalog fsc ON fsc.key = f.source_key
-                  AND fsc.enabled AND fsc.license_status = 'approved'
+                  AND fsc.enabled AND fsc.license_status = 'approved' AND (NOT fsc.consent_required OR (fsc.consent_reference IS NOT NULL AND btrim(fsc.consent_reference) <> '' AND fsc.consent_date IS NOT NULL))
                  WHERE f.active AND {facility_visible} AND (
                      {f_operator_resolved} = op.id
                      OR EXISTS (
                          SELECT 1 FROM network_facility_operators fo
                          JOIN source_catalog fosc ON fosc.key = fo.source_key
-                          AND fosc.enabled AND fosc.license_status = 'approved'
+                          AND fosc.enabled AND fosc.license_status = 'approved' AND (NOT fosc.consent_required OR (fosc.consent_reference IS NOT NULL AND btrim(fosc.consent_reference) <> '' AND fosc.consent_date IS NOT NULL))
                          WHERE fo.facility_id = f.id
                            AND {fo_operator_resolved} = op.id AND fo.active
                      )
@@ -2032,13 +2032,13 @@ async fn export_operators(
                 (SELECT count(DISTINCT ix.id)
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
-                  AND isc.enabled AND isc.license_status = 'approved'
+                  AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
                  WHERE ix.active AND {ixp_visible} AND (
                      {ix_operator_resolved} = op.id
                      OR EXISTS (
                          SELECT 1 FROM network_ixp_members m
                          JOIN source_catalog msc ON msc.key = m.source_key
-                          AND msc.enabled AND msc.license_status = 'approved'
+                          AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                          WHERE m.ixp_id = ix.id
                            AND {m_operator_resolved} = op.id AND m.active
                      )
@@ -2046,11 +2046,11 @@ async fn export_operators(
                 (SELECT COALESCE(SUM(m.declared_speed_mbps), 0)::bigint
                  FROM network_ixp_members m
                  JOIN source_catalog msc ON msc.key = m.source_key
-                  AND msc.enabled AND msc.license_status = 'approved'
+                  AND msc.enabled AND msc.license_status = 'approved' AND (NOT msc.consent_required OR (msc.consent_reference IS NOT NULL AND btrim(msc.consent_reference) <> '' AND msc.consent_date IS NOT NULL))
                  JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
                   AND {ixp_visible}
                  JOIN source_catalog isc ON isc.key = ix.source_key
-                  AND isc.enabled AND isc.license_status = 'approved'
+                  AND isc.enabled AND isc.license_status = 'approved' AND (NOT isc.consent_required OR (isc.consent_reference IS NOT NULL AND btrim(isc.consent_reference) <> '' AND isc.consent_date IS NOT NULL))
                  WHERE {m_operator_resolved} = op.id AND m.active) AS declared_ixp_speed_mbps
          FROM network_operators op
          JOIN source_catalog sc ON sc.key = op.source_key
@@ -2188,7 +2188,7 @@ async fn export_coverage(
              SELECT s.unit_id, MAX(s.period_date) AS period_date
              FROM network_coverage_stats s
              JOIN source_catalog ssc ON ssc.key = s.source_key
-              AND ssc.enabled AND ssc.license_status = 'approved'
+              AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL))
              WHERE s.active AND s.metric = 'COVERAGE_PCT'
                AND s.technology IN ('GIGABIT', 'FTTH', '5G', 'FWA')
              GROUP BY s.unit_id
@@ -2202,7 +2202,7 @@ async fn export_coverage(
              FROM network_coverage_stats s
              JOIN latest l ON l.unit_id = s.unit_id AND l.period_date = s.period_date
              JOIN source_catalog ssc ON ssc.key = s.source_key
-              AND ssc.enabled AND ssc.license_status = 'approved'
+              AND ssc.enabled AND ssc.license_status = 'approved' AND (NOT ssc.consent_required OR (ssc.consent_reference IS NOT NULL AND btrim(ssc.consent_reference) <> '' AND ssc.consent_date IS NOT NULL))
              WHERE s.active AND s.metric = 'COVERAGE_PCT'
                AND s.technology IN ('GIGABIT', 'FTTH', '5G', 'FWA')
              GROUP BY s.unit_id
@@ -2324,6 +2324,8 @@ async fn load_export_source_metadata(
          FROM source_catalog
          WHERE key = ANY($1::text[])
            AND enabled AND license_status = 'approved'
+           AND (NOT consent_required OR (consent_reference IS NOT NULL
+                AND btrim(consent_reference) <> '' AND consent_date IS NOT NULL))
          ORDER BY key ASC",
     )
     .bind(source_keys)

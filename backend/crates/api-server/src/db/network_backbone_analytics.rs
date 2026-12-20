@@ -31,6 +31,14 @@ const BACKBONE_GATED_SQL: &str = r#"
         WHERE key IN ('OSM', 'EMODNET_HA', 'WIKIDATA', 'OPEN_FIBRE_DATA')
           AND enabled
           AND license_status = 'approved'
+          AND (
+              NOT consent_required
+              OR (
+                  consent_reference IS NOT NULL
+                  AND btrim(consent_reference) <> ''
+                  AND consent_date IS NOT NULL
+              )
+          )
     )
 "#;
 
@@ -42,7 +50,7 @@ fn backbone_cte_prefix() -> String {
                r.length_km, r.owners
         FROM network_routes r
         JOIN source_catalog sc ON sc.key = r.source_key
-         AND sc.enabled AND sc.license_status = 'approved'
+         AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE r.active
           AND {route_visible}
           AND (
@@ -50,17 +58,17 @@ fn backbone_cte_prefix() -> String {
               OR EXISTS (
                   SELECT 1 FROM network_route_segments cs
                   JOIN source_catalog cssc ON cssc.key = cs.source_key
-                   AND cssc.enabled AND cssc.license_status = 'approved'
+                   AND cssc.enabled AND cssc.license_status = 'approved' AND (NOT cssc.consent_required OR (cssc.consent_reference IS NOT NULL AND btrim(cssc.consent_reference) <> '' AND cssc.consent_date IS NOT NULL))
                   WHERE cs.route_id = r.id AND cs.active
                     AND (cs.from_country_code::text = $1 OR cs.to_country_code::text = $1)
               )
               OR EXISTS (
                   SELECT 1 FROM network_route_landings crl
                   JOIN source_catalog crlsc ON crlsc.key = crl.source_key
-                   AND crlsc.enabled AND crlsc.license_status = 'approved'
+                   AND crlsc.enabled AND crlsc.license_status = 'approved' AND (NOT crlsc.consent_required OR (crlsc.consent_reference IS NOT NULL AND btrim(crlsc.consent_reference) <> '' AND crlsc.consent_date IS NOT NULL))
                   JOIN network_landing_points clp ON clp.id = crl.landing_id AND clp.active
                   JOIN source_catalog clpsc ON clpsc.key = clp.source_key
-                   AND clpsc.enabled AND clpsc.license_status = 'approved'
+                   AND clpsc.enabled AND clpsc.license_status = 'approved' AND (NOT clpsc.consent_required OR (clpsc.consent_reference IS NOT NULL AND btrim(clpsc.consent_reference) <> '' AND clpsc.consent_date IS NOT NULL))
                   WHERE crl.route_id = r.id AND crl.active
                     AND {landing_visible_clp}
                     AND clp.country_code::text = $1
@@ -73,7 +81,7 @@ fn backbone_cte_prefix() -> String {
         SELECT lp.id, lp.source_key, lp.country_code::text AS country_code
         FROM network_landing_points lp
         JOIN source_catalog lsc ON lsc.key = lp.source_key
-         AND lsc.enabled AND lsc.license_status = 'approved'
+         AND lsc.enabled AND lsc.license_status = 'approved' AND (NOT lsc.consent_required OR (lsc.consent_reference IS NOT NULL AND btrim(lsc.consent_reference) <> '' AND lsc.consent_date IS NOT NULL))
         WHERE lp.active
           AND {landing_visible}
           AND ($1::text IS NULL OR lp.country_code::text = $1)
@@ -98,12 +106,12 @@ const TOTALS_SQL: &str = r#"
         (SELECT count(*) FROM filtered_landings)::bigint AS landing_points,
         (SELECT count(*) FROM network_route_segments bs
          JOIN source_catalog bssc ON bssc.key = bs.source_key
-          AND bssc.enabled AND bssc.license_status = 'approved'
+          AND bssc.enabled AND bssc.license_status = 'approved' AND (NOT bssc.consent_required OR (bssc.consent_reference IS NOT NULL AND btrim(bssc.consent_reference) <> '' AND bssc.consent_date IS NOT NULL))
          JOIN filtered_routes fr ON fr.id = bs.route_id
          WHERE bs.active)::bigint AS segments,
         (SELECT count(*) FROM network_route_segments bs
          JOIN source_catalog bssc ON bssc.key = bs.source_key
-          AND bssc.enabled AND bssc.license_status = 'approved'
+          AND bssc.enabled AND bssc.license_status = 'approved' AND (NOT bssc.consent_required OR (bssc.consent_reference IS NOT NULL AND btrim(bssc.consent_reference) <> '' AND bssc.consent_date IS NOT NULL))
          JOIN filtered_routes fr ON fr.id = bs.route_id
          WHERE bs.active AND bs.is_approximate)::bigint AS approximate_segments,
         (SELECT SUM(fr.length_km)::float8 FROM filtered_routes fr) AS known_length_km
@@ -144,24 +152,24 @@ fn by_country_tail() -> String {
         FROM filtered_routes fr
         JOIN network_route_segments fs ON fs.route_id = fr.id AND fs.active
         JOIN source_catalog fssc ON fssc.key = fs.source_key
-         AND fssc.enabled AND fssc.license_status = 'approved'
+         AND fssc.enabled AND fssc.license_status = 'approved' AND (NOT fssc.consent_required OR (fssc.consent_reference IS NOT NULL AND btrim(fssc.consent_reference) <> '' AND fssc.consent_date IS NOT NULL))
         WHERE fs.from_country_code IS NOT NULL
         UNION
         SELECT DISTINCT fr.id, fs.to_country_code::text
         FROM filtered_routes fr
         JOIN network_route_segments fs ON fs.route_id = fr.id AND fs.active
         JOIN source_catalog fssc ON fssc.key = fs.source_key
-         AND fssc.enabled AND fssc.license_status = 'approved'
+         AND fssc.enabled AND fssc.license_status = 'approved' AND (NOT fssc.consent_required OR (fssc.consent_reference IS NOT NULL AND btrim(fssc.consent_reference) <> '' AND fssc.consent_date IS NOT NULL))
         WHERE fs.to_country_code IS NOT NULL
         UNION
         SELECT DISTINCT fr.id, flp.country_code::text
         FROM filtered_routes fr
         JOIN network_route_landings frl ON frl.route_id = fr.id AND frl.active
         JOIN source_catalog frlsc ON frlsc.key = frl.source_key
-         AND frlsc.enabled AND frlsc.license_status = 'approved'
+         AND frlsc.enabled AND frlsc.license_status = 'approved' AND (NOT frlsc.consent_required OR (frlsc.consent_reference IS NOT NULL AND btrim(frlsc.consent_reference) <> '' AND frlsc.consent_date IS NOT NULL))
         JOIN network_landing_points flp ON flp.id = frl.landing_id AND flp.active
         JOIN source_catalog flpsc ON flpsc.key = flp.source_key
-         AND flpsc.enabled AND flpsc.license_status = 'approved'
+         AND flpsc.enabled AND flpsc.license_status = 'approved' AND (NOT flpsc.consent_required OR (flpsc.consent_reference IS NOT NULL AND btrim(flpsc.consent_reference) <> '' AND flpsc.consent_date IS NOT NULL))
         WHERE flp.country_code IS NOT NULL
           AND {landing_visible_flp}
     ),
