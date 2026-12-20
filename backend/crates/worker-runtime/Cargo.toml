@@ -25,6 +25,14 @@ path = "src/bin/network_route_import.rs"
 name = "network-routing-import"
 path = "src/bin/network_routing_import.rs"
 
+[[bin]]
+name = "network-performance-import"
+path = "src/bin/network_performance_import.rs"
+
+[[bin]]
+name = "network-bandwidth-import"
+path = "src/bin/network_bandwidth_import.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }

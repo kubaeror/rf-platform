@@ -34,3 +34,4 @@ pub mod uke_siib_broadband;
 pub mod uke_telecom_operators;
 pub mod uke_unlicensed_equipment;
 pub mod wfs;
+pub mod worldbank_bandwidth;

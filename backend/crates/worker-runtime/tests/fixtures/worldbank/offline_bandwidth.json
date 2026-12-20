@@ -1,0 +1,9 @@
+{
+  "rows": [
+    {"country_iso3": "POL", "year": 2023, "indicator": "IT.NET.BNDW", "value": 22.5},
+    {"country_iso3": "DEU", "year": 2024, "indicator": "IT.NET.BNDW", "value": 41.2},
+    {"country_iso3": "USA", "year": 2023, "indicator": "IT.NET.BNDW", "value": 999.0},
+    {"country_iso3": "POL", "year": 2023, "indicator": "IT.NET.BNDW.PC", "value": 0.35},
+    {"country_iso3": "DEU", "year": 2024, "indicator": "IT.NET.BNDW.PC", "value": 0.62}
+  ]
+}

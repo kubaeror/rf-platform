@@ -1,10 +1,11 @@
 pub mod heartbeat;
 pub mod manual;
 pub mod network_geo;
+pub mod network_perf;
 pub mod network_refs;
-pub mod network_routing;
 pub mod network_routes;
 pub mod network_routes_import;
+pub mod network_routing;
 pub mod run;
 pub mod sources;
 pub mod xlsx_stream;
