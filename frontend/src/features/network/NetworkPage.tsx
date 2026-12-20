@@ -70,10 +70,10 @@ export function NetworkPage() {
       >
         <TabsList
           aria-label="Sekcje Sieci i miast"
-          className="min-w-0 max-w-full"
+          className="flex w-full min-w-0 max-w-full justify-start sm:w-fit sm:justify-center"
         >
           {NETWORK_TABS.map((tab) => (
-            <TabsTrigger key={tab} value={tab}>
+            <TabsTrigger key={tab} value={tab} className="flex-none">
               {TAB_LABELS[tab]}
             </TabsTrigger>
           ))}
