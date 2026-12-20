@@ -18,7 +18,9 @@ use chrono::Utc;
 use sqlx::PgPool;
 
 use super::network::list_sources;
-use super::network_curation::{resolve_public_id, resolved_target_sql, visible_clause};
+use super::network_curation::{
+    resolve_public_id, resolved_target_sql, source_gate_condition, visible_clause,
+};
 use super::query_error;
 use crate::db::stations::Pagination;
 use crate::error::ApiError;
@@ -64,7 +66,22 @@ const ROUTING_GATED_SQL: &str = r#"
     )
 "#;
 
-const ASN_SUMMARY_CTE: &str = r#"
+fn asn_summary_cte() -> String {
+    let source_ids = "(SELECT m.entity_id FROM network_curation_rules m \
+        WHERE m.active AND m.action = 'MERGE' AND m.entity_type = 'ASN' AND m.target_id = a.id)";
+    let source_asns = "(SELECT src.asn FROM network_curation_rules m \
+        JOIN network_asns src ON src.id = m.entity_id \
+        WHERE m.active AND m.action = 'MERGE' AND m.entity_type = 'ASN' AND m.target_id = a.id)";
+    let prefix_match = format!(
+        "(p.origin_asn_id = a.id \
+          OR p.origin_asn_id IN {source_ids} \
+          OR (p.origin_asn_id IS NULL \
+              AND (p.origin_asn = a.asn OR p.origin_asn IN {source_asns})))"
+    );
+    let city_resolved = resolved_target_sql("CITY", "ix.city_id");
+    let operator_resolved = resolved_target_sql("OPERATOR", "a.operator_id");
+    format!(
+        r#"
     WITH asn_summary AS (
         SELECT
             a.id,
@@ -82,50 +99,42 @@ const ASN_SUMMARY_CTE: &str = r#"
                 JOIN source_catalog isc ON isc.key = ix.source_key
                  AND isc.enabled AND isc.license_status = 'approved'
                 WHERE m.active AND op.id IS NOT NULL AND m.operator_id = op.id
+                  AND {ixp_visible}
             ) AS ixp_count,
             (
-                SELECT count(DISTINCT ix.city_id)::bigint
+                SELECT count(DISTINCT cc.id)::bigint
                 FROM network_ixp_members m
                 JOIN source_catalog msc ON msc.key = m.source_key
                  AND msc.enabled AND msc.license_status = 'approved'
                 JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
                 JOIN source_catalog isc ON isc.key = ix.source_key
                  AND isc.enabled AND isc.license_status = 'approved'
+                JOIN network_cities cc ON cc.id = {city_resolved} AND cc.active
+                JOIN source_catalog ccs ON ccs.key = cc.source_key AND {city_source}
                 WHERE m.active AND op.id IS NOT NULL AND m.operator_id = op.id
                   AND ix.city_id IS NOT NULL
+                  AND {city_visible}
             ) AS city_count,
             (
                 SELECT count(*)::bigint
                 FROM network_prefixes p
                 JOIN source_catalog psc ON psc.key = p.source_key
                  AND psc.enabled AND psc.license_status = 'approved'
-                WHERE p.active AND p.af = 4
-                  AND (
-                      p.origin_asn_id = a.id
-                      OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
-                  )
+                WHERE p.active AND p.af = 4 AND {prefix_match}
             ) AS prefix_count_v4,
             (
                 SELECT count(*)::bigint
                 FROM network_prefixes p
                 JOIN source_catalog psc ON psc.key = p.source_key
                  AND psc.enabled AND psc.license_status = 'approved'
-                WHERE p.active AND p.af = 6
-                  AND (
-                      p.origin_asn_id = a.id
-                      OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
-                  )
+                WHERE p.active AND p.af = 6 AND {prefix_match}
             ) AS prefix_count_v6,
             (
                 SELECT count(*)::bigint
                 FROM network_prefixes p
                 JOIN source_catalog psc ON psc.key = p.source_key
                  AND psc.enabled AND psc.license_status = 'approved'
-                WHERE p.active AND p.rpki_status = 'INVALID'
-                  AND (
-                      p.origin_asn_id = a.id
-                      OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
-                  )
+                WHERE p.active AND p.rpki_status = 'INVALID' AND {prefix_match}
             ) AS prefix_count_invalid_rpki,
             (
                 SELECT COALESCE(array_agg(DISTINCT src_key ORDER BY src_key), ARRAY[]::text[])
@@ -136,11 +145,7 @@ const ASN_SUMMARY_CTE: &str = r#"
                     FROM network_prefixes p
                     JOIN source_catalog psc ON psc.key = p.source_key
                      AND psc.enabled AND psc.license_status = 'approved'
-                    WHERE p.active
-                      AND (
-                          p.origin_asn_id = a.id
-                          OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
-                      )
+                    WHERE p.active AND {prefix_match}
                     UNION
                     SELECT e.source_key
                     FROM network_peering_edges e
@@ -154,13 +159,20 @@ const ASN_SUMMARY_CTE: &str = r#"
                      AND other.active
                     JOIN source_catalog osc ON osc.key = other.source_key
                      AND osc.enabled AND osc.license_status = 'approved'
-                    WHERE e.active AND (e.from_asn_id = a.id OR e.to_asn_id = a.id)
+                    WHERE e.active
+                      AND (e.from_asn_id = a.id OR e.to_asn_id = a.id
+                           OR e.from_asn_id IN {source_ids}
+                           OR e.to_asn_id IN {source_ids})
+                      AND {other_asn_visible}
                     UNION
                     SELECT o.source_key
                     FROM network_routing_observations o
                     JOIN source_catalog osc ON osc.key = o.source_key
                      AND osc.enabled AND osc.license_status = 'approved'
-                    WHERE o.active AND (o.origin_asn = a.asn OR o.peer_asn = a.asn)
+                    WHERE o.active
+                      AND (o.origin_asn = a.asn OR o.peer_asn = a.asn
+                           OR o.origin_asn IN {source_asns}
+                           OR o.peer_asn IN {source_asns})
                 ) source_union
             ) AS sources,
             (
@@ -170,11 +182,7 @@ const ASN_SUMMARY_CTE: &str = r#"
                     FROM network_prefixes p
                     JOIN source_catalog psc ON psc.key = p.source_key
                      AND psc.enabled AND psc.license_status = 'approved'
-                    WHERE p.active
-                      AND (
-                          p.origin_asn_id = a.id
-                          OR (p.origin_asn_id IS NULL AND p.origin_asn = a.asn)
-                      )
+                    WHERE p.active AND {prefix_match}
                     UNION ALL
                     SELECT e.observed_at
                     FROM network_peering_edges e
@@ -188,13 +196,20 @@ const ASN_SUMMARY_CTE: &str = r#"
                      AND other.active
                     JOIN source_catalog osc ON osc.key = other.source_key
                      AND osc.enabled AND osc.license_status = 'approved'
-                    WHERE e.active AND (e.from_asn_id = a.id OR e.to_asn_id = a.id)
+                    WHERE e.active
+                      AND (e.from_asn_id = a.id OR e.to_asn_id = a.id
+                           OR e.from_asn_id IN {source_ids}
+                           OR e.to_asn_id IN {source_ids})
+                      AND {other_asn_visible}
                     UNION ALL
                     SELECT (o.observed_at AT TIME ZONE 'UTC')::date
                     FROM network_routing_observations o
                     JOIN source_catalog osc ON osc.key = o.source_key
                      AND osc.enabled AND osc.license_status = 'approved'
-                    WHERE o.active AND (o.origin_asn = a.asn OR o.peer_asn = a.asn)
+                    WHERE o.active
+                      AND (o.origin_asn = a.asn OR o.peer_asn = a.asn
+                           OR o.origin_asn IN {source_asns}
+                           OR o.peer_asn IN {source_asns})
                 ) observed_days
             ) AS observed_at
         FROM network_asns a
@@ -206,25 +221,35 @@ const ASN_SUMMARY_CTE: &str = r#"
             JOIN source_catalog osc ON osc.key = op.source_key
              AND osc.enabled AND osc.license_status = 'approved'
             WHERE op.active
+              AND {operator_visible}
               AND (
-                  op.id = a.operator_id
+                  op.id = {operator_resolved}
                   OR (a.operator_id IS NULL AND op.asn = a.asn)
               )
-            ORDER BY (op.id = a.operator_id) DESC, op.id ASC
+            ORDER BY (op.id = {operator_resolved}) DESC, op.id ASC
             LIMIT 1
         ) op ON true
         WHERE a.active
+          AND {asn_visible}
     )
-"#;
-
-fn asn_summary_cte() -> String {
-    ASN_SUMMARY_CTE.replace(
-        "WHERE a.active",
-        &format!("WHERE a.active AND {}", visible_clause("ASN", "a.id")),
+"#,
+        asn_visible = visible_clause("ASN", "a.id"),
+        ixp_visible = visible_clause("IXP", "ix.id"),
+        city_visible = visible_clause("CITY", "cc.id"),
+        city_source = source_gate_condition("ccs"),
+        operator_visible = visible_clause("OPERATOR", "op.id"),
+        other_asn_visible = visible_clause("ASN", "other.id"),
+        city_resolved = city_resolved,
+        operator_resolved = operator_resolved,
+        prefix_match = prefix_match,
+        source_ids = source_ids,
+        source_asns = source_asns,
     )
 }
 
-const ASN_FILTERS: &str = r#"
+fn asn_filters_sql() -> String {
+    format!(
+        r#"
     WHERE ($1::text IS NULL OR s.country_code = $1::text)
       AND (
           $2::text IS NULL
@@ -255,10 +280,16 @@ const ASN_FILTERS: &str = r#"
               JOIN source_catalog tasc ON tasc.key = ta.source_key
                AND tasc.enabled AND tasc.license_status = 'approved'
               WHERE re.active AND re.relationship = $5::text
+                AND {fa_visible}
+                AND {ta_visible}
                 AND (re.from_asn_id = s.id OR re.to_asn_id = s.id)
           )
       )
-"#;
+"#,
+        fa_visible = visible_clause("ASN", "fa.id"),
+        ta_visible = visible_clause("ASN", "ta.id"),
+    )
+}
 
 fn prefix_from_sql() -> String {
     format!(
@@ -308,7 +339,7 @@ const PREFIX_FILTERS: &str = r#"
       AND ($1::text IS NULL OR p.prefix = $1::text::cidr)
       AND (
           $2::bigint IS NULL
-          OR COALESCE(p.origin_asn, oa.asn) = $2::bigint
+          OR COALESCE(oa.asn, p.origin_asn) = $2::bigint
       )
       AND ($3::text IS NULL OR oa.country_code::text = $3::text)
       AND ($4::text IS NULL OR p.rpki_status = $4::text)
@@ -331,15 +362,18 @@ fn peering_from_sql() -> String {
     FROM network_peering_edges e
     JOIN source_catalog esc ON esc.key = e.source_key
      AND esc.enabled AND esc.license_status = 'approved'
-    JOIN network_asns fa ON fa.id = e.from_asn_id AND fa.active
+    JOIN network_asns fa ON fa.id = {from_resolved} AND fa.active
     JOIN source_catalog fasc ON fasc.key = fa.source_key
      AND fasc.enabled AND fasc.license_status = 'approved'
-    JOIN network_asns ta ON ta.id = e.to_asn_id AND ta.active
+    JOIN network_asns ta ON ta.id = {to_resolved} AND ta.active
     JOIN source_catalog tasc ON tasc.key = ta.source_key
      AND tasc.enabled AND tasc.license_status = 'approved'
     WHERE {fa_visible}
       AND {ta_visible}
+      AND fa.id <> ta.id
 "#,
+        from_resolved = resolved_target_sql("ASN", "e.from_asn_id"),
+        to_resolved = resolved_target_sql("ASN", "e.to_asn_id"),
         fa_visible = visible_clause("ASN", "fa.id"),
         ta_visible = visible_clause("ASN", "ta.id"),
     )
@@ -370,7 +404,7 @@ fn asn_ixp_presence_sql() -> String {
         SELECT DISTINCT
                ix.id AS ixp_id,
                ix.name AS ix_name,
-               COALESCE(c.name, ix.city_name) AS city_name,
+               COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE NULL END) AS city_name,
                ix.country_code::text AS country_code,
                CASE WHEN ix.location_precision = 'CITY'
                     THEN 'CITY' ELSE 'UNKNOWN' END AS location_precision
@@ -380,7 +414,7 @@ fn asn_ixp_presence_sql() -> String {
         JOIN network_operators op
           ON op.active
          AND (
-             op.id = a.operator_id
+             op.id = {operator_resolved}
              OR (a.operator_id IS NULL AND op.asn = a.asn)
          )
         JOIN source_catalog osc ON osc.key = op.source_key
@@ -413,6 +447,7 @@ fn asn_ixp_presence_sql() -> String {
         city_visible = visible_clause("CITY", "c.id"),
         asn_visible = visible_clause("ASN", "a.id"),
         operator_visible = visible_clause("OPERATOR", "op.id"),
+        operator_resolved = resolved_target_sql("OPERATOR", "a.operator_id"),
         ixp_visible = visible_clause("IXP", "ix.id"),
     )
 }
@@ -436,22 +471,40 @@ fn routing_cte() -> String {
         FROM network_peering_edges e
         JOIN source_catalog esc ON esc.key = e.source_key
          AND esc.enabled AND esc.license_status = 'approved'
-        JOIN gated_asns fa ON fa.id = e.from_asn_id
-        JOIN gated_asns ta ON ta.id = e.to_asn_id
-        WHERE e.active
+        JOIN gated_asns fa ON fa.id = {from_resolved}
+        JOIN gated_asns ta ON ta.id = {to_resolved}
+        WHERE e.active AND fa.id <> ta.id
     ),
     gated_prefixes AS (
-        SELECT p.prefix, p.af, p.origin_asn, p.rpki_status, p.source_key,
-               p.observed_at, oa.country_code
+        SELECT p.prefix, p.af,
+               COALESCE(oa.asn, p.origin_asn) AS origin_asn,
+               p.rpki_status, p.source_key, p.observed_at, oa.country_code
         FROM network_prefixes p
         JOIN source_catalog psc ON psc.key = p.source_key
          AND psc.enabled AND psc.license_status = 'approved'
         LEFT JOIN LATERAL (
             SELECT a.asn, a.country_code
             FROM gated_asns a
-            WHERE a.id = p.origin_asn_id
-               OR (p.origin_asn_id IS NULL AND a.asn = p.origin_asn)
-            ORDER BY (a.id = p.origin_asn_id) DESC, a.id ASC
+            WHERE a.id = {origin_resolved}
+               OR (
+                   p.origin_asn_id IS NULL
+                   AND (
+                       a.asn = p.origin_asn
+                       OR a.id = (
+                           SELECT m.target_id
+                           FROM network_curation_rules m
+                           JOIN network_asns src ON src.id = m.entity_id
+                           WHERE m.active AND m.action = 'MERGE'
+                             AND m.entity_type = 'ASN'
+                             AND src.asn = p.origin_asn AND src.active
+                           ORDER BY m.id LIMIT 1
+                       )
+                   )
+               )
+            ORDER BY
+                (a.id = {origin_resolved}) DESC,
+                (a.asn = p.origin_asn) DESC,
+                a.id ASC
             LIMIT 1
         ) oa ON true
         WHERE p.active
@@ -466,12 +519,25 @@ fn routing_cte() -> String {
             SELECT a.country_code
             FROM gated_asns a
             WHERE a.asn = o.origin_asn
+               OR a.id = (
+                   SELECT m.target_id
+                   FROM network_curation_rules m
+                   JOIN network_asns src ON src.id = m.entity_id
+                   WHERE m.active AND m.action = 'MERGE'
+                     AND m.entity_type = 'ASN'
+                     AND src.asn = o.origin_asn AND src.active
+                   ORDER BY m.id LIMIT 1
+               )
+            ORDER BY (a.asn = o.origin_asn) DESC, a.id ASC
             LIMIT 1
         ) oa ON true
         WHERE o.active
     )
 "#,
         asn_visible = visible_clause("ASN", "a.id"),
+        from_resolved = resolved_target_sql("ASN", "e.from_asn_id"),
+        to_resolved = resolved_target_sql("ASN", "e.to_asn_id"),
+        origin_resolved = resolved_target_sql("ASN", "p.origin_asn_id"),
     )
 }
 
@@ -646,8 +712,9 @@ pub async fn list_asns(
     page: Pagination,
 ) -> Result<Page<NetworkAsnSummary>, ApiError> {
     let pattern = filters.q.as_deref().map(super::like_pattern);
+    let asn_filters = asn_filters_sql();
     let rows = sqlx::query_as::<_, NetworkAsnSummary>(sqlx::AssertSqlSafe(format!(
-        "{} SELECT s.* FROM asn_summary s {ASN_FILTERS}
+        "{} SELECT s.* FROM asn_summary s {asn_filters}
          ORDER BY s.asn ASC LIMIT $6 OFFSET $7",
         asn_summary_cte()
     )))
@@ -663,7 +730,7 @@ pub async fn list_asns(
     .map_err(|error| routing_error("network ASN list", error))?;
 
     let total = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "{} SELECT count(*) FROM asn_summary s {ASN_FILTERS}",
+        "{} SELECT count(*) FROM asn_summary s {asn_filters}",
         asn_summary_cte()
     )))
     .bind(filters.country.as_deref())

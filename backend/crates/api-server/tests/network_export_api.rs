@@ -683,3 +683,115 @@ async fn export_csv_neutralizes_formula_prefixes_without_prefixed_numeric_column
             .any(|feature| { feature["properties"]["name"] == "=cmd|calc" })
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn export_resolves_merged_city_ids_and_excludes_hidden_operator_children(pool: PgPool) {
+    let fixture = seed(&pool).await;
+    let (state, app, jar) =
+        logged_in(&pool, ADMIN_IP, "network-export-r2", "admin password 123").await;
+    sqlx::query("UPDATE network_facilities SET operator_id = $1 WHERE id = $2")
+        .bind(fixture.operator_a)
+        .bind(fixture.facility_a)
+        .execute(&state.db)
+        .await
+        .expect("link facility operator");
+    sqlx::query("UPDATE network_ixps SET operator_id = $1 WHERE id = $2")
+        .bind(fixture.operator_a)
+        .bind(fixture.ixp_a)
+        .execute(&state.db)
+        .await
+        .expect("link ixp operator");
+
+    let response = export(&app, &jar, ADMIN_IP, "dataset=operators&format=geojson").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let operators = body_json(response).await;
+    let operator_a = operators["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .find(|feature| feature["properties"]["id"] == fixture.operator_a)
+        .expect("operator_a feature");
+    assert_eq!(operator_a["properties"]["facility_count"], 1);
+    assert_eq!(operator_a["properties"]["ixp_count"], 1);
+    assert_eq!(operator_a["properties"]["declared_ixp_speed_mbps"], 100000);
+
+    let suppress_fac = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "FACILITY",
+        Some(fixture.facility_a),
+        None,
+        None,
+        "export op facility suppress",
+    )
+    .await;
+    let suppress_ixp = insert_rule(
+        &state.db,
+        "SUPPRESS",
+        "IXP",
+        Some(fixture.ixp_a),
+        None,
+        None,
+        "export op ixp suppress",
+    )
+    .await;
+    let response = export(&app, &jar, ADMIN_IP, "dataset=operators&format=geojson").await;
+    let operators = body_json(response).await;
+    let operator_a = operators["features"]
+        .as_array()
+        .expect("features")
+        .iter()
+        .find(|feature| feature["properties"]["id"] == fixture.operator_a)
+        .expect("operator_a feature");
+    assert_eq!(operator_a["properties"]["facility_count"], 0);
+    assert_eq!(operator_a["properties"]["ixp_count"], 0);
+    assert_eq!(operator_a["properties"]["declared_ixp_speed_mbps"], 0);
+    sqlx::query("UPDATE network_curation_rules SET active = false WHERE id = ANY($1::bigint[])")
+        .bind(vec![suppress_fac, suppress_ixp])
+        .execute(&state.db)
+        .await
+        .expect("deactivate suppress rules");
+
+    let merge_city = insert_rule(
+        &state.db,
+        "MERGE",
+        "CITY",
+        Some(fixture.pl_city),
+        Some(fixture.de_city),
+        None,
+        "export city merge",
+    )
+    .await;
+    for (dataset, id, expected_key) in [
+        ("facilities", fixture.facility_a, "id"),
+        ("ixps", fixture.ixp_a, "id"),
+        ("landings", fixture.landing_a, "id"),
+    ] {
+        let response = export(
+            &app,
+            &jar,
+            ADMIN_IP,
+            &format!("dataset={dataset}&format=geojson"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let feature = body["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .find(|feature| feature["properties"][expected_key] == id)
+            .unwrap_or_else(|| panic!("missing {dataset} feature {id}: {body}"));
+        assert_eq!(
+            feature["properties"]["city_id"], fixture.de_city,
+            "{dataset}: {feature}"
+        );
+        assert_eq!(feature["properties"]["city_name"], "Berlin", "{dataset}");
+    }
+    sqlx::query("UPDATE network_curation_rules SET active = false WHERE id = $1")
+        .bind(merge_city)
+        .execute(&state.db)
+        .await
+        .expect("deactivate city merge");
+}

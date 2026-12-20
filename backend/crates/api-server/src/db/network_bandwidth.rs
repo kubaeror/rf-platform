@@ -205,7 +205,7 @@ fn measured_sql() -> String {
       AND p.sample_count >= 100
       AND p.source_key IN ('MLAB_NDT', 'OOKLA_OPEN')
       AND ($1::text IS NULL OR p.country_code::text = $1)
-      AND ($2::bigint IS NULL OR p.city_id = $2)
+      AND ($2::bigint IS NULL OR c.id = $2)
       AND ($3::text IS NULL OR p.source_key = $3)
       AND ($4::text IS NULL OR p.network_kind = $4)
       AND ($5::text IS NULL OR $5::text IN ('MLAB_NDT', 'OOKLA_OPEN'))

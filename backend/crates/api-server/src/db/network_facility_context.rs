@@ -14,7 +14,7 @@ use chrono::Utc;
 use sqlx::{AssertSqlSafe, PgPool};
 
 use super::network::get_facility_summary;
-use super::network_curation::resolve_public_id;
+use super::network_curation::{resolve_public_id, visible_clause};
 use super::query_error;
 use crate::error::ApiError;
 use crate::models::{
@@ -108,7 +108,8 @@ const ATTRIBUTION_SQL: &str = r#"
     ORDER BY sc.key ASC
 "#;
 
-const ENERGY_CTE_BODY: &str = r#"
+fn energy_cte_body() -> String {
+    r#"
 filtered_energy AS (
     SELECT e.facility_id, f.country_code::text AS country_code,
            e.metric, e.unit, e.value::float8 AS value,
@@ -118,9 +119,19 @@ filtered_energy AS (
     JOIN source_catalog fsc ON fsc.key = f.source_key
      AND fsc.enabled
      AND fsc.license_status = 'approved'
-"#;
+"#
+    .to_string()
+    .replace(
+        "JOIN network_facilities f ON f.id = e.facility_id AND f.active",
+        &format!(
+            "JOIN network_facilities f ON f.id = e.facility_id AND f.active AND {}",
+            visible_clause("FACILITY", "f.id")
+        ),
+    )
+}
 
-const CONTEXT_CTE_BODY: &str = r#"
+fn context_cte_body() -> String {
+    r#"
 filtered_context AS (
     SELECT c.facility_id, f.country_code::text AS country_code,
            c.context_type AS metric, c.unit, c.value::float8 AS value,
@@ -130,11 +141,20 @@ filtered_context AS (
     JOIN source_catalog fsc ON fsc.key = f.source_key
      AND fsc.enabled
      AND fsc.license_status = 'approved'
-"#;
+"#
+    .to_string()
+    .replace(
+        "JOIN network_facilities f ON f.id = c.facility_id AND f.active",
+        &format!(
+            "JOIN network_facilities f ON f.id = c.facility_id AND f.active AND {}",
+            visible_clause("FACILITY", "f.id")
+        ),
+    )
+}
 
 fn energy_cte() -> String {
     format!(
-        "{ENERGY_CTE_BODY}
+        "{body}
      {CONSENT_GATE_FACILITY}
     JOIN source_catalog esc ON esc.key = e.source_key
      AND esc.enabled
@@ -150,13 +170,14 @@ fn energy_cte() -> String {
     WHERE e.active
       AND ($1::text IS NULL OR f.country_code::text = $1::text)
       AND ($2::text IS NULL OR e.metric = $2::text)
-)"
+)",
+        body = energy_cte_body()
     )
 }
 
 fn context_cte() -> String {
     format!(
-        "{CONTEXT_CTE_BODY}
+        "{body}
      {CONSENT_GATE_FACILITY}
     JOIN source_catalog csc ON csc.key = c.source_key
      AND csc.enabled
@@ -172,7 +193,8 @@ fn context_cte() -> String {
     WHERE c.active
       AND ($1::text IS NULL OR f.country_code::text = $1::text)
       AND ($2::text IS NULL OR c.context_type = $2::text)
-)"
+)",
+        body = context_cte_body()
     )
 }
 
@@ -180,12 +202,14 @@ fn combined_ctes() -> String {
     format!("WITH {}, {}", energy_cte(), context_cte())
 }
 
-const FACILITY_DEPTH_AVAILABLE_SQL: &str = r#"
+fn facility_depth_available_sql() -> String {
+    format!(
+        r#"
     SELECT (
         EXISTS (
             SELECT 1
             FROM network_facility_energy e
-            JOIN network_facilities f ON f.id = e.facility_id AND f.active
+            JOIN network_facilities f ON f.id = e.facility_id AND f.active AND {facility_visible}
             JOIN source_catalog fsc ON fsc.key = f.source_key
              AND fsc.enabled
              AND fsc.license_status = 'approved'
@@ -213,7 +237,7 @@ const FACILITY_DEPTH_AVAILABLE_SQL: &str = r#"
         OR EXISTS (
             SELECT 1
             FROM network_facility_context c
-            JOIN network_facilities f ON f.id = c.facility_id AND f.active
+            JOIN network_facilities f ON f.id = c.facility_id AND f.active AND {facility_visible}
             JOIN source_catalog fsc ON fsc.key = f.source_key
              AND fsc.enabled
              AND fsc.license_status = 'approved'
@@ -239,7 +263,10 @@ const FACILITY_DEPTH_AVAILABLE_SQL: &str = r#"
             WHERE c.active
         )
     )
-"#;
+"#,
+        facility_visible = visible_clause("FACILITY", "f.id"),
+    )
+}
 
 const REPORTED_FACILITIES_SQL: &str = r#"
     SELECT count(DISTINCT facility_id)::bigint
@@ -656,7 +683,7 @@ pub async fn load_facility_depth_analytics(
     metric: Option<&str>,
 ) -> Result<NetworkFacilityDepthAnalyticsResponse, ApiError> {
     let generated_at = Utc::now();
-    let available: bool = sqlx::query_scalar(FACILITY_DEPTH_AVAILABLE_SQL)
+    let available: bool = sqlx::query_scalar(AssertSqlSafe(facility_depth_available_sql()))
         .fetch_one(pool)
         .await
         .map_err(|error| facility_context_error("network facility depth availability", error))?;

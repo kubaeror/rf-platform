@@ -1084,6 +1084,15 @@ pub async fn create_curation_rule(
         return Err(ApiError::bad_request("target not found"));
     }
 
+    let mut transaction = pool.begin().await.map_err(|error| {
+        query_error(
+            "network curation create begin",
+            "network curation create begin failed",
+            "network curation unavailable",
+            error,
+        )
+    })?;
+
     if validated.action == "MERGE" {
         let Some(entity_id) = validated.entity_id else {
             return Err(ApiError::bad_request("entity_id is required for MERGE"));
@@ -1091,14 +1100,29 @@ pub async fn create_curation_rule(
         let Some(target_id) = validated.target_id else {
             return Err(ApiError::bad_request("target_id is required for MERGE"));
         };
-        let existing: Option<i64> = sqlx::query_scalar(
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("network_curation_merge:{}", validated.entity_type))
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| {
+                query_error(
+                    "network curation merge lock",
+                    "network curation merge lock failed",
+                    "network curation unavailable",
+                    error,
+                )
+            })?;
+        let involved: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM network_curation_rules
-             WHERE active AND action = 'MERGE' AND entity_type = $1 AND entity_id = $2
+             WHERE active AND action = 'MERGE' AND entity_type = $1
+               AND (entity_id = $2 OR entity_id = $3
+                    OR target_id = $2 OR target_id = $3)
              ORDER BY id LIMIT 1",
         )
         .bind(&validated.entity_type)
         .bind(entity_id)
-        .fetch_optional(pool)
+        .bind(target_id)
+        .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| {
             query_error(
@@ -1108,39 +1132,9 @@ pub async fn create_curation_rule(
                 error,
             )
         })?;
-        if existing.is_some() {
+        if involved.is_some() {
+            transaction.rollback().await.ok();
             return Err(ApiError::conflict("an active curation rule already exists"));
-        }
-        let mut current = target_id;
-        let mut visited = HashSet::new();
-        for _ in 0..16 {
-            if current == entity_id {
-                return Err(ApiError::bad_request("MERGE would create a cycle"));
-            }
-            if !visited.insert(current) {
-                return Err(ApiError::bad_request("MERGE would create a cycle"));
-            }
-            let next: Option<i64> = sqlx::query_scalar(
-                "SELECT target_id FROM network_curation_rules
-                 WHERE active AND action = 'MERGE' AND entity_type = $1 AND entity_id = $2
-                 ORDER BY id LIMIT 1",
-            )
-            .bind(&validated.entity_type)
-            .bind(current)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| {
-                query_error(
-                    "network curation merge chain",
-                    "network curation merge chain lookup failed",
-                    "network curation unavailable",
-                    error,
-                )
-            })?;
-            match next {
-                Some(next) => current = next,
-                None => break,
-            }
         }
     }
 
@@ -1159,12 +1153,13 @@ pub async fn create_curation_rule(
     .bind(validated.conflict_key.as_deref())
     .bind(&validated.reason)
     .bind(actor_user_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *transaction)
     .await;
 
-    match result {
-        Ok(rule) => Ok(rule),
+    let rule = match result {
+        Ok(rule) => rule,
         Err(error) => {
+            transaction.rollback().await.ok();
             if let sqlx::Error::Database(database_error) = &error {
                 let constraint = database_error.constraint().unwrap_or("");
                 if constraint == "network_curation_active_uq"
@@ -1173,14 +1168,24 @@ pub async fn create_curation_rule(
                     return Err(ApiError::conflict("an active curation rule already exists"));
                 }
             }
-            Err(query_error(
+            return Err(query_error(
                 "network curation create",
                 "network curation create failed",
                 "network curation unavailable",
                 error,
-            ))
+            ));
         }
-    }
+    };
+
+    transaction.commit().await.map_err(|error| {
+        query_error(
+            "network curation create commit",
+            "network curation create commit failed",
+            "network curation unavailable",
+            error,
+        )
+    })?;
+    Ok(rule)
 }
 
 pub async fn deactivate_curation_rule(
@@ -1437,7 +1442,8 @@ async fn export_landings(
     let city_resolved = resolved_target_sql("CITY", "lp.city_id");
     let city_visible = visible_clause("CITY", "c.id");
     let sql = format!(
-        "SELECT lp.id, lp.name, lp.scope, lp.city_id,
+        "SELECT lp.id, lp.name, lp.scope,
+                CASE WHEN lp.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
                 COALESCE(c.name, CASE WHEN lp.city_id IS NULL THEN lp.city_name ELSE NULL END) AS city_name,
                 lp.country_code::text AS country_code,
                 lp.external_country_code::text AS external_country_code,
@@ -1457,7 +1463,7 @@ async fn export_landings(
          JOIN source_catalog sc ON sc.key = lp.source_key
           AND sc.enabled AND sc.license_status = 'approved' {CONSENT_GATE}
          LEFT JOIN LATERAL (
-             SELECT c.name FROM network_cities c
+             SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
               AND csc.enabled AND csc.license_status = 'approved'
              WHERE c.id = {city_resolved} AND c.active
@@ -1578,8 +1584,10 @@ async fn export_facilities(
     let city_visible = visible_clause("CITY", "c.id");
     let operator_resolved = resolved_target_sql("OPERATOR", "f.operator_id");
     let operator_visible = visible_clause("OPERATOR", "op.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
     let sql = format!(
-        "SELECT f.id, f.name, op.name AS operator_name, f.city_id,
+        "SELECT f.id, f.name, op.name AS operator_name,
+                CASE WHEN f.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
                 COALESCE(c.name, CASE WHEN f.city_id IS NULL THEN f.city_name ELSE NULL END) AS city_name,
                 f.country_code::text AS country_code, f.facility_type, f.status,
                 CASE WHEN {approx} THEN
@@ -1606,7 +1614,7 @@ async fn export_facilities(
              LIMIT 1
          ) op ON true
          LEFT JOIN LATERAL (
-             SELECT c.name FROM network_cities c
+             SELECT c.id, c.name FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
               AND csc.enabled AND csc.license_status = 'approved'
              WHERE c.id = {city_resolved} AND c.active
@@ -1621,6 +1629,7 @@ async fn export_facilities(
              JOIN source_catalog ixfc ON ixfc.key = ixf.source_key
               AND ixfc.enabled AND ixfc.license_status = 'approved'
              JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active
+              AND {ixp_visible}
              JOIN source_catalog isc ON isc.key = ix.source_key
               AND isc.enabled AND isc.license_status = 'approved'
              JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
@@ -1639,6 +1648,7 @@ async fn export_facilities(
         city_visible = city_visible,
         operator_resolved = operator_resolved,
         operator_visible = operator_visible,
+        ixp_visible = ixp_visible,
     );
     let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(source)
@@ -1780,7 +1790,8 @@ async fn export_ixps(
     let operator_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
     let operator_visible = visible_clause("OPERATOR", "op.id");
     let sql = format!(
-        "SELECT ix.id, ix.name, op.name AS operator_name, ix.city_id,
+        "SELECT ix.id, ix.name, op.name AS operator_name,
+                CASE WHEN ix.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
                 COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE NULL END) AS city_name,
                 ix.country_code::text AS country_code, ix.status,
                 CASE WHEN {approx} THEN
@@ -1809,7 +1820,7 @@ async fn export_ixps(
              LIMIT 1
          ) op ON true
          LEFT JOIN LATERAL (
-             SELECT c.name, c.location FROM network_cities c
+             SELECT c.id, c.name, c.location FROM network_cities c
              JOIN source_catalog csc ON csc.key = c.source_key
               AND csc.enabled AND csc.license_status = 'approved'
              WHERE c.id = {city_resolved} AND c.active
@@ -1978,7 +1989,7 @@ async fn export_operators(
                  FROM network_facilities f
                  JOIN source_catalog fsc ON fsc.key = f.source_key
                   AND fsc.enabled AND fsc.license_status = 'approved'
-                 WHERE f.active AND (
+                 WHERE f.active AND {facility_visible} AND (
                      f.operator_id = op.id
                      OR EXISTS (
                          SELECT 1 FROM network_facility_operators fo
@@ -1992,7 +2003,7 @@ async fn export_operators(
                  FROM network_ixps ix
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved'
-                 WHERE ix.active AND (
+                 WHERE ix.active AND {ixp_visible} AND (
                      ix.operator_id = op.id
                      OR EXISTS (
                          SELECT 1 FROM network_ixp_members m
@@ -2007,6 +2018,7 @@ async fn export_operators(
                  JOIN source_catalog msc ON msc.key = m.source_key
                   AND msc.enabled AND msc.license_status = 'approved'
                  JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+                  AND {ixp_visible}
                  JOIN source_catalog isc ON isc.key = ix.source_key
                   AND isc.enabled AND isc.license_status = 'approved'
                  WHERE m.operator_id = op.id AND m.active) AS declared_ixp_speed_mbps
@@ -2020,6 +2032,8 @@ async fn export_operators(
          ORDER BY op.id ASC
          LIMIT {budget}",
         visible_clause("OPERATOR", "op.id"),
+        facility_visible = visible_clause("FACILITY", "f.id"),
+        ixp_visible = visible_clause("IXP", "ix.id"),
     );
     let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(source)

@@ -15,7 +15,9 @@ use chrono::{DateTime, Utc};
 use sqlx::postgres::Postgres;
 use sqlx::{PgPool, QueryBuilder};
 
-use super::network_curation::{approximate_clause, resolve_public_id, visible_clause};
+use super::network_curation::{
+    approximate_clause, resolve_public_id, resolved_target_sql, visible_clause,
+};
 use super::{like_pattern, query_error};
 use crate::db::stations::{Bbox, Pagination};
 use crate::error::ApiError;
@@ -803,7 +805,14 @@ async fn city_boundaries(
         .collect())
 }
 
-const FACILITY_FROM: &str = "\
+fn facility_from_sql() -> String {
+    let op_resolved = resolved_target_sql("OPERATOR", "f.operator_id");
+    let op_visible = visible_clause("OPERATOR", "op.id");
+    let city_resolved = resolved_target_sql("CITY", "f.city_id");
+    let city_visible = visible_clause("CITY", "c.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
+    format!(
+        "\
     FROM network_facilities f
     JOIN source_catalog sc ON sc.key = f.source_key
      AND sc.enabled AND sc.license_status = 'approved'
@@ -812,15 +821,17 @@ const FACILITY_FROM: &str = "\
         FROM network_operators op
         JOIN source_catalog osc ON osc.key = op.source_key
          AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = f.operator_id AND op.active
+        WHERE op.id = {op_resolved} AND op.active
+          AND {op_visible}
         LIMIT 1
     ) op ON true
     LEFT JOIN LATERAL (
-        SELECT c.name
+        SELECT c.id, c.name
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
          AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = f.city_id AND c.active
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     LEFT JOIN LATERAL (
@@ -834,19 +845,28 @@ const FACILITY_FROM: &str = "\
         JOIN source_catalog ixfc ON ixfc.key = ixf.source_key
          AND ixfc.enabled AND ixfc.license_status = 'approved'
         JOIN network_ixps ix ON ix.id = ixf.ixp_id AND ix.active
+         AND {ixp_visible}
         JOIN source_catalog isc ON isc.key = ix.source_key
          AND isc.enabled AND isc.license_status = 'approved'
         JOIN network_ixp_members m ON m.ixp_id = ix.id AND m.active
         JOIN source_catalog msc ON msc.key = m.source_key
          AND msc.enabled AND msc.license_status = 'approved'
         WHERE ixf.facility_id = f.id AND ixf.active
-    ) agg ON true";
+    ) agg ON true",
+        op_resolved = op_resolved,
+        op_visible = op_visible,
+        city_resolved = city_resolved,
+        city_visible = city_visible,
+        ixp_visible = ixp_visible,
+    )
+}
 
 fn facility_select_columns() -> String {
     let approx = approximate_clause("FACILITY", "f.id");
     format!(
-        "SELECT f.id, f.name, op.name AS operator_name, f.city_id,
-                COALESCE(c.name, f.city_name) AS city_name,
+        "SELECT f.id, f.name, op.name AS operator_name,
+                CASE WHEN f.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
+                COALESCE(c.name, CASE WHEN f.city_id IS NULL THEN f.city_name ELSE NULL END) AS city_name,
                 f.country_code::text AS country_code,
                 f.facility_type, f.status,
                 CASE WHEN {approx} THEN
@@ -1002,7 +1022,7 @@ pub async fn list_facilities(
 ) -> Result<Page<NetworkFacilitySummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
     query.push(" ");
-    query.push(FACILITY_FROM);
+    query.push(facility_from_sql());
     push_facility_filters(&mut query, filters);
     query.push(" ORDER BY f.name ASC, f.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -1023,7 +1043,7 @@ pub async fn list_facilities(
         })?;
 
     let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(FACILITY_FROM);
+    count.push(facility_from_sql());
     push_facility_filters(&mut count, filters);
     let total = count
         .build_query_scalar::<i64>()
@@ -1057,7 +1077,7 @@ pub(crate) async fn get_facility_summary(
     };
     let mut query = QueryBuilder::<Postgres>::new(facility_select_columns());
     query.push(" ");
-    query.push(FACILITY_FROM);
+    query.push(facility_from_sql());
     query.push(" WHERE f.id = ");
     query.push_bind(id);
     query.push(" AND ");
@@ -1092,8 +1112,9 @@ pub(crate) async fn get_facility_summary(
 fn ixp_select_columns() -> String {
     let approx = approximate_clause("IXP", "ix.id");
     format!(
-        "SELECT ix.id, ix.name, op.name AS operator_name, ix.city_id,
-                COALESCE(c.name, ix.city_name) AS city_name,
+        "SELECT ix.id, ix.name, op.name AS operator_name,
+                CASE WHEN ix.city_id IS NULL THEN NULL ELSE c.id END AS city_id,
+                COALESCE(c.name, CASE WHEN ix.city_id IS NULL THEN ix.city_name ELSE NULL END) AS city_name,
                 ix.country_code::text AS country_code, ix.status,
                 CASE WHEN {approx} THEN
                     CASE WHEN ix.city_id IS NOT NULL
@@ -1113,7 +1134,13 @@ fn ixp_select_columns() -> String {
     )
 }
 
-const IXP_FROM: &str = "\
+fn ixp_from_sql() -> String {
+    let op_resolved = resolved_target_sql("OPERATOR", "ix.operator_id");
+    let op_visible = visible_clause("OPERATOR", "op.id");
+    let city_resolved = resolved_target_sql("CITY", "ix.city_id");
+    let city_visible = visible_clause("CITY", "c.id");
+    format!(
+        "\
     FROM network_ixps ix
     JOIN source_catalog sc ON sc.key = ix.source_key
      AND sc.enabled AND sc.license_status = 'approved'
@@ -1122,15 +1149,17 @@ const IXP_FROM: &str = "\
         FROM network_operators op
         JOIN source_catalog osc ON osc.key = op.source_key
          AND osc.enabled AND osc.license_status = 'approved'
-        WHERE op.id = ix.operator_id AND op.active
+        WHERE op.id = {op_resolved} AND op.active
+          AND {op_visible}
         LIMIT 1
     ) op ON true
     LEFT JOIN LATERAL (
-        SELECT c.name, c.location
+        SELECT c.id, c.name, c.location
         FROM network_cities c
         JOIN source_catalog csc ON csc.key = c.source_key
          AND csc.enabled AND csc.license_status = 'approved'
-        WHERE c.id = ix.city_id AND c.active
+        WHERE c.id = {city_resolved} AND c.active
+          AND {city_visible}
         LIMIT 1
     ) c ON true
     LEFT JOIN LATERAL (
@@ -1143,7 +1172,13 @@ const IXP_FROM: &str = "\
         JOIN source_catalog msc ON msc.key = m.source_key
          AND msc.enabled AND msc.license_status = 'approved'
         WHERE m.ixp_id = ix.id AND m.active
-    ) agg ON true";
+    ) agg ON true",
+        op_resolved = op_resolved,
+        op_visible = op_visible,
+        city_resolved = city_resolved,
+        city_visible = city_visible,
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct IxpRow {
@@ -1278,7 +1313,7 @@ pub async fn list_ixps(
 ) -> Result<Page<NetworkIxpSummary>, ApiError> {
     let mut query = QueryBuilder::<Postgres>::new(ixp_select_columns());
     query.push(" ");
-    query.push(IXP_FROM);
+    query.push(ixp_from_sql());
     push_ixp_filters(&mut query, filters);
     query.push(" ORDER BY ix.name ASC, ix.id ASC LIMIT ");
     query.push_bind(page.limit);
@@ -1299,7 +1334,7 @@ pub async fn list_ixps(
         })?;
 
     let mut count = QueryBuilder::<Postgres>::new("SELECT count(*) ");
-    count.push(IXP_FROM);
+    count.push(ixp_from_sql());
     push_ixp_filters(&mut count, filters);
     let total = count
         .build_query_scalar::<i64>()
@@ -1327,7 +1362,11 @@ const OPERATOR_FROM: &str = "\
     JOIN source_catalog sc ON sc.key = op.source_key
      AND sc.enabled AND sc.license_status = 'approved'";
 
-const OPERATOR_SELECT: &str = "\
+fn operator_select_sql() -> String {
+    let facility_visible = visible_clause("FACILITY", "f.id");
+    let ixp_visible = visible_clause("IXP", "ix.id");
+    format!(
+        "\
     SELECT op.id, op.name, op.asn, op.operator_type,
            op.country_code::text AS country_code,
            op.info_traffic, op.info_scope, op.info_types,
@@ -1336,7 +1375,7 @@ const OPERATOR_SELECT: &str = "\
             FROM network_facilities f
             JOIN source_catalog fsc ON fsc.key = f.source_key
              AND fsc.enabled AND fsc.license_status = 'approved'
-            WHERE f.active AND (
+            WHERE f.active AND {facility_visible} AND (
                 f.operator_id = op.id
                 OR EXISTS (
                     SELECT 1 FROM network_facility_operators fo
@@ -1350,7 +1389,7 @@ const OPERATOR_SELECT: &str = "\
             FROM network_ixps ix
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved'
-            WHERE ix.active AND (
+            WHERE ix.active AND {ixp_visible} AND (
                 ix.operator_id = op.id
                 OR EXISTS (
                     SELECT 1 FROM network_ixp_members m
@@ -1365,12 +1404,17 @@ const OPERATOR_SELECT: &str = "\
             JOIN source_catalog msc ON msc.key = m.source_key
              AND msc.enabled AND msc.license_status = 'approved'
             JOIN network_ixps ix ON ix.id = m.ixp_id AND ix.active
+             AND {ixp_visible}
             JOIN source_catalog isc ON isc.key = ix.source_key
              AND isc.enabled AND isc.license_status = 'approved'
             WHERE m.operator_id = op.id AND m.active) AS declared_ixp_speed_mbps
     FROM network_operators op
     JOIN source_catalog sc ON sc.key = op.source_key
-     AND sc.enabled AND sc.license_status = 'approved'";
+     AND sc.enabled AND sc.license_status = 'approved'",
+        facility_visible = facility_visible,
+        ixp_visible = ixp_visible,
+    )
+}
 
 #[derive(Debug, sqlx::FromRow)]
 struct OperatorRow {
@@ -1462,7 +1506,7 @@ pub async fn list_operators(
     filters: &OperatorFilters,
     page: Pagination,
 ) -> Result<Page<NetworkOperatorSummary>, ApiError> {
-    let mut query = QueryBuilder::<Postgres>::new(OPERATOR_SELECT);
+    let mut query = QueryBuilder::<Postgres>::new(operator_select_sql());
     push_operator_filters(&mut query, filters);
     query.push(" ORDER BY op.name ASC, op.id ASC LIMIT ");
     query.push_bind(page.limit);
