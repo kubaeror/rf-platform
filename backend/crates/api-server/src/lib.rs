@@ -187,6 +187,7 @@ pub fn app(state: AppState) -> Router {
         .merge(routes::network_analytics::router())
         .merge(routes::network_backbone_analytics::router())
         .merge(routes::network_bandwidth::router())
+        .merge(routes::network_coverage::router())
         .merge(routes::network_outages::router())
         .merge(routes::network_routes::router())
         .merge(routes::network_routing::router())

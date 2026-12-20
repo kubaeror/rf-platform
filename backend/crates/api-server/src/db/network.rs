@@ -338,6 +338,10 @@ const SOURCE_LIST_SQL: &str = "\
                 WHERE t.source_key = s.key AND t.active)
              + (SELECT count(*) FROM network_ixp_traffic_samples t
                 WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_coverage_units t
+                WHERE t.source_key = s.key AND t.active)
+             + (SELECT count(*) FROM network_coverage_stats t
+                WHERE t.source_key = s.key AND t.active)
              + CASE WHEN s.key = 'OSM' THEN
                    (SELECT count(*) FROM external_sites t WHERE t.source = 'OSM')
                ELSE 0 END

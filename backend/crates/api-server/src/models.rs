@@ -5268,3 +5268,103 @@ pub struct NetworkIxpTrafficResponse {
     pub notice: String,
     pub samples: Vec<NetworkIxpTrafficSummary>,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCoverageQuery {
+    pub country: Option<String>,
+    pub technology: Option<String>,
+    pub metric: Option<String>,
+    pub level: Option<String>,
+    pub geography_type: Option<String>,
+    pub source: Option<String>,
+    pub period_date: Option<String>,
+    pub limit: Option<String>,
+    pub offset: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkCoverageAnalyticsQuery {
+    pub country: Option<String>,
+    pub technology: Option<String>,
+    pub as_of: Option<String>,
+}
+
+/// One current gated coverage unit statistic. No address, postcode or point
+/// geometry is serialized; `has_geometry` is derived from `geom IS NOT NULL`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCoverageUnitSummary {
+    pub unit_id: i64,
+    pub unit_code: String,
+    pub unit_name: String,
+    pub country_code: String,
+    pub level: String,
+    pub technology: String,
+    pub metric: String,
+    pub value: f64,
+    pub unit: String,
+    pub period_date: NaiveDate,
+    pub geography_type: String,
+    pub source_key: String,
+    pub has_geometry: bool,
+}
+
+/// One approved+enabled coverage source pack with license/attribution metadata,
+/// latest dataset version and gated active unit count.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCoveragePackSummary {
+    pub source_key: String,
+    pub country_code: String,
+    pub license: Option<String>,
+    pub attribution: Option<String>,
+    pub terms_url: Option<String>,
+    pub dataset_version: Option<String>,
+    pub latest_period: Option<NaiveDate>,
+    pub unit_count: i64,
+    pub data_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCoverageAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub available: bool,
+    pub country_code: Option<String>,
+    pub packs: Vec<NetworkCoveragePackSummary>,
+    pub by_country: Vec<NetworkCoverageCountryStats>,
+    pub by_technology: Vec<NetworkCoverageTechStats>,
+    pub by_source: Vec<NetworkCoverageSourceStats>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCoverageCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub units: i64,
+    pub latest_period: NaiveDate,
+    pub technology_breakdown: Vec<NetworkCoverageTechStats>,
+}
+
+/// Explicit metric/unit aggregate with SQL median. No unweighted average is
+/// computed or serialized.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct NetworkCoverageTechStats {
+    pub technology: String,
+    pub metric: String,
+    pub unit: String,
+    pub units: i64,
+    pub min_value: f64,
+    pub median_value: f64,
+    pub max_value: f64,
+    pub period_max: NaiveDate,
+    pub source_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkCoverageSourceStats {
+    pub source_key: String,
+    pub units: i64,
+    pub stats: i64,
+    pub latest_period: Option<NaiveDate>,
+    pub data_available: bool,
+}
