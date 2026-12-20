@@ -100,6 +100,8 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "emodnet-bathymetry" => Ok(WorkerSource::EmodnetBathymetry),
         "emodnet-seabed-habitats" => Ok(WorkerSource::EmodnetHabitats),
         "emodnet-human-activities" => Ok(WorkerSource::EmodnetHa),
+        "emodnet-ha-cables" => Ok(WorkerSource::EmodnetCables),
+        "osm-network-routes" => Ok(WorkerSource::OsmNetworkRoutes),
         "c13-atlas" => Ok(WorkerSource::Atlas),
         "opencellid" => Ok(WorkerSource::OpenCellId),
         "geonames-cities-europe" => Ok(WorkerSource::GeonamesCities),
@@ -211,6 +213,28 @@ mod tests {
             .expect("emodnet-human-activities is a known source");
         assert_eq!(source, WorkerSource::EmodnetHa);
         assert_eq!(source.worker_name(), "emodnet-human-activities");
+        assert_eq!(source.source_key(), "EMODNET_HA");
+        assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn osm_network_routes_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" OSM-NETWORK-ROUTES ").expect("osm-network-routes is a known source");
+        assert_eq!(source, WorkerSource::OsmNetworkRoutes);
+        assert_eq!(source.worker_name(), "osm-network-routes");
+        assert_eq!(source.source_key(), "OSM");
+        assert_eq!(source.interval().as_secs(), 604_800);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn emodnet_ha_cables_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" EMODNET-HA-CABLES ").expect("emodnet-ha-cables is a known source");
+        assert_eq!(source, WorkerSource::EmodnetCables);
+        assert_eq!(source.worker_name(), "emodnet-ha-cables");
         assert_eq!(source.source_key(), "EMODNET_HA");
         assert_eq!(source.interval().as_secs(), 604_800);
         assert_eq!(source.retry_interval().as_secs(), 3_600);

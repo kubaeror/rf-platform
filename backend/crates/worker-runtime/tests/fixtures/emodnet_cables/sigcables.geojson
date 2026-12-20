@@ -1,0 +1,27 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "sigcables.4",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [5.37, 43.3],
+            [5.45, 43.24]
+          ]
+        ]
+      },
+      "properties": {
+        "id": 4,
+        "name": "Synthetic SIG Cable",
+        "operator": "Synthetic Mediterranean; ops@example.test",
+        "status": "4",
+        "fluid": "FIBRE",
+        "contact_email": "secret@example.test",
+        "phone": "+48000 123 456"
+      }
+    }
+  ]
+}

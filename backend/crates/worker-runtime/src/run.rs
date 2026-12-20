@@ -40,6 +40,8 @@ pub enum WorkerSource {
     EmodnetBathymetry,
     EmodnetHabitats,
     EmodnetHa,
+    EmodnetCables,
+    OsmNetworkRoutes,
     Atlas,
     OpenCellId,
     GeonamesCities,
@@ -75,6 +77,8 @@ impl WorkerSource {
             Self::EmodnetBathymetry => "emodnet-bathymetry",
             Self::EmodnetHabitats => "emodnet-seabed-habitats",
             Self::EmodnetHa => "emodnet-human-activities",
+            Self::EmodnetCables => "emodnet-ha-cables",
+            Self::OsmNetworkRoutes => "osm-network-routes",
             Self::Atlas => "c13-atlas",
             Self::OpenCellId => "opencellid",
             Self::GeonamesCities => "geonames-cities-europe",
@@ -110,6 +114,8 @@ impl WorkerSource {
             Self::EmodnetBathymetry => "EMODNET_BATHY",
             Self::EmodnetHabitats => "EMODNET_HABITATS",
             Self::EmodnetHa => "EMODNET_HA",
+            Self::EmodnetCables => "EMODNET_HA",
+            Self::OsmNetworkRoutes => "OSM",
             Self::Atlas => "RIPE_ATLAS",
             Self::OpenCellId => "OPENCELLID",
             Self::GeonamesCities => "GEONAMES",
@@ -144,6 +150,8 @@ impl WorkerSource {
             Self::Sipam => Duration::from_secs(2_592_000),
             Self::EmodnetBathymetry | Self::EmodnetHabitats => Duration::from_secs(7_776_000),
             Self::EmodnetHa => Duration::from_secs(604_800),
+            Self::EmodnetCables => Duration::from_secs(604_800),
+            Self::OsmNetworkRoutes => Duration::from_secs(604_800),
             Self::Atlas => Duration::from_secs(86_400),
             Self::OpenCellId => Duration::from_secs(86_400),
             Self::GeonamesCities => Duration::from_secs(604_800),
@@ -171,6 +179,8 @@ impl WorkerSource {
             | Self::EmodnetBathymetry
             | Self::EmodnetHabitats
             | Self::EmodnetHa
+            | Self::EmodnetCables
+            | Self::OsmNetworkRoutes
             | Self::Atlas
             | Self::OpenCellId
             | Self::GeonamesCities
@@ -289,15 +299,21 @@ async fn run_inner(
     now: DateTime<Utc>,
 ) -> Result<Option<RunStats>> {
     let policy = load_policy(pool, source.source_key()).await?;
-    if !policy.enabled {
-        bail!("source {} is disabled", source.source_key());
-    }
-    if policy.license_status != "approved" {
-        bail!(
-            "source {} is not approved (license {})",
-            source.source_key(),
-            policy.license_status
-        );
+    let gated_inside_worker = matches!(
+        source,
+        WorkerSource::OsmNetworkRoutes | WorkerSource::EmodnetCables
+    );
+    if !gated_inside_worker {
+        if !policy.enabled {
+            bail!("source {} is disabled", source.source_key());
+        }
+        if policy.license_status != "approved" {
+            bail!(
+                "source {} is not approved (license {})",
+                source.source_key(),
+                policy.license_status
+            );
+        }
     }
 
     let outcome = with_source_lock(pool, source.source_key(), async {
@@ -358,6 +374,10 @@ async fn run_inner(
                 crate::sources::emodnet_habitats::run(pool, &policy).await
             }
             WorkerSource::EmodnetHa => crate::sources::emodnet_ha::run(pool, &policy).await,
+            WorkerSource::EmodnetCables => crate::sources::emodnet_cables::run(pool, &policy).await,
+            WorkerSource::OsmNetworkRoutes => {
+                crate::sources::osm_network_routes::run(pool, &policy).await
+            }
             WorkerSource::Atlas => crate::sources::atlas::run(pool, &policy).await,
             WorkerSource::OpenCellId => crate::sources::opencellid::run(pool, &policy).await,
             WorkerSource::GeonamesCities => crate::sources::geonames::run(pool, &policy).await,
@@ -725,6 +745,52 @@ mod tests {
         assert_eq!(
             WorkerSource::EmodnetHabitats.wait_after(&success()),
             Duration::from_secs(7_776_000)
+        );
+    }
+
+    #[test]
+    fn osm_network_routes_and_emodnet_cables_map_to_seeded_workers() {
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.worker_name(),
+            "osm-network-routes"
+        );
+        assert_eq!(WorkerSource::OsmNetworkRoutes.source_key(), "OSM");
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.interval(),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.wait_after(&skipped()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::OsmNetworkRoutes.wait_after(&success()),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.worker_name(),
+            "emodnet-ha-cables"
+        );
+        assert_eq!(WorkerSource::EmodnetCables.source_key(), "EMODNET_HA");
+        assert_eq!(
+            WorkerSource::EmodnetCables.interval(),
+            Duration::from_secs(604_800)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.retry_interval(),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.wait_after(&failure()),
+            Duration::from_secs(3_600)
+        );
+        assert_eq!(
+            WorkerSource::EmodnetCables.wait_after(&success()),
+            Duration::from_secs(604_800)
         );
     }
 
