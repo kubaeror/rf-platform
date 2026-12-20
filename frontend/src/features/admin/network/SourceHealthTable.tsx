@@ -41,7 +41,7 @@ const FRESHNESS_TONES: Record<string, StatusTone> = {
 }
 
 function freshnessLabel(status: string): string {
-  return FRESHNESS_LABELS[status] ?? status
+  return FRESHNESS_LABELS[status] ?? 'Nieznany'
 }
 
 function freshnessTone(status: string): StatusTone {

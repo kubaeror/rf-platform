@@ -523,6 +523,18 @@ describe('fixture server admin network console endpoints', () => {
       country_code: 'PL',
     })
 
+    const emptySource = await fixtureRequest(
+      port,
+      '/api/admin/network/export?dataset=routes&format=csv&source=NO_SUCH_SOURCE',
+      { cookie: ADMIN_COOKIE },
+    )
+    expect(emptySource.status).toBe(200)
+    expect(header(emptySource, 'x-rf-network-sources')).toBe('')
+    expect(emptySource.rawBody).not.toContain('NO_SUCH_SOURCE')
+    expect(emptySource.rawBody.trim()).toBe(
+      'dataset,source_key,country_code,name',
+    )
+
     for (const query of [
       'format=csv',
       'dataset=routes',

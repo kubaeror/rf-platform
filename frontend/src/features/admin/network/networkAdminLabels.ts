@@ -1,3 +1,4 @@
+import { facilityStatusLabel } from '@/features/network/network'
 import { EMPTY_VALUE, formatCount } from '@/lib/format'
 
 const CONFLICT_REASON_LABELS: Record<string, string> = {
@@ -90,6 +91,14 @@ const ROUTE_TYPE_ADMIN_LABELS: Record<string, string> = {
   TERRESTRIAL_FIBER: 'Światłowód lądowy',
 }
 
+const ROUTE_STATUS_ADMIN_LABELS: Record<string, string> = {
+  ACTIVE: 'Aktywny',
+  PLANNED: 'Planowany',
+  UNDER_CONSTRUCTION: 'W budowie',
+  DECOMMISSIONED: 'Wyłączony',
+  UNKNOWN: 'Nieznany',
+}
+
 function lookup(
   labels: Readonly<Record<string, string>>,
   value: string,
@@ -170,6 +179,25 @@ export function adminRouteTypeLabel(routeType: string): string {
     routeType,
     'Nieznany typ',
   )
+}
+
+/**
+ * Polish status label for a conflict entity. Routes use the route status
+ * allowlist (including `UNDER_CONSTRUCTION`); other types use the shared
+ * facility/network status labels with a safe unknown fallback.
+ */
+export function conflictEntityStatusLabel(
+  entityType: string,
+  status: string,
+): string {
+  if (entityType.trim().toUpperCase() === 'ROUTE') {
+    return lookup(
+      ROUTE_STATUS_ADMIN_LABELS,
+      status,
+      'Nieznana wartość',
+    )
+  }
+  return facilityStatusLabel(status)
 }
 
 /**

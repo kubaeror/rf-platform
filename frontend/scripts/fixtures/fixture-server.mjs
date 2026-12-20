@@ -7036,6 +7036,9 @@ async function handleApi(request, response, url) {
       const filenameDate = fixtures.FIXTURE_DATE.replaceAll('-', '')
       const filename = `rf-network-${rawDataset}-${filenameDate}.${extension}`
       const meta = fixtures.networkAdminExportMeta
+      const sources = fixtures
+        .networkAdminExportSourceKeysFor(source.value)
+        .join(',')
       response.writeHead(200, {
         'Content-Type':
           rawFormat === 'csv'
@@ -7047,9 +7050,7 @@ async function handleApi(request, response, url) {
         'X-Content-Type-Options': 'nosniff',
         'X-RF-Network-License': asciiNetworkHeader(meta.license),
         'X-RF-Network-Attribution': asciiNetworkHeader(meta.attribution),
-        'X-RF-Network-Sources': asciiNetworkHeader(
-          source.value ?? meta.sources,
-        ),
+        'X-RF-Network-Sources': asciiNetworkHeader(sources),
         'X-RF-Network-Terms-Url': asciiNetworkHeader(meta.terms_url),
       })
       response.end(body)

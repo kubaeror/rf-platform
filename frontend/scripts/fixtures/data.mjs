@@ -7096,12 +7096,16 @@ export const networkAdminExportMeta = {
   notice: 'Dane wyłącznie testowe; bez surowych danych, kontaktów ani PII.',
 }
 
-export function networkAdminExportBody(dataset, format, country, source) {
+export function networkAdminExportSourceKeysFor(source) {
   const normalizedSource =
     typeof source === 'string' ? source.trim().toUpperCase() : ''
-  const sourceKeys = normalizedSource
+  return normalizedSource
     ? networkAdminExportSourceKeys.filter((key) => key === normalizedSource)
     : [...networkAdminExportSourceKeys]
+}
+
+export function networkAdminExportBody(dataset, format, country, source) {
+  const sourceKeys = networkAdminExportSourceKeysFor(source)
   const rows = sourceKeys.map((sourceKey) => ({
     source_key: sourceKey,
     country_code: country || 'PL',
@@ -7145,13 +7149,12 @@ export function networkAdminExportBody(dataset, format, country, source) {
     return JSON.stringify(payload)
   }
   return (
-    'dataset,source_key,country_code,name\n' +
-    rows
-      .map(
+    [
+      'dataset,source_key,country_code,name',
+      ...rows.map(
         (row) =>
           `${dataset},${row.source_key},${row.country_code},${row.name}`,
-      )
-      .join('\n') +
-    '\n'
+      ),
+    ].join('\n') + '\n'
   )
 }

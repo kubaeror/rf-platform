@@ -25,7 +25,6 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
-  facilityStatusLabel,
   facilityTypeLabel,
   networkLocationPrecisionLabel,
 } from '@/features/network/network'
@@ -41,6 +40,7 @@ import type {
 
 import {
   adminRouteTypeLabel,
+  conflictEntityStatusLabel,
   conflictReasonLabel,
   curationEntityTypeLabel,
 } from './networkAdminLabels'
@@ -97,7 +97,7 @@ function entityDetails(entity: NetworkConflictEntity): string {
       ? `Precyzja: ${networkLocationPrecisionLabel(entity.location_precision)}`
       : null,
     entity.status
-      ? `Status: ${facilityStatusLabel(entity.status)}`
+      ? `Status: ${conflictEntityStatusLabel(entity.entity_type, entity.status)}`
       : null,
     entity.source_key ? `Źródło: ${entity.source_key}` : null,
     entity.facility_type

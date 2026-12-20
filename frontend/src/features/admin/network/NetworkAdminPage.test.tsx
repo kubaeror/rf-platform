@@ -178,7 +178,7 @@ const ROUTE_CANDIDATE = makeCandidate({
       country_code: null,
       city_name: null,
       location_precision: null,
-      status: 'PLANNED',
+      status: 'UNDER_CONSTRUCTION',
       source_key: 'EMODNET_HA',
       facility_type: null,
       route_type: 'SUBMARINE_CABLE',
@@ -544,6 +544,8 @@ describe('NetworkAdminPage sources and freshness', () => {
             name: 'Mystery source',
             category: 'MYSTERY_CATEGORY',
             data_freshness: 'MYSTERY_FRESHNESS',
+            freshness_status:
+              'MYSTERY_STATUS' as unknown as NetworkSourceHealth['freshness_status'],
             license_status: 'mystery-license',
           }),
         ],
@@ -555,10 +557,12 @@ describe('NetworkAdminPage sources and freshness', () => {
       'network-source-health-MYSTERY_SOURCE',
     )
     expect(row).toHaveTextContent('Nieznana wartość')
+    expect(within(row).getByText('Nieznany')).toBeInTheDocument()
     expect(row).toHaveTextContent('Licencja: Nieznana')
     expect(row).toHaveTextContent(/odświeżanie: Nieznana wartość/)
     expect(row).not.toHaveTextContent('MYSTERY_CATEGORY')
     expect(row).not.toHaveTextContent('MYSTERY_FRESHNESS')
+    expect(row).not.toHaveTextContent('MYSTERY_STATUS')
     expect(row).not.toHaveTextContent('mystery-license')
   })
 
@@ -765,8 +769,10 @@ describe('NetworkAdminPage conflicts and curation actions', () => {
     expect(route).toBeDefined()
     expect(route).toHaveTextContent('Trasa')
     expect(route).toHaveTextContent('Kabel podmorski')
+    expect(route).toHaveTextContent('Status: W budowie')
     expect(route).not.toHaveTextContent('ROUTE')
     expect(route).not.toHaveTextContent('SUBMARINE_CABLE')
+    expect(route).not.toHaveTextContent('UNDER_CONSTRUCTION')
     expect(route).not.toHaveTextContent('SAME_NORMALIZED_NAME_AND_TYPE')
 
     const user = userEvent.setup()

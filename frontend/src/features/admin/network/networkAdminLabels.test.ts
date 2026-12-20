@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   adminRouteTypeLabel,
+  conflictEntityStatusLabel,
   conflictReasonLabel,
   curationEntityTypeLabel,
   formatCurationActor,
@@ -64,6 +65,26 @@ describe('network admin Polish labels', () => {
       'Światłowód lądowy',
     )
     expect(adminRouteTypeLabel('MYSTERY')).toBe('Nieznany typ')
+  })
+
+  it('maps route UNDER_CONSTRUCTION and keeps other statuses safe', () => {
+    expect(conflictEntityStatusLabel('ROUTE', 'UNDER_CONSTRUCTION')).toBe(
+      'W budowie',
+    )
+    expect(conflictEntityStatusLabel('ROUTE', 'ACTIVE')).toBe('Aktywny')
+    expect(conflictEntityStatusLabel('ROUTE', 'MYSTERY')).toBe(
+      'Nieznana wartość',
+    )
+    expect(conflictEntityStatusLabel('ROUTE', 'MYSTERY')).not.toContain(
+      'MYSTERY',
+    )
+    expect(conflictEntityStatusLabel('FACILITY', 'ACTIVE')).toBe('Aktywne')
+    expect(conflictEntityStatusLabel('CITY', 'MYSTERY')).toBe(
+      'Nieznana wartość',
+    )
+    expect(conflictEntityStatusLabel('CITY', 'MYSTERY')).not.toContain(
+      'MYSTERY',
+    )
   })
 
   it('summarizes record counts safely without raw keys or JSON values', () => {
