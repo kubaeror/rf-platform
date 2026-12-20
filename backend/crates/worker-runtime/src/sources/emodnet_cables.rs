@@ -363,7 +363,7 @@ enum PageOutcome {
     Backoff,
     NotModified {
         request_key: String,
-        previous_sha256: Option<String>,
+        previous_sha256: String,
     },
     Fetched {
         request_key: String,
@@ -565,6 +565,14 @@ async fn fetch_page(
         http_cache::acquire_request_slot(ctx.cap, ctx.pool, SOURCE, &request_key, ctx.now).await?;
         match send_page(ctx, start_index, &conditional, unconditional).await {
             Ok(RawPageOutcome::NotModified) => {
+                let Some(previous_sha256) = previous_sha256 else {
+                    let message = format!(
+                        "EMODnet WFS layer {} page {start_index} returned 304 without a previous successful snapshot",
+                        ctx.layer
+                    );
+                    record_page_validation_error(ctx.pool, &request_key, ctx.now, &message).await;
+                    bail!("{message}");
+                };
                 return Ok(PageOutcome::NotModified {
                     request_key,
                     previous_sha256,
@@ -751,7 +759,7 @@ async fn probe_unchanged_layer(
                 fetch.parts.push(DatasetPart {
                     layer: ctx.layer.to_string(),
                     start_index: start,
-                    sha256: previous_sha256.unwrap_or_else(|| http_cache::sha256_hex(b"")),
+                    sha256: previous_sha256,
                 });
             }
             PageOutcome::Fetched {
@@ -890,7 +898,7 @@ async fn fetch_layer(ctx: &PageContext<'_>) -> Result<LayerFetch> {
                 parts: vec![DatasetPart {
                     layer: ctx.layer.to_string(),
                     start_index: 0,
-                    sha256: previous_sha256.unwrap_or_else(|| http_cache::sha256_hex(b"")),
+                    sha256: previous_sha256,
                 }],
             },
             true,

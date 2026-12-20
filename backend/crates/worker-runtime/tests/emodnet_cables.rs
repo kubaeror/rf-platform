@@ -258,6 +258,25 @@ async fn untouched_counts(pool: &PgPool) -> (i64, i64, i64) {
     .unwrap()
 }
 
+async fn emodnet_domain_snapshot(pool: &PgPool) -> (i64, i64, DateTime<Utc>, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM network_routes
+                 WHERE source_key = 'EMODNET_HA' AND active),
+                (SELECT count(*) FROM network_route_segments
+                 WHERE source_key = 'EMODNET_HA' AND active),
+                (SELECT max(fetched_at) FROM network_routes
+                 WHERE source_key = 'EMODNET_HA'),
+                (SELECT count(*) FROM network_import_runs
+                 WHERE source_key = 'EMODNET_HA'),
+                (SELECT count(*) FROM network_import_runs
+                 WHERE source_key = 'EMODNET_HA' AND file_sha256 = $1)",
+    )
+    .bind(http_cache::sha256_hex(b""))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 fn feature_for(layer: &str, index: usize) -> Value {
     let lon = 18.6466 + (index as f64) * 0.00001;
     let lat = 54.352 + (index as f64) * 0.00001;
@@ -1020,6 +1039,285 @@ async fn emodnet_http_paginates_per_layer_page_keys_conditional_304_hash_skip_an
     .await
     .unwrap();
     assert_eq!(active_after, 106);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn emodnet_304_without_prior_content_hash_fails_closed_and_preserves_rows(pool: PgPool) {
+    seed_city(
+        &pool,
+        "test-gdansk",
+        "Synthetic Gdansk",
+        "PL",
+        54.352,
+        18.6466,
+    )
+    .await;
+    let state = Arc::new(Mutex::new(MockState::normal(101)));
+    let mock = MockHttp::start(handler(state)).await;
+    configure_source(&pool, &mock.base_url, 0, 10).await;
+    let client = reqwest::Client::new();
+
+    let first = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .unwrap();
+    assert_eq!(first.seen, 106);
+    assert_eq!(first.changed, 106);
+    let full_sha: String = sqlx::query_scalar(
+        "SELECT file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let snapshot_before = emodnet_domain_snapshot(&pool).await;
+    assert_eq!(snapshot_before.0, 106);
+    assert_eq!(snapshot_before.1, 106);
+    assert_eq!(snapshot_before.3, 1);
+    assert_eq!(
+        snapshot_before.4, 0,
+        "initial run must succeed without an empty-content audit hash"
+    );
+    let page0_before: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let page100_before: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:100'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(page0_before.0, "OK");
+    assert!(page0_before.1.is_some());
+    assert_eq!(page100_before.0, "OK");
+    assert!(page100_before.1.is_some());
+
+    // Probe page (>0) has validators/ETag but no prior content hash.
+    sqlx::query(
+        "UPDATE fetch_cache SET content_sha256 = NULL
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:100'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    open_budget_gate(&pool, "EMODNET_HA").await;
+    let error = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .expect_err("304 without prior content hash on probe page must fail");
+    let message = error.to_string();
+    assert!(
+        message.contains("partial sync") && message.contains("bshcontiscables"),
+        "{message}"
+    );
+    assert!(
+        message.contains("304 without a previous successful snapshot"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("http://") && !message.contains("127.0.0.1"),
+        "URL leaked: {message}"
+    );
+    let page100_failed: (String, Option<String>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, content_sha256, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:100'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(page100_failed.0, "ERROR");
+    assert_eq!(page100_failed.1, None);
+    assert!(page100_failed.2.is_some_and(|next| next > Utc::now()));
+    let page0_after_probe_failure: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        page0_after_probe_failure, page0_before,
+        "failed run must not commit deferred 304 cache status"
+    );
+    let not_modified_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA' AND status = 'NOT_MODIFIED'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(not_modified_rows, 0);
+    assert_eq!(
+        emodnet_domain_snapshot(&pool).await,
+        snapshot_before,
+        "failed run must preserve prior rows and write no audit"
+    );
+    let latest_sha: String = sqlx::query_scalar(
+        "SELECT file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(latest_sha, full_sha);
+
+    // Restore the probe page, then drop the content hash from page 0 itself.
+    sqlx::query(
+        "UPDATE fetch_cache
+         SET status = 'OK', next_allowed_at = NULL, content_sha256 = $1
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:100'",
+    )
+    .bind(page100_before.1.as_deref())
+    .execute(&pool)
+    .await
+    .unwrap();
+    open_budget_gate(&pool, "EMODNET_HA").await;
+    sqlx::query(
+        "UPDATE fetch_cache SET content_sha256 = NULL
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .expect_err("304 without prior content hash on page 0 must fail");
+    let message = error.to_string();
+    assert!(
+        message.contains("partial sync") && message.contains("bshcontiscables"),
+        "{message}"
+    );
+    assert!(
+        message.contains("304 without a previous successful snapshot"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("http://") && !message.contains("127.0.0.1"),
+        "URL leaked: {message}"
+    );
+    let page0_failed: (String, Option<String>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, content_sha256, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(page0_failed.0, "ERROR");
+    assert_eq!(page0_failed.1, None);
+    assert!(page0_failed.2.is_some_and(|next| next > Utc::now()));
+    let page100_after_page0_failure: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, content_sha256 FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:100'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        page100_after_page0_failure, page100_before,
+        "failed run must not commit deferred 304 cache status"
+    );
+    let not_modified_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA' AND status = 'NOT_MODIFIED'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(not_modified_rows, 0);
+    assert_eq!(
+        emodnet_domain_snapshot(&pool).await,
+        snapshot_before,
+        "failed run must preserve prior rows and write no audit"
+    );
+    let latest_sha: String = sqlx::query_scalar(
+        "SELECT file_sha256 FROM network_import_runs
+         WHERE source_key = 'EMODNET_HA' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(latest_sha, full_sha);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+async fn emodnet_304_without_prior_cache_rows_fails_closed_without_writes(pool: PgPool) {
+    seed_city(
+        &pool,
+        "test-gdansk",
+        "Synthetic Gdansk",
+        "PL",
+        54.352,
+        18.6466,
+    )
+    .await;
+    let mock = MockHttp::start(|_: &str| MockReply::not_modified()).await;
+    configure_source(&pool, &mock.base_url, 0, 10).await;
+    let client = reqwest::Client::new();
+
+    let error = emodnet_cables::run_emodnet_cables(&pool, &client, &mock.base_url)
+        .await
+        .expect_err("304 without any prior cache row must fail");
+    let message = error.to_string();
+    assert!(
+        message.contains("partial sync")
+            && message.contains("304 without a previous successful snapshot"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("http://") && !message.contains("127.0.0.1"),
+        "URL leaked: {message}"
+    );
+    assert_eq!(mock.requests().len(), 6);
+    let failed_page: (String, Option<String>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT status, content_sha256, next_allowed_at FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA'
+           AND request_key = 'emodnet_ha_cables:bshcontiscables:page:0'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failed_page.0, "ERROR");
+    assert_eq!(failed_page.1, None);
+    assert!(failed_page.2.is_some_and(|next| next > Utc::now()));
+    let errors: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA' AND status = 'ERROR'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(errors, 6);
+    let not_modified_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fetch_cache
+         WHERE source_key = 'EMODNET_HA' AND status = 'NOT_MODIFIED'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(not_modified_rows, 0);
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM network_routes WHERE source_key = 'EMODNET_HA'),
+                (SELECT count(*) FROM network_route_segments WHERE source_key = 'EMODNET_HA'),
+                (SELECT count(*) FROM network_import_runs WHERE source_key = 'EMODNET_HA')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0, 0));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
