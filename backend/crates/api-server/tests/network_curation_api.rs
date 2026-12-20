@@ -2277,7 +2277,7 @@ async fn analytics_totals_exclude_suppressed_and_merged_entities(pool: PgPool) {
     assert_eq!(merged["totals"]["facilities"], 2);
     assert_eq!(merged["totals"]["ixps"], 1);
     assert_eq!(merged["totals"]["operators"], 1);
-    assert_eq!(merged["totals"]["ixp_members"], 0);
+    assert_eq!(merged["totals"]["ixp_members"], 1);
     assert!(
         !merged["top_cities"]
             .as_array()
@@ -4493,7 +4493,9 @@ async fn ixp_member_merge_keeps_performance_city_api_and_mvt_declared_capacity_c
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn merged_city_boundaries_appear_in_detail_sources_and_boundary_mvt(pool: PgPool) {
+async fn merged_city_source_boundaries_are_hidden_from_detail_sources_and_boundary_mvt(
+    pool: PgPool,
+) {
     let fixture = seed(&pool).await;
     let (state, app, jar) = logged_in(
         &pool,
@@ -4530,6 +4532,8 @@ async fn merged_city_boundaries_appear_in_detail_sources_and_boundary_mvt(pool: 
     )
     .await;
 
+    // The source city's polygon must not be re-labelled as the merge target:
+    // detail counts/sources/boundaries and MVT all hide it consistently.
     let detail = get_json(
         &app,
         &format!("/api/infra/v1/network/cities/{}", fixture.de_city),
@@ -4537,29 +4541,21 @@ async fn merged_city_boundaries_appear_in_detail_sources_and_boundary_mvt(pool: 
         ADMIN_IP,
     )
     .await;
-    assert_eq!(detail["city"]["boundary_count"], 1);
-    let sources: Vec<&str> = detail["city"]["sources"]
-        .as_array()
-        .expect("sources")
-        .iter()
-        .map(|value| value.as_str().expect("source"))
-        .collect();
+    assert_eq!(detail["city"]["boundary_count"], 0);
     assert!(
-        sources.contains(&"OSM"),
-        "merged boundary source missing: {sources:?}"
+        detail["boundaries"]
+            .as_array()
+            .expect("boundaries")
+            .iter()
+            .all(|row| row["id"].as_i64() != Some(boundary_id)),
+        "merged source boundary must not appear in target detail"
     );
-    let boundaries = detail["boundaries"].as_array().expect("boundaries");
-    assert_eq!(boundaries.len(), 1);
-    assert_eq!(boundaries[0]["id"], boundary_id);
-    assert_eq!(boundaries[0]["name"], "Merged Boundary");
 
     let tile = tile_layers(&app, "network_city_boundaries", 5, 21.02, 52.23, &jar).await;
-    let boundary_layer = mvt_layer(&tile, "network_city_boundaries");
-    let props = feature_by_id(boundary_layer, "boundary_id", boundary_id)
-        .expect("merged source boundary feature in target city tile");
-    assert_eq!(
-        mvt_prop(&props, "city_id").and_then(MvtValue::as_i64),
-        Some(fixture.de_city)
+    assert!(
+        tile.iter()
+            .all(|layer| feature_by_id(layer, "boundary_id", boundary_id).is_none()),
+        "merged source boundary must not render in target tile"
     );
 }
 

@@ -453,7 +453,7 @@ fn city_select_columns() -> String {
                 (SELECT count(*) FROM network_city_boundaries b
                  JOIN source_catalog bsc ON bsc.key = b.source_key
                   AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
-                 WHERE {b_city_resolved} = c.id AND b.active) AS boundary_count,
+                 WHERE b.city_id = c.id AND b.active) AS boundary_count,
                 (SELECT count(DISTINCT op.id) FROM network_operators op
                  JOIN source_catalog osc ON osc.key = op.source_key
                   AND osc.enabled AND osc.license_status = 'approved' AND (NOT osc.consent_required OR (osc.consent_reference IS NOT NULL AND btrim(osc.consent_reference) <> '' AND osc.consent_date IS NOT NULL))
@@ -481,7 +481,7 @@ fn city_select_columns() -> String {
                         SELECT b.source_key FROM network_city_boundaries b
                         JOIN source_catalog bsc ON bsc.key = b.source_key
                          AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
-                        WHERE {b_city_resolved} = c.id AND b.active
+                        WHERE b.city_id = c.id AND b.active
                         UNION
                         SELECT f.source_key FROM network_facilities f
                         JOIN source_catalog fsc ON fsc.key = f.source_key
@@ -502,7 +502,6 @@ fn city_select_columns() -> String {
                 ) AS sources",
         f_city_resolved = resolved_target_sql("CITY", "f.city_id"),
         ix_city_resolved = resolved_target_sql("CITY", "ix.city_id"),
-        b_city_resolved = resolved_target_sql("CITY", "b.city_id"),
         facility_visible = facility_visible,
         ixp_visible = ixp_visible,
         operator_visible = operator_visible,
@@ -793,18 +792,20 @@ async fn city_boundaries(
     pool: &PgPool,
     city_id: i64,
 ) -> Result<Vec<NetworkCityBoundarySummary>, ApiError> {
-    let city_resolved = resolved_target_sql("CITY", "b.city_id");
-    let rows = sqlx::query_as::<_, BoundaryRow>(sqlx::AssertSqlSafe(format!(
+    // Boundaries stay owned by their source city: a MERGE hides the source
+    // city and therefore also its boundary geometry instead of re-labelling a
+    // source polygon as if it belonged to the merge target.
+    let rows = sqlx::query_as::<_, BoundaryRow>(
         "SELECT b.id, b.name, b.boundary_type, b.country_code::text AS country_code,
                 b.admin_code, b.nuts_code, b.lau_code, b.teryt_code,
                 b.population, b.area_km2::float8 AS area_km2, b.source_key
          FROM network_city_boundaries b
          JOIN source_catalog bsc ON bsc.key = b.source_key
           AND bsc.enabled AND bsc.license_status = 'approved' AND (NOT bsc.consent_required OR (bsc.consent_reference IS NOT NULL AND btrim(bsc.consent_reference) <> '' AND bsc.consent_date IS NOT NULL))
-         WHERE {city_resolved} = $1 AND b.active
+         WHERE b.city_id = $1 AND b.active
          ORDER BY b.name ASC, b.id ASC
-         LIMIT 20"
-    )))
+         LIMIT 20",
+    )
     .bind(city_id)
     .fetch_all(pool)
     .await
