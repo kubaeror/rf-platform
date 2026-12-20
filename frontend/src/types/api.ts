@@ -3816,3 +3816,105 @@ export interface CreateNetworkWatchlistRequest {
   entity_key: string
   change_filter: string
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 network graph paths, resilience simulation and synthetic path helpers
+// ---------------------------------------------------------------------------
+
+/** Simplified GeoJSON LineString geometry of one active network segment. */
+export interface NetworkPathGeometry {
+  type: string
+  coordinates: number[][]
+}
+
+/** One active gated segment on a multi-hop network path. */
+export interface NetworkPathSegment {
+  segment_id: number
+  route_id: number
+  route_name: string
+  route_type: string
+  from_city_id: number | null
+  from_landing_id: number | null
+  from_name: string
+  to_city_id: number | null
+  to_landing_id: number | null
+  to_name: string
+  from_country_code: string | null
+  to_country_code: string | null
+  length_km: number | null
+  capacity_gbps: number | null
+  fiber_pairs: number | null
+  is_approximate: boolean
+  geometry_kind: string
+  geometry: NetworkPathGeometry
+}
+
+/** One simple path between two cities with complete-only metrics. */
+export interface NetworkPath {
+  hops: number
+  segments: NetworkPathSegment[]
+  total_length_km: number | null
+  bottleneck_capacity_gbps: number | null
+  has_approximate_segment: boolean
+  complete_capacity: boolean
+  source_keys: string[]
+}
+
+/** Source-gated response from `/api/infra/v1/network/graph/paths`. */
+export interface NetworkPathSearchResponse {
+  generated_at: string
+  gated: boolean
+  from_city_id: number
+  to_city_id: number
+  max_hops: number
+  logical_notice: string
+  paths: NetworkPath[]
+}
+
+/** Simulated failure target metadata. */
+export interface NetworkResilienceRemoved {
+  kind: string
+  id_code: string
+  name: string
+}
+
+/** Graph counts before the simulated failure. */
+export interface NetworkResilienceBefore {
+  routes: number
+  landings: number
+  connected_pairs: number
+}
+
+/** Unaffected and affected counts after the simulated failure. */
+export interface NetworkResilienceAfter {
+  routes: number
+  landings: number
+  affected_routes: number
+  affected_landings: number
+}
+
+/** One route affected by the simulated failure with an uppercase reason code. */
+export interface NetworkResilienceRoute {
+  route_id: number
+  name: string
+  reason: string
+}
+
+/** One city newly isolated by the simulated failure. */
+export interface NetworkIsolatedCity {
+  city_id: number
+  city_name: string
+  country_code: string
+}
+
+/** Source-gated response from `/api/infra/v1/network/graph/resilience`. */
+export interface NetworkResilienceResponse {
+  generated_at: string
+  gated: boolean
+  removed: NetworkResilienceRemoved
+  before: NetworkResilienceBefore
+  after: NetworkResilienceAfter
+  affected_routes: NetworkResilienceRoute[]
+  isolated_cities: NetworkIsolatedCity[]
+  logical_notice: string
+}

@@ -58,6 +58,12 @@ describe('networkSearch', () => {
       historyEntityKey: null,
       historyFrom: null,
       historyTo: null,
+      graphFrom: null,
+      graphTo: null,
+      graphMaxHops: 4,
+      avoidCountries: [],
+      avoidRoutes: [],
+      avoidLandings: [],
     })
     expect(buildNetworkSearch(emptyNetworkSearch())).toBe('')
   })
@@ -102,11 +108,17 @@ describe('networkSearch', () => {
       historyEntityKey: 'ROUTEVIEWS',
       historyFrom: '2026-01-01',
       historyTo: '2026-12-01',
+      graphFrom: 1,
+      graphTo: 2,
+      graphMaxHops: 2,
+      avoidCountries: ['DE', 'FR'],
+      avoidRoutes: [31, 33],
+      avoidLandings: [41],
     }
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30&history_range=1y&history_metric=routes_active&history_entity_type=SOURCE&history_entity_key=ROUTEVIEWS&history_from=2026-01-01&history_to=2026-12-01',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&facility=100&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30&history_range=1y&history_metric=routes_active&history_entity_type=SOURCE&history_entity_key=ROUTEVIEWS&history_from=2026-01-01&history_to=2026-12-01&graph_from=1&graph_to=2&graph_max_hops=2&avoid_countries=DE%2CFR&avoid_routes=31%2C33&avoid_landings=41',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -868,4 +880,102 @@ describe('networkSearch', () => {
       }),
     ).toEqual({ from: '2026-03-01', to: '2026-12-14', custom: true })
   })
+  it('accepts the graph tab and parses/canonicalizes graph path parameters', () => {
+    expect(parse('?tab=graph').value.tab).toBe('graph')
+    expect(NETWORK_SEARCH_PARAM_KEYS).toEqual(
+      expect.arrayContaining([
+        'graph_from',
+        'graph_to',
+        'graph_max_hops',
+        'avoid_countries',
+        'avoid_routes',
+        'avoid_landings',
+      ]),
+    )
+
+    const parsed = parse(
+      '?tab=graph&graph_from=1&graph_to=2&graph_max_hops=6&avoid_countries=pl,de,PL&avoid_routes=31,abc,31&avoid_landings=41,42',
+    )
+    expect(parsed.invalidKeys).toEqual(['avoid_routes'])
+    expect(parsed.value).toMatchObject({
+      tab: 'graph',
+      graphFrom: 1,
+      graphTo: 2,
+      graphMaxHops: 6,
+      avoidCountries: ['PL', 'DE'],
+      avoidRoutes: [],
+      avoidLandings: [41, 42],
+    })
+    expect(parse('?graph_max_hops=4').value.graphMaxHops).toBe(4)
+    expect(parse('?graph_max_hops=0').invalidKeys).toEqual(['graph_max_hops'])
+    expect(parse('?graph_max_hops=7').value.graphMaxHops).toBe(4)
+    expect(parse('?graph_from=0&graph_to=-1').invalidKeys).toEqual([
+      'graph_from',
+      'graph_to',
+    ])
+    expect(parse('?avoid_countries=POL').invalidKeys).toEqual([
+      'avoid_countries',
+    ])
+    expect(parse('?avoid_countries=').invalidKeys).toEqual([
+      'avoid_countries',
+    ])
+    expect(parse('?avoid_routes=0,abc').invalidKeys).toEqual(['avoid_routes'])
+    // Repeated and CSV forms are both accepted and canonicalized to unique CSV.
+    const repeated = parse(
+      '?avoid_countries=de&avoid_countries=fr,de&avoid_routes=31&avoid_routes=33,31&avoid_landings=41&avoid_landings=42',
+    )
+    expect(repeated.invalidKeys).toEqual([])
+    expect(repeated.value.avoidCountries).toEqual(['DE', 'FR'])
+    expect(repeated.value.avoidRoutes).toEqual([31, 33])
+    expect(repeated.value.avoidLandings).toEqual([41, 42])
+    // Caps at 20 entries.
+    const tooManyCountries = Array.from({ length: 21 }, (_, i) =>
+      `A${String.fromCharCode(65 + (i % 26))}`,
+    ).join(',')
+    expect(
+      parse(`?avoid_countries=${tooManyCountries}`).invalidKeys,
+    ).toEqual(['avoid_countries'])
+    const tooManyRoutes = Array.from({ length: 21 }, (_, i) => i + 1).join(',')
+    expect(parse(`?avoid_routes=${tooManyRoutes}`).invalidKeys).toEqual([
+      'avoid_routes',
+    ])
+    expect(parse(`?avoid_landings=${tooManyRoutes}`).invalidKeys).toEqual([
+      'avoid_landings',
+    ])
+  })
+
+  it('builds graph parameters canonically, omits defaults and preserves existing searches', () => {
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'graph',
+        graphFrom: 1,
+        graphTo: 2,
+        graphMaxHops: 4,
+        avoidCountries: ['de', 'PL', 'de'],
+        avoidRoutes: [31, 33],
+        avoidLandings: [41],
+      }),
+    ).toBe(
+      'tab=graph&graph_from=1&graph_to=2&avoid_countries=DE%2CPL&avoid_routes=31%2C33&avoid_landings=41',
+    )
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'graph',
+        graphMaxHops: 7,
+        avoidCountries: ['BAD1'],
+        avoidRoutes: [0],
+        avoidLandings: [-2],
+      }),
+    ).toBe('tab=graph')
+    const combined = parse(
+      '?tab=graph&country=PL&page=2&graph_from=1&graph_to=2&graph_max_hops=3&avoid_countries=DE',
+    )
+    expect(combined.invalidKeys).toEqual([])
+    expect(buildNetworkSearch(combined.value)).toBe(
+      'tab=graph&country=PL&page=2&graph_from=1&graph_to=2&graph_max_hops=3&avoid_countries=DE',
+    )
+  })
+
 })

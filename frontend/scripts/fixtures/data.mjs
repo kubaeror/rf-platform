@@ -6594,3 +6594,224 @@ export const networkWatchlist = [
     updated_at: '2026-12-01T10:00:00Z',
   },
 ]
+
+// ---------------------------------------------------------------------------
+// Synthetic network graph paths and logical resilience simulation fixtures
+// (Wave 7 Task 21). Coordinates derive only from the synthetic cities and
+// landings defined above; no real infrastructure, raw or PII fields.
+// ---------------------------------------------------------------------------
+
+export const networkGraphPaths = {
+  generated_at: FIXTURE_NOW,
+  gated: false,
+  from_city_id: 1,
+  to_city_id: 2,
+  max_hops: 4,
+  logical_notice:
+    'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+  paths: [
+    {
+      hops: 1,
+      total_length_km: 123.4,
+      bottleneck_capacity_gbps: 1.2,
+      has_approximate_segment: false,
+      complete_capacity: true,
+      source_keys: ['GEONAMES', 'OSM'],
+      segments: [
+        {
+          segment_id: 501,
+          route_id: 31,
+          route_name: 'TEST-CABLE-1',
+          route_type: 'SUBMARINE_CABLE',
+          from_city_id: 1,
+          from_landing_id: null,
+          from_name: 'Testowo',
+          to_city_id: 2,
+          to_landing_id: null,
+          to_name: 'Testburg',
+          from_country_code: 'PL',
+          to_country_code: 'DE',
+          length_km: 123.4,
+          capacity_gbps: 1.2,
+          fiber_pairs: 48,
+          is_approximate: false,
+          geometry_kind: 'SOURCE_GEOMETRY',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [21.0122, 52.2297],
+              [17.21, 52.41],
+              [13.405, 52.52],
+            ],
+          },
+        },
+      ],
+    },
+    {
+      hops: 2,
+      total_length_km: null,
+      bottleneck_capacity_gbps: null,
+      has_approximate_segment: true,
+      complete_capacity: false,
+      source_keys: ['EMODNET_HA', 'GEONAMES', 'OSM'],
+      segments: [
+        {
+          segment_id: 503,
+          route_id: 32,
+          route_name: 'TEST-EMODNET-1',
+          route_type: 'SUBMARINE_CABLE',
+          from_city_id: 1,
+          from_landing_id: null,
+          from_name: 'Testowo',
+          to_city_id: null,
+          to_landing_id: 42,
+          to_name: 'Test Landing B',
+          from_country_code: 'PL',
+          to_country_code: 'DE',
+          length_km: null,
+          capacity_gbps: null,
+          fiber_pairs: null,
+          is_approximate: true,
+          geometry_kind: 'STRAIGHT_APPROX',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [21.0122, 52.2297],
+              [10.0, 54.0],
+            ],
+          },
+        },
+        {
+          segment_id: 505,
+          route_id: 33,
+          route_name: 'Test Fiber A–B',
+          route_type: 'TERRESTRIAL_FIBER',
+          from_city_id: null,
+          from_landing_id: 42,
+          from_name: 'Test Landing B',
+          to_city_id: 2,
+          to_landing_id: null,
+          to_name: 'Testburg',
+          from_country_code: 'DE',
+          to_country_code: 'DE',
+          length_km: 456.7,
+          capacity_gbps: 10,
+          fiber_pairs: 96,
+          is_approximate: false,
+          geometry_kind: 'SOURCE_GEOMETRY',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [10.0, 54.0],
+              [11.5, 53.2],
+              [13.405, 52.52],
+            ],
+          },
+        },
+      ],
+    },
+  ],
+}
+
+const resilienceLogicalNotice =
+  'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.'
+
+export const networkResilience = {
+  city: {
+    1: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'CITY', id_code: '1', name: 'Testowo' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 1,
+        landings: 2,
+        affected_routes: 2,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'CITY_REMOVED' },
+        { route_id: 33, name: 'Test Fiber A–B', reason: 'CITY_REMOVED' },
+      ],
+      isolated_cities: [
+        { city_id: 2, city_name: 'Testburg', country_code: 'DE' },
+      ],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+  route: {
+    31: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'ROUTE', id_code: '31', name: 'TEST-CABLE-1' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 2,
+        landings: 3,
+        affected_routes: 1,
+        affected_landings: 0,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'ROUTE_REMOVED' },
+      ],
+      isolated_cities: [],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+  landing: {
+    41: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'LANDING', id_code: '41', name: 'Test Landing A' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 2,
+        landings: 2,
+        affected_routes: 1,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'LANDING_REMOVED' },
+      ],
+      isolated_cities: [],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+  country: {
+    PL: {
+      generated_at: FIXTURE_NOW,
+      gated: false,
+      removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 2,
+        landings: 2,
+        affected_routes: 1,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 33, name: 'Test Fiber A–B', reason: 'COUNTRY_REMOVED' },
+      ],
+      isolated_cities: [
+        { city_id: 2, city_name: 'Testburg', country_code: 'DE' },
+      ],
+      logical_notice: resilienceLogicalNotice,
+    },
+  },
+}
+
+export const networkResilienceGated = {
+  generated_at: FIXTURE_NOW,
+  gated: true,
+  removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+  before: { routes: 0, landings: 0, connected_pairs: 0 },
+  after: {
+    routes: 0,
+    landings: 0,
+    affected_routes: 0,
+    affected_landings: 0,
+  },
+  affected_routes: [],
+  isolated_cities: [],
+  logical_notice: resilienceLogicalNotice,
+}

@@ -66,6 +66,16 @@ import {
   HISTORY_GATED_NOTE,
   HISTORY_NOTICE,
   HISTORY_RANGE_LABELS,
+  PATH_APPROXIMATE_WARNING,
+  PATH_ATTRIBUTION,
+  PATH_COMPLETE_CAPACITY_NOTE,
+  PATH_INCOMPLETE_CAPACITY_NOTE,
+  PATH_LOGICAL_NOTICE,
+  PATH_SOURCE_LABELS,
+  RESILIENCE_ATTRIBUTION,
+  RESILIENCE_KIND_LABELS,
+  RESILIENCE_LOGICAL_NOTICE,
+  RESILIENCE_REASON_LABELS,
   TRAFFIC_CLASS_LABELS,
   TREND_ENTITY_TYPE_LABELS,
   TREND_METRIC_LABELS,
@@ -116,7 +126,14 @@ import {
   outageScopeLabel,
   outageSeverityLabel,
   outageSourceLabel,
+  pathMapHref,
+  pathSegmentFromLabel,
+  pathSegmentGeometryLabel,
+  pathSegmentToLabel,
+  pathSourceLabel,
   relationshipLabel,
+  resilienceKindLabel,
+  resilienceReasonLabel,
   routeMapHref,
   routeStatusLabel,
   routeTypeLabel,
@@ -975,4 +992,109 @@ describe('Wave 7 country coverage constants and helpers', () => {
     expect(watchlistEntityKeyHint('SOURCE')).toContain('Klucz źródła')
     expect(watchlistEntityKeyHint('BOGUS')).not.toContain('BOGUS')
   })
+describe('network graph paths and resilience helpers', () => {
+  it('exports exact logical notices, reason/kind labels and attributions', () => {
+    expect(PATH_LOGICAL_NOTICE).toBe(
+      'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+    )
+    expect(RESILIENCE_LOGICAL_NOTICE).toBe(
+      'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.',
+    )
+    expect(PATH_ATTRIBUTION).toBe(NETWORK_ROUTES_ATTRIBUTION)
+    expect(RESILIENCE_ATTRIBUTION).toBe(NETWORK_ROUTES_ATTRIBUTION)
+    expect(PATH_COMPLETE_CAPACITY_NOTE).toContain('wszystkich odcinków')
+    expect(PATH_INCOMPLETE_CAPACITY_NOTE).toContain('brak danych')
+    expect(PATH_INCOMPLETE_CAPACITY_NOTE.toLowerCase()).toContain(
+      'nie jest uzupełniany szacunkiem',
+    )
+    expect(PATH_APPROXIMATE_WARNING.toLowerCase()).toContain('przybliż')
+    expect(RESILIENCE_REASON_LABELS).toEqual({
+      CITY_REMOVED: 'Usunięto miasto',
+      LANDING_REMOVED: 'Usunięto punkt lądowania',
+      ROUTE_REMOVED: 'Usunięto trasę',
+      COUNTRY_REMOVED: 'Usunięto kraj',
+    })
+    expect(RESILIENCE_KIND_LABELS).toEqual({
+      CITY: 'Miasto',
+      LANDING: 'Punkt lądowania',
+      ROUTE: 'Trasa',
+      COUNTRY: 'Kraj',
+    })
+    expect(resilienceReasonLabel('CITY_REMOVED')).toBe('Usunięto miasto')
+    expect(resilienceReasonLabel('BOGUS')).not.toContain('BOGUS')
+    expect(resilienceReasonLabel(null)).toBe('Nieznany powód')
+    expect(resilienceKindLabel('LANDING')).toBe('Punkt lądowania')
+    expect(resilienceKindLabel('BOGUS')).not.toContain('BOGUS')
+  })
+
+  it('labels path sources and segment endpoints/geometry without raw enum leaks', () => {
+    expect(PATH_SOURCE_LABELS.OSM).toBe('OpenStreetMap')
+    expect(PATH_SOURCE_LABELS.EMODNET_HA).toContain('EMODnet')
+    expect(pathSourceLabel('OSM')).toBe('OpenStreetMap')
+    expect(pathSourceLabel('GEONAMES')).toBe('GeoNames')
+    expect(pathSourceLabel('BOGUS')).not.toContain('BOGUS')
+    expect(pathSourceLabel(null)).toBe('Brak danych')
+
+    expect(
+      pathSegmentFromLabel({
+        from_name: 'Testowo',
+        from_country_code: 'PL',
+      }),
+    ).toBe('Testowo (PL)')
+    expect(
+      pathSegmentToLabel({
+        to_name: 'Test Landing B',
+        to_country_code: null,
+      }),
+    ).toBe('Test Landing B')
+    expect(
+      pathSegmentGeometryLabel({
+        geometry_kind: 'STRAIGHT_APPROX',
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [21.0122, 52.2297],
+            [13.405, 52.52],
+          ],
+        },
+      }),
+    ).toBe('Przybliżenie proste (miasto–miasto) · 2 pkt')
+    expect(
+      pathSegmentGeometryLabel({
+        geometry_kind: 'SOURCE_GEOMETRY',
+        geometry: { type: 'LineString', coordinates: [] },
+      }),
+    ).toBe('Geometria źródłowa · brak geometrii')
+    expect(
+      pathSegmentGeometryLabel({
+        geometry_kind: 'BOGUS',
+        geometry: { type: 'Polygon', coordinates: [] } as never,
+      }),
+    ).not.toContain('BOGUS')
+  })
+
+  it('builds the exact path-highlight map URL', () => {
+    expect(
+      pathMapHref({
+        fromCityId: 1,
+        toCityId: 2,
+        maxHops: 4,
+        pathIndex: 0,
+      }),
+    ).toBe(
+      '/map?layers=path-highlight&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0',
+    )
+    expect(
+      pathMapHref({
+        fromCityId: 7,
+        toCityId: 9,
+        maxHops: 2,
+        pathIndex: 3,
+      }),
+    ).toBe(
+      '/map?layers=path-highlight&pathFrom=7&pathTo=9&pathMinHops=2&pathIndex=3',
+    )
+  })
+})
+
 })

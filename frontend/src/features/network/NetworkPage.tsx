@@ -16,6 +16,7 @@ import { ConnectivitySection } from './ConnectivitySection'
 import { CoverageSection } from './CoverageSection'
 import { FacilityDetailPanel } from './FacilityDetailPanel'
 import { FacilityList } from './FacilityList'
+import { GraphPanel } from './GraphPanel'
 import { HistorySection } from './HistorySection'
 import { IxpsList } from './IxpsList'
 import { LandingsList } from './LandingsList'
@@ -41,6 +42,7 @@ const TAB_LABELS: Record<NetworkTab, string> = {
   coverage: 'Pokrycie',
   sources: 'Źródła',
   history: 'Historia i trendy',
+  graph: 'Ścieżki i odporność',
 }
 
 export function NetworkPage() {
@@ -129,6 +131,9 @@ export function NetworkPage() {
         </TabsContent>
         <TabsContent value="history" className="min-w-0">
           <HistorySection />
+        </TabsContent>
+        <TabsContent value="graph" className="min-w-0">
+          <GraphPanel />
         </TabsContent>
       </Tabs>
 

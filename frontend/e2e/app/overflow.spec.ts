@@ -882,4 +882,38 @@ test.describe('hard viewport overflow coverage', () => {
     await expect(drawer).toHaveCount(0)
     issues.expectClean()
   })
+  test('network graph paths and resilience panel fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=graph&graph_from=1&graph_to=2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Ścieżki i odporność' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-graph-path-card')).toHaveCount(2)
+    await expect(page.getByTestId('network-graph-logical-notice')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('ID miasta').fill('1')
+    await page.getByRole('button', { name: 'Symuluj uszkodzenie' }).click()
+    await expect(page.getByTestId('network-resilience-result')).toBeVisible()
+    await expect(
+      page.getByTestId('network-resilience-affected-route-row'),
+    ).toHaveCount(2)
+    await expect(
+      page.getByTestId('network-resilience-isolated-city-row'),
+    ).toHaveCount(1)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
 })

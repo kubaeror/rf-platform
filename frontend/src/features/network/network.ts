@@ -1,7 +1,11 @@
 import type { StatusTone } from '@/components/data/status-badge'
 import { EMPTY_VALUE, formatDate, formatDateTime } from '@/lib/format'
 import { labelOf } from '@/lib/labels'
-import type { NetworkRouteSummary, NetworkSource } from '@/types/api'
+import type {
+  NetworkPathSegment,
+  NetworkRouteSummary,
+  NetworkSource,
+} from '@/types/api'
 
 /** Exact Wave 6 attribution string shown wherever network data is rendered. */
 export const NETWORK_ATTRIBUTION =
@@ -1501,4 +1505,183 @@ export function canonicalizeWatchlistEntityKey(
     return SOURCE_KEY_PATTERN.test(canonical) ? canonical : null
   }
   return null
+}
+
+
+// ---------------------------------------------------------------------------
+// Wave 7: multi-hop network paths and logical resilience simulation
+// ---------------------------------------------------------------------------
+
+/** Exact logical-path notice required on every path-search response/panel. */
+export const PATH_LOGICAL_NOTICE =
+  'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.'
+
+/** Exact logical-simulation notice required on every resilience result/panel. */
+export const RESILIENCE_LOGICAL_NOTICE =
+  'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.'
+
+/** Bottleneck note when every path segment has a known route capacity. */
+export const PATH_COMPLETE_CAPACITY_NOTE =
+  'Bottleneck pojemności wyznaczony z wszystkich odcinków ścieżki — wartość minimalna z deklarowanych pojemności tras.'
+
+/** Bottleneck note when at least one path segment lacks capacity data. */
+export const PATH_INCOMPLETE_CAPACITY_NOTE =
+  'Bottleneck pojemności dostępny tylko, gdy wszystkie odcinki mają znaną pojemność; brak danych nie jest uzupełniany szacunkiem.'
+
+/** Warning shown when any segment on a path is an approximate connection. */
+export const PATH_APPROXIMATE_WARNING =
+  'Ścieżka zawiera odcinek przybliżony — połączenie miasto–miasto, nie dokładny przebieg kabla.'
+
+/** Attribution shown with path and resilience graph panels. */
+export const PATH_ATTRIBUTION = NETWORK_ROUTES_ATTRIBUTION
+
+/** Attribution shown with resilience simulation results. */
+export const RESILIENCE_ATTRIBUTION = NETWORK_ROUTES_ATTRIBUTION
+
+/** Gated/empty note for path search when network graph sources are disabled. */
+export const GRAPH_GATED_NOTE =
+  'Dane grafu są niedostępne — źródła sieciowe są wyłączone lub oczekują na weryfikację licencji.'
+
+/** Gated note for resilience simulation when network graph sources are off. */
+export const RESILIENCE_GATED_NOTE =
+  'Dane grafu są wyłączone — symulacja logiczna zwraca puste wyniki.'
+
+/** Polish labels for source keys returned on network paths. */
+export const PATH_SOURCE_LABELS = {
+  OSM: 'OpenStreetMap',
+  EMODNET_HA: 'EMODnet Human Activities',
+  WIKIDATA: 'Wikidata',
+  GEONAMES: 'GeoNames',
+  GHSL_UCDB: 'GHSL UCDB',
+  PEERINGDB: 'PeeringDB',
+  EUROSTAT_GISCO: 'Eurostat GISCO',
+  OPEN_FIBRE_DATA: 'Open Fibre Data Standard',
+} as const
+
+/** Polish labels for resilience failure reason codes (never raw codes). */
+export const RESILIENCE_REASON_LABELS = {
+  CITY_REMOVED: 'Usunięto miasto',
+  LANDING_REMOVED: 'Usunięto punkt lądowania',
+  ROUTE_REMOVED: 'Usunięto trasę',
+  COUNTRY_REMOVED: 'Usunięto kraj',
+} as const
+
+/** Polish labels for resilience failure target kinds. */
+export const RESILIENCE_KIND_LABELS = {
+  CITY: 'Miasto',
+  LANDING: 'Punkt lądowania',
+  ROUTE: 'Trasa',
+  COUNTRY: 'Kraj',
+} as const
+
+/** Polish label for a path source key without exposing unknown raw keys. */
+export function pathSourceLabel(value: unknown): string {
+  if (value === null || value === undefined) {
+    return 'Brak danych'
+  }
+  if (typeof value !== 'string') {
+    return 'Nieznane źródło'
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') {
+    return 'Brak danych'
+  }
+  return Object.prototype.hasOwnProperty.call(PATH_SOURCE_LABELS, trimmed)
+    ? (PATH_SOURCE_LABELS[
+        trimmed as keyof typeof PATH_SOURCE_LABELS
+      ] as string)
+    : 'Nieznane źródło'
+}
+
+/** Polish label for an affected-route reason code. */
+export function resilienceReasonLabel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return 'Nieznany powód'
+  }
+  const trimmed = value.trim()
+  if (
+    trimmed === '' ||
+    !Object.prototype.hasOwnProperty.call(
+      RESILIENCE_REASON_LABELS,
+      trimmed,
+    )
+  ) {
+    return 'Nieznany powód'
+  }
+  return RESILIENCE_REASON_LABELS[
+    trimmed as keyof typeof RESILIENCE_REASON_LABELS
+  ]
+}
+
+/** Polish label for a resilience failure target kind. */
+export function resilienceKindLabel(value: unknown): string {
+  if (typeof value !== 'string') {
+    return 'Nieznany'
+  }
+  const trimmed = value.trim()
+  if (
+    trimmed === '' ||
+    !Object.prototype.hasOwnProperty.call(RESILIENCE_KIND_LABELS, trimmed)
+  ) {
+    return 'Nieznany'
+  }
+  return RESILIENCE_KIND_LABELS[
+    trimmed as keyof typeof RESILIENCE_KIND_LABELS
+  ]
+}
+
+function segmentEndpointLabel(name: unknown, country: unknown): string {
+  const safeName =
+    typeof name === 'string' && name.trim() !== ''
+      ? name.trim()
+      : 'Brak danych'
+  const safeCountry =
+    typeof country === 'string' && country.trim() !== ''
+      ? country.trim()
+      : null
+  return safeCountry ? `${safeName} (${safeCountry})` : safeName
+}
+
+/** Polish endpoint label (name plus ISO2 country when present). */
+export function pathSegmentFromLabel(
+  segment: Pick<NetworkPathSegment, 'from_name' | 'from_country_code'>,
+): string {
+  return segmentEndpointLabel(segment.from_name, segment.from_country_code)
+}
+
+/** Polish endpoint label (name plus ISO2 country when present). */
+export function pathSegmentToLabel(
+  segment: Pick<NetworkPathSegment, 'to_name' | 'to_country_code'>,
+): string {
+  return segmentEndpointLabel(segment.to_name, segment.to_country_code)
+}
+
+/** Summary of a segment geometry kind and synthetic point count. */
+export function pathSegmentGeometryLabel(
+  segment: Pick<NetworkPathSegment, 'geometry_kind' | 'geometry'>,
+): string {
+  const kind = geometryKindLabel(segment.geometry_kind)
+  const geometry = segment.geometry as
+    | { type?: unknown; coordinates?: unknown }
+    | null
+    | undefined
+  const coordinates = geometry?.coordinates
+  const count =
+    geometry?.type === 'LineString' &&
+    Array.isArray(coordinates) &&
+    coordinates.length > 0
+      ? coordinates.length
+      : null
+  return count === null ? `${kind} · brak geometrii` : `${kind} · ${count} pkt`
+}
+
+/** Exact path-highlight map URL consumed by the map layer (Task 25). */
+export function pathMapHref(options: {
+  fromCityId: number
+  toCityId: number
+  maxHops: number
+  pathIndex: number
+}): string {
+  const { fromCityId, toCityId, maxHops, pathIndex } = options
+  return `/map?layers=path-highlight&pathFrom=${fromCityId}&pathTo=${toCityId}&pathMinHops=${maxHops}&pathIndex=${pathIndex}`
 }

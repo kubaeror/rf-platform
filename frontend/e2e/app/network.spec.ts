@@ -2259,3 +2259,262 @@ test.describe('network history, trends and watchlist', () => {
     issues.expectClean()
   })
 })
+
+
+test.describe('network paths and resilience graph tab', () => {
+  test('chooses cities, max hops and exclusions, shows path cards, warnings and map links', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const pathRequests: URL[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/api/infra/v1/network/graph/paths')) {
+        pathRequests.push(new URL(request.url()))
+      }
+    })
+
+    await gotoFixture(page, '/network?tab=graph')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('tab', { name: 'Ścieżki i odporność', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await expect(
+      page.getByRole('heading', {
+        level: 2,
+        name: 'Ścieżki i odporność',
+        exact: true,
+      }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-graph-logical-notice')).toContainText(
+      'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+    )
+    await expect(page.getByTestId('network-graph-attribution')).toContainText(
+      'OpenStreetMap',
+    )
+    await expect(page.getByTestId('network-graph-select-prompt')).toBeVisible()
+
+    await selectOption(page, 'Miasto początkowe', 'Testowo (PL)')
+    await selectOption(page, 'Miasto końcowe', 'Testburg (DE)')
+    await expect
+      .poll(() => searchParam(page, 'graph_from'))
+      .toBe('1')
+    await expect
+      .poll(() => searchParam(page, 'graph_to'))
+      .toBe('2')
+    const cards = page.getByTestId('network-graph-path-card')
+    await expect(cards).toHaveCount(2)
+    await expect
+      .poll(() => pathRequests.at(-1)?.searchParams.get('max_hops'))
+      .toBe('4')
+
+    const firstCard = cards.first()
+    await expect(firstCard).toContainText('123,4 km')
+    await expect(firstCard).toContainText('1,2 Gb/s')
+    await expect(firstCard).toContainText(
+      'Bottleneck pojemności wyznaczony z wszystkich odcinków ścieżki — wartość minimalna z deklarowanych pojemności tras.',
+    )
+    await expect(
+      firstCard.getByRole('link', { name: 'Pokaż na mapie' }),
+    ).toHaveAttribute(
+      'href',
+      '/map?layers=path-highlight&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=0',
+    )
+    const secondCard = cards.nth(1)
+    await expect(secondCard).toContainText('Brak danych')
+    await expect(
+      secondCard.getByTestId('network-graph-approximate-warning'),
+    ).toContainText(/przybliż/)
+    await expect(secondCard).toContainText(
+      'Bottleneck pojemności dostępny tylko, gdy wszystkie odcinki mają znaną pojemność; brak danych nie jest uzupełniany szacunkiem.',
+    )
+    await expect(secondCard).toContainText('Odcinek przybliżony')
+    await expect(
+      secondCard.getByRole('link', { name: 'Pokaż na mapie' }),
+    ).toHaveAttribute(
+      'href',
+      '/map?layers=path-highlight&pathFrom=1&pathTo=2&pathMinHops=4&pathIndex=1',
+    )
+
+    await selectOption(page, 'Maksymalna liczba przeskoków', '2 przeskoki')
+    await expect
+      .poll(() => searchParam(page, 'graph_max_hops'))
+      .toBe('2')
+    await expect
+      .poll(() => pathRequests.at(-1)?.searchParams.get('max_hops'))
+      .toBe('2')
+
+    await page.getByLabel('Unikane kraje (ISO2)').fill('fr')
+    await page.getByLabel('Unikane trasy (ID)').fill('31')
+    await page.getByRole('button', { name: 'Zastosuj filtry' }).click()
+    await expect
+      .poll(() => searchParam(page, 'avoid_countries'))
+      .toBe('FR')
+    await expect
+      .poll(() => searchParam(page, 'avoid_routes'))
+      .toBe('31')
+    await expect
+      .poll(() => pathRequests.at(-1)?.searchParams.get('avoid_country'))
+      .toBe('FR')
+    await expect
+      .poll(() => pathRequests.at(-1)?.searchParams.get('avoid_route_id'))
+      .toBe('31')
+    await expect(cards).toHaveCount(1)
+    await expect(cards.first()).toContainText('TEST-EMODNET-1')
+
+    await page.getByLabel('Unikane kraje (ISO2)').fill('pl')
+    await page.getByRole('button', { name: 'Zastosuj filtry' }).click()
+    await expect
+      .poll(() => pathRequests.at(-1)?.searchParams.get('avoid_country'))
+      .toBe('PL')
+    await expect(page.getByText('Brak ścieżek')).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
+  test('simulates city and route failures with Polish labels, counts, tables and 404 state', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    const resilienceRequests: URL[] = []
+    page.on('request', (request) => {
+      if (request.url().includes('/api/infra/v1/network/graph/resilience')) {
+        resilienceRequests.push(new URL(request.url()))
+      }
+    })
+
+    await gotoFixture(page, '/network?tab=graph&graph_from=1&graph_to=2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByTestId('network-resilience-logical-notice'),
+    ).toContainText(
+      'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.',
+    )
+    await expect(page.getByTestId('network-resilience-result')).toHaveCount(0)
+
+    await page.getByLabel('ID miasta').fill('1')
+    await page.getByRole('button', { name: 'Symuluj uszkodzenie' }).click()
+    await expect
+      .poll(() => resilienceRequests.at(-1)?.searchParams.get('fail_city_id'))
+      .toBe('1')
+    const result = page.getByTestId('network-resilience-result')
+    await expect(result).toBeVisible()
+    await expect(page.getByTestId('network-resilience-removed')).toContainText(
+      'Testowo',
+    )
+    await expect(
+      page.getByTestId('network-resilience-before-connected-pairs'),
+    ).toContainText('1')
+    await expect(
+      page.getByTestId('network-resilience-after-affected-routes'),
+    ).toContainText('2')
+    const affectedRows = page.getByTestId(
+      'network-resilience-affected-route-row',
+    )
+    await expect(affectedRows).toHaveCount(2)
+    await expect(affectedRows.first()).toContainText('TEST-CABLE-1')
+    await expect(affectedRows.first()).toContainText('Usunięto miasto')
+    const isolatedRows = page.getByTestId(
+      'network-resilience-isolated-city-row',
+    )
+    await expect(isolatedRows).toHaveCount(1)
+    await expect(isolatedRows.first()).toContainText('Testburg')
+    await expect(isolatedRows.first()).toContainText('DE')
+    await expect(result).not.toContainText('CITY_REMOVED')
+
+    await selectOption(page, 'Rodzaj uszkodzenia', 'Trasa')
+    await page.getByLabel('ID trasy').fill('31')
+    await page.getByRole('button', { name: 'Symuluj uszkodzenie' }).click()
+    await expect
+      .poll(() => resilienceRequests.at(-1)?.searchParams.get('fail_route_id'))
+      .toBe('31')
+    await expect(affectedRows).toHaveCount(1)
+    await expect(affectedRows.first()).toContainText('Usunięto trasę')
+    await expect(page.getByTestId('network-resilience-removed')).toContainText(
+      'TEST-CABLE-1',
+    )
+
+    await page.getByLabel('ID trasy').fill('999')
+    await page.getByRole('button', { name: 'Symuluj uszkodzenie' }).click()
+    await expect
+      .poll(() => resilienceRequests.at(-1)?.searchParams.get('fail_route_id'))
+      .toBe('999')
+    await expect(page.getByText(/Nie znaleziono celu symulacji/)).toBeVisible()
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean({
+      allowConsoleErrors: [/Failed to load resource.*404/],
+      allowFailedResponses: [/404 .*\/api\/infra\/v1\/network\/graph\/resilience/],
+    })
+  })
+
+  test('shows the gated empty state for graph paths and resilience', async ({
+    page,
+  }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await page.route('**/api/infra/v1/network/graph/paths*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          generated_at: '2026-12-14T12:00:00Z',
+          gated: true,
+          from_city_id: 1,
+          to_city_id: 2,
+          max_hops: 4,
+          logical_notice:
+            'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+          paths: [],
+        }),
+      }),
+    )
+    await page.route('**/api/infra/v1/network/graph/resilience*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          generated_at: '2026-12-14T12:00:00Z',
+          gated: true,
+          removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+          before: { routes: 0, landings: 0, connected_pairs: 0 },
+          after: {
+            routes: 0,
+            landings: 0,
+            affected_routes: 0,
+            affected_landings: 0,
+          },
+          affected_routes: [],
+          isolated_cities: [],
+          logical_notice:
+            'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.',
+        }),
+      }),
+    )
+
+    await gotoFixture(page, '/network?tab=graph&graph_from=1&graph_to=2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-graph-gated')).toContainText(
+      /wyłączone/,
+    )
+    await expect(page.getByTestId('network-graph-path-card')).toHaveCount(0)
+
+    await selectOption(page, 'Rodzaj uszkodzenia', 'Kraj')
+    await page.getByLabel('Kod kraju (ISO2)').fill('pl')
+    await page.getByRole('button', { name: 'Symuluj uszkodzenie' }).click()
+    await expect(page.getByTestId('network-resilience-gated')).toBeVisible()
+    await expect(page.getByTestId('network-resilience-removed')).toContainText(
+      'Polska',
+    )
+    await expect(page.getByTestId('network-resilience-affected-route-row')).toHaveCount(0)
+    await expect(page.getByTestId('network-resilience-isolated-city-row')).toHaveCount(0)
+
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+})

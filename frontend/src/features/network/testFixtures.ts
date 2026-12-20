@@ -27,11 +27,15 @@ import type {
   NetworkOperatorSummary,
   NetworkOutageEventSummary,
   NetworkOutagesAnalyticsResponse,
+  NetworkPath,
+  NetworkPathSearchResponse,
+  NetworkPathSegment,
   NetworkPeeringEdgeSummary,
   NetworkPrefixSummary,
   NetworkRouteDetail,
   NetworkRouteSegmentSummary,
   NetworkRouteSummary,
+  NetworkResilienceResponse,
   NetworkRoutingAnalyticsResponse,
   NetworkSource,
   NetworkTrendPoint,
@@ -46,6 +50,8 @@ import {
   HISTORY_NOTICE,
   IXP_TRAFFIC_PENDING_NOTE,
   OONI_ANOMALY_NOTE,
+  PATH_LOGICAL_NOTICE,
+  RESILIENCE_LOGICAL_NOTICE,
   PCH_TRAFFIC_UNIT_NOTE,
 } from './network'
 
@@ -1719,6 +1725,94 @@ export function makeWatchdogSummary(
     last_fired_at: null,
     created_at: '2026-10-01T10:00:00Z',
     updated_at: '2026-10-01T10:00:00Z',
+    ...overrides,
+  }
+}
+
+
+export function makeNetworkPathSegment(
+  overrides: Partial<NetworkPathSegment> = {},
+): NetworkPathSegment {
+  return {
+    segment_id: 501,
+    route_id: 31,
+    route_name: 'TEST-CABLE-1',
+    route_type: 'SUBMARINE_CABLE',
+    from_city_id: 1,
+    from_landing_id: null,
+    from_name: 'Testowo',
+    to_city_id: 2,
+    to_landing_id: null,
+    to_name: 'Testburg',
+    from_country_code: 'PL',
+    to_country_code: 'DE',
+    length_km: 123.4,
+    capacity_gbps: 1.2,
+    fiber_pairs: 48,
+    is_approximate: false,
+    geometry_kind: 'SOURCE_GEOMETRY',
+    geometry: {
+      type: 'LineString',
+      coordinates: [
+        [21.0122, 52.2297],
+        [13.405, 52.52],
+      ],
+    },
+    ...overrides,
+  }
+}
+
+export function makeNetworkPath(
+  overrides: Partial<NetworkPath> = {},
+): NetworkPath {
+  return {
+    hops: 1,
+    segments: [makeNetworkPathSegment()],
+    total_length_km: 123.4,
+    bottleneck_capacity_gbps: 1.2,
+    has_approximate_segment: false,
+    complete_capacity: true,
+    source_keys: ['GEONAMES', 'OSM'],
+    ...overrides,
+  }
+}
+
+export function makePathSearchResponse(
+  overrides: Partial<NetworkPathSearchResponse> = {},
+): NetworkPathSearchResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    gated: false,
+    from_city_id: 1,
+    to_city_id: 2,
+    max_hops: 4,
+    logical_notice: PATH_LOGICAL_NOTICE,
+    paths: [],
+    ...overrides,
+  }
+}
+
+export function makeResilienceResponse(
+  overrides: Partial<NetworkResilienceResponse> = {},
+): NetworkResilienceResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    gated: false,
+    removed: { kind: 'CITY', id_code: '1', name: 'Testowo' },
+    before: { routes: 3, landings: 3, connected_pairs: 1 },
+    after: {
+      routes: 1,
+      landings: 2,
+      affected_routes: 2,
+      affected_landings: 1,
+    },
+    affected_routes: [
+      { route_id: 31, name: 'TEST-CABLE-1', reason: 'CITY_REMOVED' },
+    ],
+    isolated_cities: [
+      { city_id: 2, city_name: 'Testburg', country_code: 'DE' },
+    ],
+    logical_notice: RESILIENCE_LOGICAL_NOTICE,
     ...overrides,
   }
 }

@@ -27,8 +27,10 @@ import type {
   NetworkLandingPointSummary,
   NetworkOutageEventSummary,
   NetworkOutagesAnalyticsResponse,
+  NetworkPathSearchResponse,
   NetworkPeeringEdgeSummary,
   NetworkPrefixSummary,
+  NetworkResilienceResponse,
   NetworkRouteDetail,
   NetworkRouteSummary,
   NetworkRoutingAnalyticsResponse,
@@ -602,4 +604,122 @@ export function useDeleteNetworkWatchlist() {
  */
 export function useNetworkWatchdogs() {
   return useWatchdogs(false)
+}
+
+
+// ---------------------------------------------------------------------------
+// Wave 7: multi-hop network graph paths and resilience simulation
+// ---------------------------------------------------------------------------
+
+export interface NetworkGraphPathsParams {
+  from_city_id: number
+  to_city_id: number
+  max_hops?: number
+  limit?: number
+  offset?: number
+  avoid_country?: string[]
+  avoid_route_id?: number[]
+  avoid_landing_id?: number[]
+}
+
+export interface NetworkResilienceParams {
+  fail_city_id?: number
+  fail_landing_id?: number
+  fail_route_id?: number
+  fail_country?: string
+}
+
+function isValidPositiveId(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value > 0
+  )
+}
+
+function isValidGraphPathsParams(params: NetworkGraphPathsParams): boolean {
+  return (
+    isValidPositiveId(params.from_city_id) &&
+    isValidPositiveId(params.to_city_id) &&
+    params.from_city_id !== params.to_city_id
+  )
+}
+
+function isValidResilienceParams(params: NetworkResilienceParams): boolean {
+  const present = (
+    ['fail_city_id', 'fail_landing_id', 'fail_route_id', 'fail_country'] as const
+  ).filter((key) => params[key] !== undefined && params[key] !== null)
+  if (present.length !== 1) {
+    return false
+  }
+  const key = present[0]!
+  if (key === 'fail_country') {
+    return (
+      typeof params.fail_country === 'string' &&
+      /^[A-Z]{2}$/.test(params.fail_country)
+    )
+  }
+  return isValidPositiveId(params[key])
+}
+
+function joinList(values: Array<string | number> | undefined): string | undefined {
+  if (!values || values.length === 0) {
+    return undefined
+  }
+  return values.join(',')
+}
+
+/**
+ * Source-gated simple paths between two cities. Avoid lists are sent as
+ * canonical CSV strings matching the backend's repeated/CSV parser; previous
+ * results are kept while filters refine to avoid flashing empty states.
+ */
+export function useNetworkGraphPaths(params: NetworkGraphPathsParams) {
+  return useQuery<NetworkPathSearchResponse>({
+    queryKey: ['network', 'graph', 'paths', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkPathSearchResponse>(
+        '/api/infra/v1/network/graph/paths',
+        {
+          query: {
+            from_city_id: params.from_city_id,
+            to_city_id: params.to_city_id,
+            max_hops: params.max_hops,
+            limit: params.limit,
+            offset: params.offset,
+            avoid_country: joinList(params.avoid_country),
+            avoid_route_id: joinList(params.avoid_route_id),
+            avoid_landing_id: joinList(params.avoid_landing_id),
+          },
+          signal,
+        },
+      ),
+    enabled: isValidGraphPathsParams(params),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/**
+ * Logical failure simulation for exactly one city, landing, route or country
+ * target. Previous results are not kept so stale simulations never look like
+ * the response for a newly selected target.
+ */
+export function useNetworkResilience(params: NetworkResilienceParams) {
+  return useQuery<NetworkResilienceResponse>({
+    queryKey: ['network', 'graph', 'resilience', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkResilienceResponse>(
+        '/api/infra/v1/network/graph/resilience',
+        {
+          query: {
+            fail_city_id: params.fail_city_id,
+            fail_landing_id: params.fail_landing_id,
+            fail_route_id: params.fail_route_id,
+            fail_country: params.fail_country,
+          },
+          signal,
+        },
+      ),
+    enabled: isValidResilienceParams(params),
+  })
 }

@@ -2563,3 +2563,357 @@ describe('fixture server network history, trends and watchlist endpoints', () =>
     expect(resetAfter.status).toBe(204)
   })
 })
+
+describe('fixture server network graph paths and resilience endpoints', () => {
+  let port = 0
+  let child: ChildProcess | null = null
+
+  beforeAll(async () => {
+    port = await getFreePort()
+    child = spawn(process.execPath, [FIXTURE_SERVER, '--port', String(port)], {
+      stdio: 'ignore',
+    })
+    await waitForHealth(port)
+  }, 15_000)
+
+  afterAll(async () => {
+    if (!child || child.exitCode !== null) {
+      return
+    }
+    const exited = new Promise<void>((resolveExit) => {
+      child?.once('exit', () => resolveExit())
+    })
+    child.kill('SIGTERM')
+    await exited
+  })
+
+  it('requires auth, rejects as_of and validates path query parameters', async () => {
+    const anonymous = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/paths?from_city_id=1&to_city_id=2',
+      { cookie: null },
+    )
+    expect(anonymous.status).toBe(401)
+
+    for (const path of [
+      '/api/infra/v1/network/graph/paths?from_city_id=1&to_city_id=2&as_of=2026-01-01',
+      '/api/infra/v1/network/graph/resilience?fail_city_id=1&as_of=2026-01-01',
+    ]) {
+      const response = await fixtureCall(port, path)
+      expect(response.status, path).toBe(400)
+      expect(
+        (response.body as { error: { message: string } }).error.message,
+        path,
+      ).toBe('as_of is not supported for current data')
+      expect(response.headers['cache-control'], path).toBe('no-store')
+    }
+
+    for (const query of [
+      '',
+      'from_city_id=1',
+      'to_city_id=2',
+      'from_city_id=0&to_city_id=2',
+      'from_city_id=1&to_city_id=1',
+      'from_city_id=999&to_city_id=2',
+      'from_city_id=1&to_city_id=2&max_hops=0',
+      'from_city_id=1&to_city_id=2&max_hops=7',
+      'from_city_id=1&to_city_id=2&limit=0',
+      'from_city_id=1&to_city_id=2&limit=11',
+      'from_city_id=1&to_city_id=2&offset=-1',
+      'from_city_id=1&to_city_id=2&avoid_country=POL',
+      'from_city_id=1&to_city_id=2&avoid_route_id=0',
+      'from_city_id=1&to_city_id=2&avoid_landing_id=abc',
+    ]) {
+      const response = await fixtureCall(
+        port,
+        `/api/infra/v1/network/graph/paths?${query}`,
+      )
+      expect(response.status, query).toBe(400)
+      expect(
+        (response.body as { error: { code: string } }).error.code,
+        query,
+      ).toBe('bad_request')
+    }
+
+    const tooManyCountries = Array.from(
+      { length: 21 },
+      (_, index) => `A${String.fromCharCode(65 + index)}`,
+    ).join(',')
+    const overCap = await fixtureCall(
+      port,
+      `/api/infra/v1/network/graph/paths?from_city_id=1&to_city_id=2&avoid_country=${tooManyCountries}`,
+    )
+    expect(overCap.status).toBe(400)
+  })
+
+  it('serves synthetic complete and approximate path fixtures with exact contract keys', async () => {
+    const response = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/paths?from_city_id=1&to_city_id=2',
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers['cache-control']).toBe('no-store')
+    const body = response.body as Record<string, unknown> & {
+      paths: Array<Record<string, unknown>>
+    }
+    expect(body).toMatchObject({
+      generated_at: '2026-12-14T12:00:00Z',
+      gated: false,
+      from_city_id: 1,
+      to_city_id: 2,
+      max_hops: 4,
+      logical_notice:
+        'Ścieżka wyznaczona z tras/segmentów źródłowych — nie jest to fizyczny pomiar ani gwarancja routingu BGP.',
+    })
+    expect(body.paths).toHaveLength(2)
+    const [complete, approximate] = body.paths
+    expect(complete).toMatchObject({
+      hops: 1,
+      total_length_km: 123.4,
+      bottleneck_capacity_gbps: 1.2,
+      has_approximate_segment: false,
+      complete_capacity: true,
+      source_keys: ['GEONAMES', 'OSM'],
+    })
+    expect(approximate).toMatchObject({
+      hops: 2,
+      total_length_km: null,
+      bottleneck_capacity_gbps: null,
+      has_approximate_segment: true,
+      complete_capacity: false,
+      source_keys: ['EMODNET_HA', 'GEONAMES', 'OSM'],
+    })
+    const approxSegments = approximate!.segments as Array<
+      Record<string, unknown>
+    >
+    expect(approxSegments).toHaveLength(2)
+    expect(approxSegments[0]).toMatchObject({
+      route_id: 32,
+      route_name: 'TEST-EMODNET-1',
+      is_approximate: true,
+      length_km: null,
+      capacity_gbps: null,
+      fiber_pairs: null,
+      from_city_id: 1,
+      to_landing_id: 42,
+    })
+    expect(approxSegments[0]!.geometry).toMatchObject({
+      type: 'LineString',
+      coordinates: [
+        [21.0122, 52.2297],
+        [10.0, 54.0],
+      ],
+    })
+    expect(JSON.stringify(body)).not.toMatch(
+      /"(raw|email|phone|contact|ipaddr4?|ipaddr6|consent_reference)"/,
+    )
+  })
+
+  it('filters paths deterministically by max_hops, limit, offset and avoid parameters', async () => {
+    const get = async (query: string) => {
+      const response = await fixtureCall(
+        port,
+        `/api/infra/v1/network/graph/paths?from_city_id=1&to_city_id=2&${query}`,
+      )
+      expect(response.status, query).toBe(200)
+      return (response.body as { paths: Array<{ hops: number }> }).paths
+    }
+
+    expect(await get('max_hops=1')).toHaveLength(1)
+    expect((await get('max_hops=1'))[0]!.hops).toBe(1)
+    expect(await get('limit=1&offset=0')).toHaveLength(1)
+    expect((await get('limit=1&offset=1'))[0]!.hops).toBe(2)
+    expect(await get('avoid_country=PL')).toHaveLength(0)
+    expect(await get('avoid_country=DE')).toHaveLength(0)
+    expect(await get('avoid_country=FR')).toHaveLength(2)
+    expect((await get('avoid_route_id=31'))[0]!.hops).toBe(2)
+    expect(await get('avoid_route_id=31&avoid_route_id=32')).toHaveLength(0)
+    expect(await get('avoid_route_id=31,32')).toHaveLength(0)
+    expect(await get('avoid_landing_id=42')).toHaveLength(1)
+    expect((await get('avoid_landing_id=42'))[0]!.hops).toBe(1)
+    expect(await get('avoid_country=fr,BE&avoid_landing_id=41')).toHaveLength(2)
+
+    const reversed = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/paths?from_city_id=2&to_city_id=1',
+    )
+    expect(reversed.status).toBe(200)
+    expect((reversed.body as { from_city_id: number }).from_city_id).toBe(2)
+    expect(
+      (reversed.body as { paths: Array<{ segments: Array<{ from_name: string }> }> })
+        .paths[0]!.segments[0]!.from_name,
+    ).toBe('Testburg')
+  })
+
+  it('validates resilience targets, serves scenarios and returns 404 for unknown targets', async () => {
+    const anonymous = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/resilience?fail_city_id=1',
+      { cookie: null },
+    )
+    expect(anonymous.status).toBe(401)
+
+    for (const query of [
+      '',
+      'fail_city_id=1&fail_route_id=31',
+      'fail_city_id=0',
+      'fail_route_id=abc',
+      'fail_country=POL',
+      'fail_country=',
+    ]) {
+      const response = await fixtureCall(
+        port,
+        `/api/infra/v1/network/graph/resilience?${query}`,
+      )
+      expect(response.status, query).toBe(400)
+    }
+    for (const query of [
+      'fail_city_id=999',
+      'fail_route_id=999',
+      'fail_landing_id=999',
+      'fail_country=ZZ',
+    ]) {
+      const response = await fixtureCall(
+        port,
+        `/api/infra/v1/network/graph/resilience?${query}`,
+      )
+      expect(response.status, query).toBe(404)
+    }
+
+    const city = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/resilience?fail_city_id=1',
+    )
+    expect(city.status).toBe(200)
+    expect(city.headers['cache-control']).toBe('no-store')
+    expect(city.body).toMatchObject({
+      generated_at: '2026-12-14T12:00:00Z',
+      gated: false,
+      removed: { kind: 'CITY', id_code: '1', name: 'Testowo' },
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 1,
+        landings: 2,
+        affected_routes: 2,
+        affected_landings: 1,
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'CITY_REMOVED' },
+        { route_id: 33, name: 'Test Fiber A–B', reason: 'CITY_REMOVED' },
+      ],
+      isolated_cities: [
+        { city_id: 2, city_name: 'Testburg', country_code: 'DE' },
+      ],
+      logical_notice:
+        'To symulacja logiczna, nie przewidywanie rzeczywistej awarii.',
+    })
+
+    const route = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/resilience?fail_route_id=31',
+    )
+    expect(route.body).toMatchObject({
+      removed: { kind: 'ROUTE', id_code: '31', name: 'TEST-CABLE-1' },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'ROUTE_REMOVED' },
+      ],
+    })
+
+    const landing = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/resilience?fail_landing_id=41',
+    )
+    expect(landing.body).toMatchObject({
+      removed: {
+        kind: 'LANDING',
+        id_code: '41',
+        name: 'Test Landing A',
+      },
+      affected_routes: [
+        { route_id: 31, name: 'TEST-CABLE-1', reason: 'LANDING_REMOVED' },
+      ],
+    })
+
+    const country = await fixtureCall(
+      port,
+      '/api/infra/v1/network/graph/resilience?fail_country=pl',
+    )
+    expect(country.body).toMatchObject({
+      removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+      affected_routes: [
+        { route_id: 33, name: 'Test Fiber A–B', reason: 'COUNTRY_REMOVED' },
+      ],
+    })
+  })
+
+  it('serves gated empty graph variants and exports gated fixture data', async () => {
+    const gatedPort = await getFreePort()
+    const gatedChild = spawn(
+      process.execPath,
+      [FIXTURE_SERVER, '--port', String(gatedPort)],
+      {
+        stdio: 'ignore',
+        env: { ...process.env, FIXTURE_GRAPH_GATED: '1' },
+      },
+    )
+    try {
+      await waitForHealth(gatedPort)
+      const paths = await fixtureCall(
+        gatedPort,
+        '/api/infra/v1/network/graph/paths?from_city_id=1&to_city_id=2',
+      )
+      expect(paths.status).toBe(200)
+      expect(paths.body).toMatchObject({ gated: true, paths: [] })
+
+      const resilience = await fixtureCall(
+        gatedPort,
+        '/api/infra/v1/network/graph/resilience?fail_country=PL',
+      )
+      expect(resilience.status).toBe(200)
+      expect(resilience.body).toMatchObject({
+        gated: true,
+        removed: { kind: 'COUNTRY', id_code: 'PL', name: 'Polska' },
+        affected_routes: [],
+        isolated_cities: [],
+        before: { routes: 0, landings: 0, connected_pairs: 0 },
+        after: {
+          routes: 0,
+          landings: 0,
+          affected_routes: 0,
+          affected_landings: 0,
+        },
+      })
+    } finally {
+      if (gatedChild.exitCode === null) {
+        const exited = new Promise<void>((resolveExit) => {
+          gatedChild.once('exit', () => resolveExit())
+        })
+        gatedChild.kill('SIGTERM')
+        await exited
+      }
+    }
+
+    const fixtureModule = (await import(
+      pathToFileURL(resolve(process.cwd(), 'scripts/fixtures/data.mjs')).href
+    )) as {
+      networkGraphPaths: {
+        logical_notice: string
+        paths: Array<Record<string, unknown>>
+      }
+      networkResilience: Record<string, Record<string, unknown>>
+      networkResilienceGated: Record<string, unknown>
+    }
+    expect(fixtureModule.networkGraphPaths.paths).toHaveLength(2)
+    expect(Object.keys(fixtureModule.networkResilience).sort()).toEqual([
+      'city',
+      'country',
+      'landing',
+      'route',
+    ])
+    expect(fixtureModule.networkResilienceGated).toMatchObject({
+      gated: true,
+      affected_routes: [],
+      isolated_cities: [],
+    })
+  })
+})

@@ -40,11 +40,14 @@ import {
   makeIxp,
   makeIxpTrafficResponse,
   makeLanding,
+  makeNetworkPath,
   makeOutageAnalytics,
   makeOutageEvent,
   makePage,
   makePeeringEdge,
+  makePathSearchResponse,
   makePrefix,
+  makeResilienceResponse,
   makeRoute,
   makeRouteDetail,
   makeRoutingAnalytics,
@@ -70,6 +73,8 @@ const requests = {
   coverageAnalytics: [] as URL[],
   historyTrends: [] as URL[],
   historyChanges: [] as URL[],
+  graphPaths: [] as URL[],
+  graphResilience: [] as URL[],
 }
 
 function citiesHandler(
@@ -309,6 +314,22 @@ function historyChangesHandler() {
   })
 }
 
+function graphPathsHandler() {
+  return http.get('/api/infra/v1/network/graph/paths', ({ request }) => {
+    requests.graphPaths.push(new URL(request.url))
+    return HttpResponse.json(
+      makePathSearchResponse({ paths: [makeNetworkPath()] }),
+    )
+  })
+}
+
+function graphResilienceHandler() {
+  return http.get('/api/infra/v1/network/graph/resilience', ({ request }) => {
+    requests.graphResilience.push(new URL(request.url))
+    return HttpResponse.json(makeResilienceResponse())
+  })
+}
+
 function historyWatchlistHandlers() {
   return [
     http.get('/api/v1/watchdogs', () =>
@@ -348,6 +369,8 @@ beforeEach(() => {
   requests.coverageAnalytics.length = 0
   requests.historyTrends.length = 0
   requests.historyChanges.length = 0
+  requests.graphPaths.length = 0
+  requests.graphResilience.length = 0
   server.use(
     citiesHandler(),
     cityDetailHandler(),
@@ -369,6 +392,8 @@ beforeEach(() => {
     coverageAnalyticsHandler(),
     historyTrendsHandler(),
     historyChangesHandler(),
+    graphPathsHandler(),
+    graphResilienceHandler(),
     ...historyWatchlistHandlers(),
     http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) =>
       HttpResponse.json(
@@ -816,6 +841,7 @@ describe('NetworkPage', () => {
       'Pokrycie',
       'Źródła',
       'Historia i trendy',
+      'Ścieżki i odporność',
     ])
 
     await user.click(screen.getByRole('tab', { name: 'Trasy' }))
@@ -1138,4 +1164,46 @@ describe('NetworkPage', () => {
       }),
     ).toBeInTheDocument()
   })
+  it('opens the graph deep link, requests paths with URL parameters and preserves tab switching', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route:
+        '/network?tab=graph&graph_from=1&graph_to=2&graph_max_hops=2&avoid_countries=DE&avoid_routes=31&avoid_landings=42',
+    })
+    expect(
+      await screen.findByRole('heading', {
+        level: 2,
+        name: 'Ścieżki i odporność',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('tab', { name: 'Ścieżki i odporność' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(requests.graphPaths).toHaveLength(1))
+    const params = requests.graphPaths[0]!.searchParams
+    expect(params.get('from_city_id')).toBe('1')
+    expect(params.get('to_city_id')).toBe('2')
+    expect(params.get('max_hops')).toBe('2')
+    expect(params.get('avoid_country')).toBe('DE')
+    expect(params.get('avoid_route_id')).toBe('31')
+    expect(params.get('avoid_landing_id')).toBe('42')
+    expect(
+      await screen.findAllByTestId('network-graph-path-card'),
+    ).toHaveLength(1)
+    expect(requests.graphResilience).toHaveLength(0)
+
+    await user.click(screen.getByRole('tab', { name: 'Miasta' }))
+    await waitFor(() =>
+      expect(
+        new URLSearchParams(router.state.location.search).get('tab'),
+      ).toBeNull(),
+    )
+    expect(
+      new URLSearchParams(router.state.location.search).get('graph_from'),
+    ).toBe('1')
+    expect(
+      new URLSearchParams(router.state.location.search).get('avoid_countries'),
+    ).toBe('DE')
+  })
+
 })

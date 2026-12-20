@@ -14,6 +14,7 @@ export type NetworkTab =
   | 'coverage'
   | 'sources'
   | 'history'
+  | 'graph'
 
 export type HistoryRange = '7d' | '30d' | '90d' | '1y' | '2y'
 export type HistoryMetric =
@@ -139,6 +140,18 @@ export interface NetworkSearch {
   historyEntityKey: string | null
   historyFrom: string | null
   historyTo: string | null
+  /**
+   * Canonical URL `graph_from`/`graph_to`/`graph_max_hops`/`avoid_countries`/
+   * `avoid_routes`/`avoid_landings` for the multi-hop path search tab.
+   * `graph_max_hops` defaults to `4` (omitted when default); avoid lists are
+   * canonical CSV strings (uppercase ISO2 / positive ids, unique, max 20).
+   */
+  graphFrom: number | null
+  graphTo: number | null
+  graphMaxHops: number
+  avoidCountries: string[]
+  avoidRoutes: number[]
+  avoidLandings: number[]
 }
 
 export interface NetworkSearchParseResult {
@@ -160,6 +173,7 @@ export const NETWORK_TABS: readonly NetworkTab[] = [
   'coverage',
   'sources',
   'history',
+  'graph',
 ]
 
 export const HISTORY_RANGES = [
@@ -207,6 +221,11 @@ export const HISTORY_ENTITY_TYPES = [
 
 export const MAX_HISTORY_RANGE_DAYS = 730
 export const HISTORY_ENTITY_KEY_MAX_LENGTH = 128
+export const DEFAULT_GRAPH_MAX_HOPS = 4
+export const GRAPH_MAX_HOPS_VALUES = [1, 2, 3, 4, 5, 6] as const
+export const MAX_AVOID_COUNTRIES = 20
+export const MAX_AVOID_ROUTES = 20
+export const MAX_AVOID_LANDINGS = 20
 
 export const NETWORK_TYPES = [
   'DATACENTER',
@@ -338,6 +357,12 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'history_entity_key',
   'history_from',
   'history_to',
+  'graph_from',
+  'graph_to',
+  'graph_max_hops',
+  'avoid_countries',
+  'avoid_routes',
+  'avoid_landings',
 ] as const
 
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/
@@ -829,6 +854,110 @@ function parseAllowedParam<T extends string>(
   return raw as T
 }
 
+
+function parseCountryListParam(
+  params: URLSearchParams,
+  key: string,
+  invalid: Set<string>,
+): string[] {
+  if (!params.has(key)) {
+    return []
+  }
+  const tokens = params
+    .getAll(key)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+  if (tokens.length === 0 || tokens.some((token) => token === '')) {
+    invalid.add(key)
+    return []
+  }
+  const parsed: string[] = []
+  for (const token of tokens) {
+    const canonical = token.toUpperCase()
+    if (!COUNTRY_CODE_PATTERN.test(canonical)) {
+      invalid.add(key)
+      return []
+    }
+    if (!parsed.includes(canonical)) {
+      parsed.push(canonical)
+    }
+  }
+  if (parsed.length > MAX_AVOID_COUNTRIES) {
+    invalid.add(key)
+    return []
+  }
+  return parsed
+}
+
+function parseIdListParam(
+  params: URLSearchParams,
+  key: string,
+  invalid: Set<string>,
+  max: number,
+): number[] {
+  if (!params.has(key)) {
+    return []
+  }
+  const tokens = params
+    .getAll(key)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+  if (tokens.length === 0 || tokens.some((token) => token === '')) {
+    invalid.add(key)
+    return []
+  }
+  const parsed: number[] = []
+  for (const token of tokens) {
+    const value = parsePositiveInt(token)
+    if (value === null) {
+      invalid.add(key)
+      return []
+    }
+    if (!parsed.includes(value)) {
+      parsed.push(value)
+    }
+  }
+  if (parsed.length > max) {
+    invalid.add(key)
+    return []
+  }
+  return parsed
+}
+
+function buildCountryList(values: string[]): string | null {
+  const unique: string[] = []
+  for (const value of values) {
+    const canonical = typeof value === 'string' ? value.trim().toUpperCase() : ''
+    if (!COUNTRY_CODE_PATTERN.test(canonical)) {
+      continue
+    }
+    if (!unique.includes(canonical)) {
+      unique.push(canonical)
+    }
+  }
+  if (unique.length === 0 || unique.length > MAX_AVOID_COUNTRIES) {
+    return null
+  }
+  return unique.join(',')
+}
+
+function buildIdList(values: number[], max: number): string | null {
+  const unique: number[] = []
+  for (const value of values) {
+    if (
+      Number.isSafeInteger(value) &&
+      value >= 1 &&
+      !unique.includes(value)
+    ) {
+      unique.push(value)
+    }
+  }
+  if (unique.length === 0 || unique.length > max) {
+    return null
+  }
+  return unique.join(',')
+}
+
 export function emptyNetworkSearch(): NetworkSearch {
   return {
     tab: 'cities',
@@ -868,6 +997,12 @@ export function emptyNetworkSearch(): NetworkSearch {
     historyEntityKey: null,
     historyFrom: null,
     historyTo: null,
+    graphFrom: null,
+    graphTo: null,
+    graphMaxHops: DEFAULT_GRAPH_MAX_HOPS,
+    avoidCountries: [],
+    avoidRoutes: [],
+    avoidLandings: [],
   }
 }
 
@@ -1102,6 +1237,37 @@ export function parseNetworkSearch(
     historyTo = null
   }
 
+
+  const graphFrom = parsePositiveIntParam(params, 'graph_from', invalid)
+  const graphTo = parsePositiveIntParam(params, 'graph_to', invalid)
+  let graphMaxHops: number = DEFAULT_GRAPH_MAX_HOPS
+  if (params.has('graph_max_hops')) {
+    const raw = (params.get('graph_max_hops') ?? '').trim()
+    const parsed = parsePositiveInt(raw)
+    if (parsed === null || parsed < 1 || parsed > 6) {
+      invalid.add('graph_max_hops')
+    } else {
+      graphMaxHops = parsed
+    }
+  }
+  const avoidCountries = parseCountryListParam(
+    params,
+    'avoid_countries',
+    invalid,
+  )
+  const avoidRoutes = parseIdListParam(
+    params,
+    'avoid_routes',
+    invalid,
+    MAX_AVOID_ROUTES,
+  )
+  const avoidLandings = parseIdListParam(
+    params,
+    'avoid_landings',
+    invalid,
+    MAX_AVOID_LANDINGS,
+  )
+
   let page = 1
   if (params.has('page')) {
     const raw = (params.get('page') ?? '').trim()
@@ -1151,6 +1317,12 @@ export function parseNetworkSearch(
     historyEntityKey,
     historyFrom,
     historyTo,
+    graphFrom,
+    graphTo,
+    graphMaxHops,
+    avoidCountries,
+    avoidRoutes,
+    avoidLandings,
   }
   if (trafficClass !== null) {
     value.traffic_class = trafficClass
@@ -1453,6 +1625,47 @@ export function buildNetworkSearch(value: NetworkSearch): string {
     }
     if (historyTo !== '') {
       params.set('history_to', historyTo)
+    }
+  }
+
+  if (
+    value.graphFrom !== null &&
+    Number.isSafeInteger(value.graphFrom) &&
+    value.graphFrom >= 1
+  ) {
+    params.set('graph_from', String(value.graphFrom))
+  }
+  if (
+    value.graphTo !== null &&
+    Number.isSafeInteger(value.graphTo) &&
+    value.graphTo >= 1
+  ) {
+    params.set('graph_to', String(value.graphTo))
+  }
+  if (
+    Number.isSafeInteger(value.graphMaxHops) &&
+    value.graphMaxHops >= 1 &&
+    value.graphMaxHops <= 6 &&
+    value.graphMaxHops !== DEFAULT_GRAPH_MAX_HOPS
+  ) {
+    params.set('graph_max_hops', String(value.graphMaxHops))
+  }
+  if (value.avoidCountries.length > 0) {
+    const countries = buildCountryList(value.avoidCountries)
+    if (countries !== null) {
+      params.set('avoid_countries', countries)
+    }
+  }
+  if (value.avoidRoutes.length > 0) {
+    const routes = buildIdList(value.avoidRoutes, MAX_AVOID_ROUTES)
+    if (routes !== null) {
+      params.set('avoid_routes', routes)
+    }
+  }
+  if (value.avoidLandings.length > 0) {
+    const landings = buildIdList(value.avoidLandings, MAX_AVOID_LANDINGS)
+    if (landings !== null) {
+      params.set('avoid_landings', landings)
     }
   }
 

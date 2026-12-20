@@ -300,4 +300,14 @@ test.describe('visual baselines', () => {
     await capture(page, 'mobile-more-sheet')
     issues.expectClean()
   })
+  test('network graph tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=graph&graph_from=1&graph_to=2')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-graph-path-card')).toHaveCount(2)
+    await capture(page, 'network-graph')
+    issues.expectClean()
+  })
+
 })

@@ -2339,6 +2339,78 @@ const WATCHLIST_CHANGE_FILTER_VALUES = [
   'FRESHNESS_STALE',
 ]
 
+const GRAPH_AS_OF_MESSAGE = 'as_of is not supported for current data'
+const GRAPH_GATED = process.env.FIXTURE_GRAPH_GATED === '1'
+const GRAPH_COUNTRY_NAMES = { PL: 'Polska', DE: 'Niemcy' }
+
+function parseGraphPositiveId(raw, label) {
+  if (raw === null || !/^\d+$/.test(raw)) {
+    return { error: `${label} must be a positive integer` }
+  }
+  const parsed = Number(raw)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return { error: `${label} must be a positive integer` }
+  }
+  return { value: parsed }
+}
+
+function parseGraphAvoidList(url, name, kind, max) {
+  if (!url.searchParams.has(name)) {
+    return { values: [] }
+  }
+  const tokens = url.searchParams
+    .getAll(name)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+  if (tokens.length === 0 || tokens.some((token) => token === '')) {
+    return { error: `${name} must not be empty` }
+  }
+  const values = []
+  for (const token of tokens) {
+    if (kind === 'country') {
+      const canonical = token.toUpperCase()
+      if (!/^[A-Z]{2}$/.test(canonical)) {
+        return { error: `${name} must contain ISO2 country codes` }
+      }
+      if (!values.includes(canonical)) values.push(canonical)
+    } else {
+      const parsed = parseGraphPositiveId(token, name)
+      if (parsed.error) {
+        return { error: `${name} must contain positive integers` }
+      }
+      if (!values.includes(parsed.value)) values.push(parsed.value)
+    }
+  }
+  if (values.length > max) {
+    return { error: `${name} accepts at most ${max} entries` }
+  }
+  return { values }
+}
+
+function reverseGraphPathSegment(segment) {
+  const geometry =
+    segment.geometry &&
+    segment.geometry.type === 'LineString' &&
+    Array.isArray(segment.geometry.coordinates)
+      ? {
+          ...segment.geometry,
+          coordinates: segment.geometry.coordinates.slice().reverse(),
+        }
+      : segment.geometry
+  return {
+    ...segment,
+    from_city_id: segment.to_city_id,
+    from_landing_id: segment.to_landing_id,
+    from_name: segment.to_name,
+    to_city_id: segment.from_city_id,
+    to_landing_id: segment.from_landing_id,
+    to_name: segment.from_name,
+    from_country_code: segment.to_country_code,
+    to_country_code: segment.from_country_code,
+    geometry,
+  }
+}
+
 function hasControlOrAt(value) {
   return value.includes('@') || /[\u0000-\u001f\u007f]/.test(value)
 }
@@ -5518,6 +5590,305 @@ async function handleApi(request, response, url) {
       response,
       fixtureCoverageAnalytics(country.value, technology.value),
     )
+    return
+  }
+
+  // --- Network graph paths and resilience simulation (Wave 7 Task 21) -------
+  if (path === '/api/infra/v1/network/graph/paths' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', GRAPH_AS_OF_MESSAGE)
+      return
+    }
+    const rawFrom = normalizedParam(url, 'from_city_id')
+    const rawTo = normalizedParam(url, 'to_city_id')
+    const from = parseGraphPositiveId(rawFrom, 'from_city_id')
+    if (from.error) {
+      sendError(response, 400, 'bad_request', from.error)
+      return
+    }
+    const to = parseGraphPositiveId(rawTo, 'to_city_id')
+    if (to.error) {
+      sendError(response, 400, 'bad_request', to.error)
+      return
+    }
+    if (from.value === to.value) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'from_city_id and to_city_id must be different',
+      )
+      return
+    }
+    const fromCity = fixtures.networkCities.find((city) => city.id === from.value)
+    const toCity = fixtures.networkCities.find((city) => city.id === to.value)
+    if (!fromCity || !toCity) {
+      sendError(response, 400, 'bad_request', 'city not found')
+      return
+    }
+    let maxHops = 4
+    const rawMaxHops = normalizedParam(url, 'max_hops')
+    if (rawMaxHops !== null) {
+      const parsed = parseFixtureIntegerParam(rawMaxHops, {
+        min: 1,
+        max: 6,
+        label: 'max_hops',
+      })
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      maxHops = parsed.value
+    }
+    let limit = 10
+    const rawLimit = normalizedParam(url, 'limit')
+    if (rawLimit !== null) {
+      const parsed = parseFixtureIntegerParam(rawLimit, {
+        min: 1,
+        max: 10,
+        label: 'limit',
+      })
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      limit = parsed.value
+    }
+    let offset = 0
+    const rawOffset = normalizedParam(url, 'offset')
+    if (rawOffset !== null) {
+      if (!/^\+?\d+$/.test(rawOffset)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'offset must be a non-negative integer',
+        )
+        return
+      }
+      offset = Number(rawOffset)
+      if (!Number.isSafeInteger(offset) || offset < 0) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'offset must be a non-negative integer',
+        )
+        return
+      }
+    }
+    const avoidCountries = parseGraphAvoidList(
+      url,
+      'avoid_country',
+      'country',
+      20,
+    )
+    const avoidRoutes = parseGraphAvoidList(
+      url,
+      'avoid_route_id',
+      'id',
+      20,
+    )
+    const avoidLandings = parseGraphAvoidList(
+      url,
+      'avoid_landing_id',
+      'id',
+      20,
+    )
+    for (const parsed of [avoidCountries, avoidRoutes, avoidLandings]) {
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+    }
+    const base = fixtures.networkGraphPaths
+    if (GRAPH_GATED) {
+      sendJson(response, {
+        generated_at: fixtures.FIXTURE_NOW,
+        gated: true,
+        from_city_id: from.value,
+        to_city_id: to.value,
+        max_hops: maxHops,
+        logical_notice: base.logical_notice,
+        paths: [],
+      })
+      return
+    }
+    const reverse = from.value === 2 && to.value === 1
+    const sourcePaths = reverse
+      ? base.paths.map((pathEntry) => ({
+          ...pathEntry,
+          segments: pathEntry.segments
+            .slice()
+            .reverse()
+            .map(reverseGraphPathSegment),
+        }))
+      : base.paths
+    const countrySet = new Set(avoidCountries.values)
+    const routeSet = new Set(avoidRoutes.values)
+    const landingSet = new Set(avoidLandings.values)
+    const filtered = sourcePaths
+      .filter((pathEntry) => pathEntry.hops <= maxHops)
+      .filter((pathEntry) =>
+        !pathEntry.segments.some((segment) => {
+          if (routeSet.has(segment.route_id)) return true
+          if (
+            (segment.from_landing_id !== null &&
+              landingSet.has(segment.from_landing_id)) ||
+            (segment.to_landing_id !== null &&
+              landingSet.has(segment.to_landing_id))
+          ) {
+            return true
+          }
+          const codes = [
+            segment.from_country_code,
+            segment.to_country_code,
+          ].filter(Boolean)
+          return codes.some((code) => countrySet.has(String(code).toUpperCase()))
+        }),
+      )
+    const paths = filtered.slice(offset, offset + limit)
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      gated: false,
+      from_city_id: from.value,
+      to_city_id: to.value,
+      max_hops: maxHops,
+      logical_notice: base.logical_notice,
+      paths,
+    })
+    return
+  }
+
+  if (path === '/api/infra/v1/network/graph/resilience' && method === 'GET') {
+    if (!requireFixtureAuth(request, response)) {
+      return
+    }
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', GRAPH_AS_OF_MESSAGE)
+      return
+    }
+    const failKeys = [
+      'fail_city_id',
+      'fail_landing_id',
+      'fail_route_id',
+      'fail_country',
+    ]
+    const present = failKeys.filter((key) => url.searchParams.has(key))
+    if (present.length !== 1) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'exactly one of fail_city_id, fail_landing_id, fail_route_id, fail_country is required',
+      )
+      return
+    }
+    const key = present[0]
+    let kind
+    let scenarioKey
+    let idCode
+    let name
+    const identity = fixtures.networkResilience.city['1'].logical_notice
+    if (key === 'fail_country') {
+      const raw = (url.searchParams.get(key) ?? '').trim().toUpperCase()
+      if (!/^[A-Z]{2}$/.test(raw)) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          'fail_country must be a two-letter country code',
+        )
+        return
+      }
+      if (!Object.prototype.hasOwnProperty.call(GRAPH_COUNTRY_NAMES, raw)) {
+        sendError(response, 404, 'not_found', 'country not found')
+        return
+      }
+      kind = 'COUNTRY'
+      scenarioKey = 'country'
+      idCode = raw
+      name = GRAPH_COUNTRY_NAMES[raw]
+    } else {
+      const parsed = parseGraphPositiveId(
+        normalizedParam(url, key),
+        key,
+      )
+      if (parsed.error) {
+        sendError(response, 400, 'bad_request', parsed.error)
+        return
+      }
+      const id = parsed.value
+      if (key === 'fail_city_id') {
+        const entity = fixtures.networkCities.find((city) => city.id === id)
+        if (!entity) {
+          sendError(response, 404, 'not_found', 'city not found')
+          return
+        }
+        kind = 'CITY'
+        scenarioKey = 'city'
+        idCode = String(id)
+        name = entity.name
+      } else if (key === 'fail_route_id') {
+        const entity = fixtures.networkRoutes.find((route) => route.id === id)
+        if (!entity) {
+          sendError(response, 404, 'not_found', 'route not found')
+          return
+        }
+        kind = 'ROUTE'
+        scenarioKey = 'route'
+        idCode = String(id)
+        name = entity.name
+      } else {
+        const entity = fixtures.networkLandingPoints.find(
+          (landing) => landing.id === id,
+        )
+        if (!entity) {
+          sendError(response, 404, 'not_found', 'landing not found')
+          return
+        }
+        kind = 'LANDING'
+        scenarioKey = 'landing'
+        idCode = String(id)
+        name = entity.name
+      }
+    }
+    const removed = { kind, id_code: idCode, name }
+    if (GRAPH_GATED) {
+      sendJson(response, {
+        ...fixtures.networkResilienceGated,
+        generated_at: fixtures.FIXTURE_NOW,
+        removed,
+      })
+      return
+    }
+    const template = fixtures.networkResilience[scenarioKey]?.[idCode]
+    if (template) {
+      sendJson(response, {
+        ...template,
+        generated_at: fixtures.FIXTURE_NOW,
+        removed,
+      })
+      return
+    }
+    sendJson(response, {
+      generated_at: fixtures.FIXTURE_NOW,
+      gated: false,
+      removed,
+      before: { routes: 3, landings: 3, connected_pairs: 1 },
+      after: {
+        routes: 3,
+        landings: 3,
+        affected_routes: 0,
+        affected_landings: 0,
+      },
+      affected_routes: [],
+      isolated_cities: [],
+      logical_notice: identity,
+    })
     return
   }
 

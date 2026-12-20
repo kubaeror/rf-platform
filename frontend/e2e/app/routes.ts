@@ -41,6 +41,7 @@ export const APP_ROUTES: readonly AppRouteCase[] = [
   { path: '/network?tab=outages', heading: 'Sieć i miasta' },
   { path: '/network?tab=coverage', heading: 'Sieć i miasta' },
   { path: '/network?tab=history', heading: 'Sieć i miasta' },
+  { path: '/network?tab=graph', heading: 'Sieć i miasta' },
   { path: '/analytics', heading: 'Pokrycie' },
   { path: '/changes', heading: 'Zmiany' },
   { path: '/export', heading: 'Zrzut danych' },

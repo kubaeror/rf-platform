@@ -23,6 +23,7 @@ import {
   useNetworkCoveragePacks,
   useNetworkFacilities,
   useNetworkFacility,
+  useNetworkGraphPaths,
   useNetworkIxpTraffic,
   useNetworkIxps,
   useNetworkLandings,
@@ -32,12 +33,14 @@ import {
   useNetworkPrefixes,
   useNetworkRoute,
   useNetworkRoutes,
+  useNetworkResilience,
   useNetworkRoutingAnalytics,
   useNetworkSources,
   useNetworkTrends,
   useNetworkWatchdogs,
   useNetworkWatchlist,
 } from './useNetwork'
+import type { NetworkResilienceParams } from './useNetwork'
 import {
   GEONAMES_SOURCE,
   makeAnalytics,
@@ -58,11 +61,14 @@ import {
   makeIxp,
   makeIxpTrafficResponse,
   makeLanding,
+  makeNetworkPath,
   makeOutageAnalytics,
   makeOutageEvent,
   makePage,
   makePeeringEdge,
+  makePathSearchResponse,
   makePrefix,
+  makeResilienceResponse,
   makeRoute,
   makeRouteDetail,
   makeRoutingAnalytics,
@@ -1722,4 +1728,205 @@ describe('network query hooks', () => {
       document.cookie = originalCookie
     }
   })
+  it('fetches graph paths with CSV avoid filters, query key and keepPreviousData', async () => {
+    const client = createClient()
+    const requests: URL[] = []
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/graph/paths', async ({ request }) => {
+        const url = new URL(request.url)
+        requests.push(url)
+        if (url.searchParams.get('max_hops') === '2') {
+          await second
+        }
+        return HttpResponse.json(
+          makePathSearchResponse({
+            max_hops: Number(url.searchParams.get('max_hops') ?? 4),
+            paths: [makeNetworkPath()],
+          }),
+        )
+      }),
+    )
+    const params = {
+      from_city_id: 1,
+      to_city_id: 2,
+      max_hops: 4,
+      limit: 10,
+      offset: 0,
+      avoid_country: ['DE', 'FR'],
+      avoid_route_id: [31, 33],
+      avoid_landing_id: [41],
+    }
+    const hook = renderHook(
+      ({ value }) => useNetworkGraphPaths(value),
+      { initialProps: { value: params }, wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(hook.result.current.data).toBeDefined())
+    expect(requests).toHaveLength(1)
+    expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+      from_city_id: '1',
+      to_city_id: '2',
+      max_hops: '4',
+      limit: '10',
+      offset: '0',
+      avoid_country: 'DE,FR',
+      avoid_route_id: '31,33',
+      avoid_landing_id: '41',
+    })
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'graph', 'paths', params],
+      }),
+    ).toBeDefined()
+
+    hook.rerender({ value: { ...params, max_hops: 2 } })
+    await waitFor(() =>
+      expect(hook.result.current.isPlaceholderData).toBe(true),
+    )
+    expect(hook.result.current.data?.paths).toHaveLength(1)
+    releaseSecond?.()
+    await waitFor(() =>
+      expect(hook.result.current.fetchStatus).toBe('idle'),
+    )
+    expect(requests).toHaveLength(2)
+    expect(requests[1]!.searchParams.get('max_hops')).toBe('2')
+    expect(
+      requests[1]!.searchParams.has('avoid_country'),
+    ).toBe(true)
+  })
+
+  it('does not request graph paths for invalid or identical city ids', async () => {
+    const client = createClient()
+    let calls = 0
+    server.use(
+      http.get('/api/infra/v1/network/graph/paths', () => {
+        calls += 1
+        return HttpResponse.json(makePathSearchResponse())
+      }),
+    )
+    const invalidHook = renderHook(
+      () =>
+        useNetworkGraphPaths({
+          from_city_id: 1,
+          to_city_id: 1,
+        }),
+      { wrapper: wrapperFor(client) },
+    )
+    expect(invalidHook.result.current.fetchStatus).toBe('idle')
+    const zeroHook = renderHook(
+      () =>
+        useNetworkGraphPaths({
+          from_city_id: 0,
+          to_city_id: 2,
+        }),
+      { wrapper: wrapperFor(client) },
+    )
+    expect(zeroHook.result.current.fetchStatus).toBe('idle')
+    expect(calls).toBe(0)
+  })
+
+  it('fetches resilience scenarios with exact params/query key and enables only one valid failure', async () => {
+    const client = createClient()
+    const requests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/graph/resilience', ({ request }) => {
+        requests.push(new URL(request.url))
+        return HttpResponse.json(makeResilienceResponse())
+      }),
+    )
+    const cityParams: NetworkResilienceParams = { fail_city_id: 1 }
+    const cityHook = renderHook(
+      ({ value }: { value: NetworkResilienceParams }) =>
+        useNetworkResilience(value),
+      { initialProps: { value: cityParams }, wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(cityHook.result.current.data).toBeDefined())
+    expect(requests).toHaveLength(1)
+    expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+      fail_city_id: '1',
+    })
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'graph', 'resilience', cityParams],
+      }),
+    ).toBeDefined()
+
+    cityHook.rerender({ value: { fail_country: 'PL' } as NetworkResilienceParams })
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(Object.fromEntries(requests[1]!.searchParams)).toEqual({
+      fail_country: 'PL',
+    })
+
+    const idleHook = renderHook(
+      ({ value }: { value: NetworkResilienceParams }) =>
+        useNetworkResilience(value),
+      {
+        initialProps: {
+          value: {
+            fail_city_id: 1,
+            fail_route_id: 31,
+          } as NetworkResilienceParams,
+        },
+        wrapper: wrapperFor(client),
+      },
+    )
+    expect(idleHook.result.current.fetchStatus).toBe('idle')
+    idleHook.rerender({ value: {} as NetworkResilienceParams })
+    expect(idleHook.result.current.fetchStatus).toBe('idle')
+    idleHook.rerender({ value: { fail_route_id: 0 } as NetworkResilienceParams })
+    expect(idleHook.result.current.fetchStatus).toBe('idle')
+    idleHook.rerender({ value: { fail_country: 'pol' } as NetworkResilienceParams })
+    expect(idleHook.result.current.fetchStatus).toBe('idle')
+    expect(requests).toHaveLength(2)
+  })
+
+  it('propagates AbortSignal for graph paths and resilience queries', async () => {
+    const client = createClient()
+    const signals: AbortSignal[] = []
+    const waitForAbort = async (request: Request) => {
+      signals.push(request.signal)
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) {
+          resolve()
+          return
+        }
+        request.signal.addEventListener('abort', () => resolve(), {
+          once: true,
+        })
+      })
+      return HttpResponse.json(makePathSearchResponse())
+    }
+    server.use(
+      http.get('/api/infra/v1/network/graph/paths', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json(makePathSearchResponse())
+      }),
+      http.get('/api/infra/v1/network/graph/resilience', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json(makeResilienceResponse())
+      }),
+    )
+    const pathsHook = renderHook(
+      () =>
+        useNetworkGraphPaths({
+          from_city_id: 1,
+          to_city_id: 2,
+        }),
+      { wrapper: wrapperFor(client) },
+    )
+    const resilienceHook = renderHook(
+      () => useNetworkResilience({ fail_city_id: 1 }),
+      { wrapper: wrapperFor(client) },
+    )
+    await waitFor(() => expect(signals).toHaveLength(2))
+    pathsHook.unmount()
+    resilienceHook.unmount()
+    await waitFor(() => {
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+    })
+  })
+
 })
