@@ -200,7 +200,7 @@ jobs:
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
-        image: postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87
+        image: postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142
         env:
           POSTGRES_USER: rf
           POSTGRES_PASSWORD: rf_dev_password
@@ -215,7 +215,7 @@ jobs:
           --health-start-period 10s
       redis:
         # Same digest as docker-compose.yml and deploy/coolify.md.
-        image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - 6379:6379
         options: >-
@@ -371,7 +371,7 @@ jobs:
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
-        image: postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87
+        image: postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142
         env:
           POSTGRES_USER: rf
           POSTGRES_PASSWORD: rf_dev_password
@@ -551,7 +551,7 @@ jobs:
     services:
       postgres:
         # Same digest as docker-compose.yml and deploy/coolify.md.
-        image: postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87
+        image: postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142
         env:
           POSTGRES_USER: rf
           POSTGRES_PASSWORD: rf_dev_password
@@ -566,7 +566,7 @@ jobs:
           --health-start-period 10s
       redis:
         # Same digest as docker-compose.yml and deploy/coolify.md.
-        image: redis:8.10.2-alpine@sha256:9f8d2d789b9a1d1e3f283f979aa9cbf393373806472e1ccd460e2f9c869b833b
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
         ports:
           - 6379:6379
         options: >-

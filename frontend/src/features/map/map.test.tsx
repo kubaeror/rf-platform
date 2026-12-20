@@ -8741,21 +8741,31 @@ describe('Wave 7 enriched map layers', () => {
       <MapView {...props} coverageMetric="gigabit" />,
     )
     await waitForMap()
+    await waitFor(() => {
+      expect(mocks.map.setPaintProperty).toHaveBeenCalledWith(
+        LAYER_IDS.networkCoverageFill,
+        'fill-color',
+        expect.anything(),
+      )
+    })
     mocks.map.setPaintProperty.mockClear()
 
     rerender(<MapView {...props} coverageMetric="ftth" />)
     await waitFor(() => {
-      expect(mocks.map.setPaintProperty).toHaveBeenCalled()
+      const calls = mocks.map.setPaintProperty.mock.calls.filter(
+        ([layerId, property]) =>
+          layerId === LAYER_IDS.networkCoverageFill &&
+          property === 'fill-color',
+      )
+      expect(calls.length).toBeGreaterThan(0)
+      expect(JSON.stringify(calls.at(-1)?.[2])).toContain('ftth_pct')
     })
-    const call = mocks.map.setPaintProperty.mock.calls.find(
+    const calls = mocks.map.setPaintProperty.mock.calls.filter(
       ([layerId, property]) =>
         layerId === LAYER_IDS.networkCoverageFill &&
         property === 'fill-color',
     )
-    expect(call).toBeDefined()
-    const expression = JSON.stringify(call?.[2])
-    expect(expression).toContain('ftth_pct')
-    expect(expression).not.toContain('gigabit_pct')
+    expect(JSON.stringify(calls.at(-1)?.[2])).not.toContain('gigabit_pct')
     expect(mocks.sources[SOURCE_IDS.networkCoverage]?.setTiles).not.toHaveBeenCalled()
     expect(DEFAULT_COVERAGE_METRIC).toBe('gigabit')
     expect(COVERAGE_METRIC_LABELS.ftth).toContain('FTTH')

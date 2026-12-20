@@ -112,7 +112,7 @@ else
 fi
 [[ -s "$dump_file" ]] || fail "restore archive is empty"
 
-pg_client_image="postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87"
+pg_client_image="postgis/postgis:18-3.7@sha256:7ef5be7f9886f2e5d47862ab9beb1f69e773e72d0148efaf77354784ed532142"
 
 host_client_is_v18() {
   local binary="$1" version
