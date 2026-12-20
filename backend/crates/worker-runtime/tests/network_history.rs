@@ -1064,8 +1064,15 @@ async fn trend_points_aggregate_medians_units_and_latest_periods(pool: PgPool) {
                  ($1, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 1, 'percent', '2026-06-30', 'PREMISES', true),
                  ($2, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 2, 'percent', '2026-06-30', 'PREMISES', true),
                  ($4, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 999, 'percent', '2026-09-30', 'PREMISES', true),
+                 ($1, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 1000, 'percent', '2026-09-30', 'OUTDOOR', true),
+                 ($1, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 2000, 'percent', '2026-09-30', 'INDOOR', true),
+                 ($1, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 5000, 'percent', '2026-06-30', 'OUTDOOR', true),
                  ($1, 'ARCEP_COVERAGE', '5G', 'COVERAGE_PCT', 60, 'percent', '2026-09-30', 'OUTDOOR', true),
                  ($2, 'ARCEP_COVERAGE', '5G', 'COVERAGE_PCT', 80, 'percent', '2026-09-30', 'OUTDOOR', true),
+                 ($1, 'ARCEP_COVERAGE', '5G', 'COVERAGE_PCT', 999, 'percent', '2026-09-30', 'INDOOR', true),
+                 ($1, 'ARCEP_COVERAGE', 'GIGABIT', 'COVERAGE_PCT', 50, 'percent', '2026-09-30', 'OUTDOOR', true),
+                 ($1, 'ARCEP_COVERAGE', 'GIGABIT', 'COVERAGE_PCT', 5, 'percent', '2026-09-30', 'INDOOR', true),
+                 ($2, 'ARCEP_COVERAGE', 'GIGABIT', 'COVERAGE_PCT', 90, 'percent', '2026-09-30', 'PREMISES', true),
                  ($5, 'IT_AGCOM_COVERAGE', 'FTTH', 'COVERAGE_PCT', 99, 'percent', '2026-09-30', 'PREMISES', true)
              ",
         )
@@ -1212,13 +1219,23 @@ async fn trend_points_aggregate_medians_units_and_latest_periods(pool: PgPool) {
     let coverage_ftth = find("COVERAGE", "FR", "coverage_ftth_pct", "ARCEP_COVERAGE");
     assert_eq!(
         coverage_ftth.value, "20.0000",
-        "median of 10,20,100 LAU units"
+        "PREMISES preferred per LAU unit; OUTDOOR/INDOOR duplicates must not double-weight (median of 10,20,100)"
     );
     assert_eq!(coverage_ftth.unit, "percent_median_units");
     assert_eq!(coverage_ftth.period_date, "2026-09-30");
     let coverage_5g = find("COVERAGE", "FR", "coverage_5g_pct", "ARCEP_COVERAGE");
-    assert_eq!(coverage_5g.value, "70.0000");
+    assert_eq!(
+        coverage_5g.value, "70.0000",
+        "OUTDOOR preferred over INDOOR per LAU unit"
+    );
     assert_eq!(coverage_5g.unit, "percent_median_units");
+    let coverage_gigabit = find("COVERAGE", "FR", "coverage_gigabit_pct", "ARCEP_COVERAGE");
+    assert_eq!(
+        coverage_gigabit.value, "70.0000",
+        "OUTDOOR used when PREMISES missing; default PREMISES row; median of 50 and 90"
+    );
+    assert_eq!(coverage_gigabit.unit, "percent_median_units");
+    assert_eq!(coverage_gigabit.period_date, "2026-09-30");
     assert!(
         !points
             .iter()
@@ -1666,6 +1683,503 @@ async fn watchlist_alerts_filters_dedupe_wrong_owner_and_payload_contract(pool: 
         .await
         .unwrap();
     assert_eq!(watch2_user, user2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+#[allow(clippy::too_many_lines)]
+async fn freshness_alerts_follow_platform_staleness_and_source_gating(pool: PgPool) {
+    let user_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ('history-freshness-user', 'hash', 'user') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let watchdog_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs (
+             user_id, name, channel_type, target_endpoint, teryt_code
+         ) VALUES (
+             $1, 'Freshness watch', 'DISCORD_WEBHOOK',
+             'https://discord.com/api/webhooks/31/token', '1465'
+         ) RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let now = day(2026, 12, 20);
+    let old = now - chrono::Duration::hours(2);
+    let fresh = now - chrono::Duration::minutes(5);
+
+    // OLD_LAST_SUCCESS: sf.stale=false, sf.stale_after_secs NULL, source_catalog
+    // stale_after_secs=3600, last_success_at 2h old -> stale via COALESCE.
+    sqlx::query("UPDATE source_catalog SET stale_after_secs = 3600 WHERE key = 'OONI'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO source_freshness (
+             source_key, last_success_at, data_freshness, stale_after_secs, stale
+         ) VALUES ('OONI', $1, 'DAILY', NULL, false)
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = EXCLUDED.last_success_at,
+             stale = false,
+             stale_after_secs = NULL",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // NULL_LAST_SUCCESS: never succeeded, all stale flags/timers null -> stale
+    // through last_success_at IS NULL + default 86400 fallback.
+    sqlx::query("UPDATE source_catalog SET stale_after_secs = NULL WHERE key = 'ROUTEVIEWS'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO source_freshness (
+             source_key, last_success_at, data_freshness, stale_after_secs, stale
+         ) VALUES ('ROUTEVIEWS', NULL, 'WEEKLY', NULL, false)
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = NULL,
+             stale = false,
+             stale_after_secs = NULL",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // FRESH: sf.stale_after_secs populated (3600) and recent success -> fresh.
+    sqlx::query("UPDATE source_catalog SET stale_after_secs = 3600 WHERE key = 'WIKIDATA'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO source_freshness (
+             source_key, last_success_at, data_freshness, stale_after_secs, stale
+         ) VALUES ('WIKIDATA', $1, 'WEEKLY', 3600, false)
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = EXCLUDED.last_success_at,
+             stale = false,
+             stale_after_secs = 3600",
+    )
+    .bind(fresh)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // FRESH_VIA_CATALOG: sf.stale_after_secs NULL, source_catalog 3600, recent.
+    sqlx::query("UPDATE source_catalog SET stale_after_secs = 3600 WHERE key = 'WRI_AQUEDUCT'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO source_freshness (
+             source_key, last_success_at, data_freshness, stale_after_secs, stale
+         ) VALUES ('WRI_AQUEDUCT', $1, 'YEARLY', NULL, false)
+         ON CONFLICT (source_key) DO UPDATE SET
+             last_success_at = EXCLUDED.last_success_at,
+             stale = false,
+             stale_after_secs = NULL",
+    )
+    .bind(fresh)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // APPROVED CONSENT_OK: approved+enabled+consent_required=true WITH recorded
+    // evidence is gated in and alerts; old success via catalog timer -> alert.
+    sqlx::query(
+        "INSERT INTO source_catalog (
+             key, name, category, license, attribution, enabled, auth_mode,
+             key_free, terms_url, license_status, privacy_review,
+             data_freshness, refresh_interval_secs, daily_budget,
+             stale_after_secs, confidence, consent_required, consent_reference,
+             consent_date
+         ) VALUES (
+             'TEST_HISTORY_CONSENT_OK', 'Synthetic consent source',
+             'NETWORK_INFRA', 'Synthetic license', 'Synthetic attribution',
+             true, 'FREE_NO_KEY', true, 'https://example.test/terms',
+             'approved', 'Synthetic privacy review; no personal data.',
+             'DAILY', 3600, 1, 3600, 'MEDIUM', true, 'SYNTH-CONSENT-REF',
+             '2026-12-18'
+         )",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO source_freshness (
+             source_key, last_success_at, data_freshness, stale_after_secs, stale
+         ) VALUES ('TEST_HISTORY_CONSENT_OK', $1, 'DAILY', NULL, false)",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Disabled/pending/consent-pending sources must stay hidden even with old
+    // or null freshness state. (The source_catalog_consent_chk constraint makes
+    // approved+consent_required=true without evidence impossible; BAXTEL covers
+    // the pending consent-required case, and CONSENT_OK above proves valid
+    // recorded consent is admitted.)
+    sqlx::query(
+        "UPDATE source_catalog SET stale_after_secs = 3600 WHERE key = 'IT_AGCOM_COVERAGE'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for key in ["IT_AGCOM_COVERAGE", "OPEN_FIBRE_DATA", "BAXTEL"] {
+        sqlx::query(
+            "INSERT INTO source_freshness (
+                 source_key, last_success_at, data_freshness, stale_after_secs, stale
+             ) VALUES ($1, $2, 'DAILY', NULL, false)
+             ON CONFLICT (source_key) DO UPDATE SET
+                 last_success_at = EXCLUDED.last_success_at,
+                 stale = false,
+                 stale_after_secs = NULL",
+        )
+        .bind(key)
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    for source_key in [
+        "OONI",
+        "ROUTEVIEWS",
+        "WIKIDATA",
+        "WRI_AQUEDUCT",
+        "TEST_HISTORY_CONSENT_OK",
+        "IT_AGCOM_COVERAGE",
+        "OPEN_FIBRE_DATA",
+        "BAXTEL",
+    ] {
+        sqlx::query(
+            "INSERT INTO network_watchlist (
+                 user_id, watchdog_id, entity_type, entity_key, change_filter
+             ) VALUES ($1, $2, 'SOURCE', $3, 'FRESHNESS_STALE')",
+        )
+        .bind(user_id)
+        .bind(watchdog_id)
+        .bind(source_key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    run_history_snapshot(&pool, now, 730)
+        .await
+        .expect("freshness snapshot");
+    let alerts: Vec<(String, Value)> =
+        sqlx::query_as("SELECT entity_id, payload FROM alert_events ORDER BY entity_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let ids: Vec<&str> = alerts.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "source:OONI",
+            "source:ROUTEVIEWS",
+            "source:TEST_HISTORY_CONSENT_OK"
+        ],
+        "old/null last_success alerts; fresh, disabled, pending and consent-pending skipped"
+    );
+    for (id, payload) in &alerts {
+        assert_eq!(payload["trigger"], "FRESHNESS_STALE");
+        assert_eq!(payload["stale"], true);
+        assert_eq!(payload["source_key"], id.strip_prefix("source:").unwrap());
+    }
+    for hidden in [
+        "source:WIKIDATA",
+        "source:WRI_AQUEDUCT",
+        "source:IT_AGCOM_COVERAGE",
+        "source:OPEN_FIBRE_DATA",
+        "source:BAXTEL",
+    ] {
+        assert!(!ids.contains(&hidden), "{hidden} must not alert");
+    }
+    let ooni_stale: bool =
+        sqlx::query_scalar("SELECT stale FROM source_freshness WHERE source_key = 'OONI'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !ooni_stale,
+        "worker computes platform staleness without mutating source_freshness"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore]
+#[allow(clippy::too_many_lines)]
+async fn watchlist_canonical_keys_cover_outage_asn_city_ixp_and_restrict_coverage(pool: PgPool) {
+    let user_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash, role)
+         VALUES ('history-canonical-user', 'hash', 'user') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let watchdog_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO watchdogs (
+             user_id, name, channel_type, target_endpoint, teryt_code
+         ) VALUES (
+             $1, 'Canonical watch', 'DISCORD_WEBHOOK',
+             'https://discord.com/api/webhooks/32/token', '1465'
+         ) RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let city_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_cities (
+             country_code, city_key, name, normalized_name, location, source_key,
+             external_id, active
+         ) VALUES (
+             'PL', 'geonames:canon-city', 'Canon City', 'canon city',
+             ST_SetSRID(ST_MakePoint(21.0, 52.0), 4326)::geography,
+             'GEONAMES', 'geonames:canon-city', true
+         ) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let ixp_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_ixps (
+             source_key, external_id, name, city_id, country_code,
+             location_precision, status, active
+         ) VALUES (
+             'PEERINGDB', 'ixp:canon-1', 'Canon IXP', $1, 'PL', 'UNKNOWN',
+             'ACTIVE', true
+         ) RETURNING id",
+    )
+    .bind(city_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let asn_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_asns (
+             asn, name, normalized_name, country_code, source_key, active
+         ) VALUES (
+             64511, 'Canonical AS64511', 'canonical as64511', 'PL',
+             'ROUTEVIEWS', true
+         ) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let coverage_unit_id: i64 = sqlx::query_scalar(
+        "INSERT INTO network_coverage_units (
+             source_key, country_code, unit_code, unit_name, level, active
+         ) VALUES (
+             'ARCEP_COVERAGE', 'FR', 'FR-CANON-LAU-1', 'Unité Canon', 'LAU', true
+         ) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO network_coverage_stats (
+             unit_id, source_key, technology, metric, value, unit, period_date,
+             geography_type, active
+         ) VALUES (
+             $1, 'ARCEP_COVERAGE', 'FTTH', 'COVERAGE_PCT', 72.5, 'percent',
+             '2026-09-30', 'PREMISES', true
+         )",
+    )
+    .bind(coverage_unit_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let now = day(2026, 12, 20);
+    let created_at = now - chrono::Duration::hours(1);
+    let detected_at = now - chrono::Duration::hours(2);
+    let outage_asn: i64 = sqlx::query_scalar(
+        "INSERT INTO network_outage_events (
+             source_key, external_id, title, scope, asn, detected_at, active,
+             created_at
+         ) VALUES (
+             'CLOUDFLARE_RADAR', 'outage:canon-asn', 'Synthetic ASN outage',
+             'ASN', 64511, $1, true, $2
+         ) RETURNING id",
+    )
+    .bind(detected_at)
+    .bind(created_at)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let outage_orphan_asn: i64 = sqlx::query_scalar(
+        "INSERT INTO network_outage_events (
+             source_key, external_id, title, scope, asn, detected_at, active,
+             created_at
+         ) VALUES (
+             'CLOUDFLARE_RADAR', 'outage:canon-orphan-asn',
+             'Synthetic orphan ASN outage', 'ASN', 64599, $1, true, $2
+         ) RETURNING id",
+    )
+    .bind(detected_at)
+    .bind(created_at)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let outage_city_ixp: i64 = sqlx::query_scalar(
+        "INSERT INTO network_outage_events (
+             source_key, external_id, title, scope, country_code, city_id, ixp_id,
+             detected_at, active, created_at
+         ) VALUES (
+             'CLOUDFLARE_RADAR', 'outage:canon-city-ixp',
+             'Synthetic city/IXP outage', 'COUNTRY', 'PL', $1, $2, $3, true, $4
+         ) RETURNING id",
+    )
+    .bind(city_id)
+    .bind(ixp_id)
+    .bind(detected_at)
+    .bind(created_at)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let city_key = city_id.to_string();
+    let ixp_key = ixp_id.to_string();
+    let asn_key = asn_id.to_string();
+    let watchlist_specs = vec![
+        ("CITY", city_key.as_str(), "OUTAGE"),
+        ("CITY", "FR-CANON-LAU-1", "COVERAGE_CHANGED"),
+        ("COUNTRY", "FR", "COVERAGE_CHANGED"),
+        ("IXP", ixp_key.as_str(), "OUTAGE"),
+        ("IXP", ixp_key.as_str(), "ANY"),
+        ("ASN", asn_key.as_str(), "OUTAGE"),
+        ("ASN", "64511", "OUTAGE"),
+        ("COUNTRY", "PL", "OUTAGE"),
+    ];
+    for (entity_type, entity_key, filter) in watchlist_specs {
+        sqlx::query(
+            "INSERT INTO network_watchlist (
+                 user_id, watchdog_id, entity_type, entity_key, change_filter
+             ) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(user_id)
+        .bind(watchdog_id)
+        .bind(entity_type)
+        .bind(entity_key)
+        .bind(filter)
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("insert canonical watchlist {entity_type}/{entity_key}/{filter}: {error}")
+        });
+    }
+    let city_coverage_watchlist: i64 = sqlx::query_scalar(
+        "SELECT id FROM network_watchlist
+         WHERE entity_type = 'CITY' AND entity_key = 'FR-CANON-LAU-1'
+           AND change_filter = 'COVERAGE_CHANGED'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let legacy_asn_watchlist: i64 = sqlx::query_scalar(
+        "SELECT id FROM network_watchlist
+         WHERE entity_type = 'ASN' AND entity_key = '64511'
+           AND change_filter = 'OUTAGE'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    run_history_snapshot(&pool, now, 730)
+        .await
+        .expect("canonical watchlist snapshot");
+    #[derive(sqlx::FromRow)]
+    struct AlertRow {
+        entity_id: String,
+        payload: Value,
+    }
+    let alerts: Vec<AlertRow> = sqlx::query_as(
+        "SELECT entity_id, payload FROM alert_events ORDER BY entity_id, payload::text",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let find = |entity_id: &str, watchlist_type: &str, watchlist_key: &str| -> &AlertRow {
+        alerts
+            .iter()
+            .find(|alert| {
+                alert.entity_id == entity_id
+                    && alert.payload["watchlist_entity_type"] == watchlist_type
+                    && alert.payload["watchlist_entity_key"] == watchlist_key
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing alert {entity_id}/{watchlist_type}/{watchlist_key}: {:?}",
+                    alerts
+                        .iter()
+                        .map(|alert| format!(
+                            "{}:{}:{} filter={} trigger={}",
+                            alert.entity_id,
+                            alert.payload["watchlist_entity_type"],
+                            alert.payload["watchlist_entity_key"],
+                            alert.payload["filter"],
+                            alert.payload["trigger"]
+                        ))
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+
+    let asn_outage = find(&format!("outage:{outage_asn}"), "ASN", &asn_key);
+    assert_eq!(asn_outage.payload["filter"], "OUTAGE");
+    assert_eq!(asn_outage.payload["trigger"], "OUTAGE");
+    assert_eq!(asn_outage.payload["asn"], 64511);
+    assert_eq!(asn_outage.payload["asn_id"], asn_id);
+
+    let city_outage = find(&format!("outage:{outage_city_ixp}"), "CITY", &city_key);
+    assert_eq!(city_outage.payload["city_id"], city_id);
+    let ixp_outage = find(&format!("outage:{outage_city_ixp}"), "IXP", &ixp_key);
+    assert_eq!(ixp_outage.payload["ixp_id"], ixp_id);
+    let ixp_change = find(&format!("ixp:{ixp_id}"), "IXP", &ixp_key);
+    assert_eq!(ixp_change.payload["trigger"], "CHANGE");
+    assert_eq!(ixp_change.payload["entity_type"], "IXP");
+    let country_outage = find(&format!("outage:{outage_city_ixp}"), "COUNTRY", "PL");
+    assert_eq!(country_outage.payload["target_entity_type"], "COUNTRY");
+
+    let coverage_alert = find(
+        &format!("coverage_unit:{coverage_unit_id}"),
+        "COUNTRY",
+        "FR",
+    );
+    assert_eq!(coverage_alert.payload["filter"], "COVERAGE_CHANGED");
+    assert_eq!(coverage_alert.payload["entity_type"], "COVERAGE_UNIT");
+
+    assert_eq!(alerts.len(), 7, "canonical watchlist alert set");
+    assert!(
+        !alerts
+            .iter()
+            .any(|alert| alert.entity_id == format!("outage:{outage_orphan_asn}")),
+        "ASN outage without mapped active gated network_asns row must be skipped"
+    );
+    for prohibited in [city_coverage_watchlist, legacy_asn_watchlist] {
+        assert!(
+            !alerts
+                .iter()
+                .any(|alert| alert.payload["watchlist_id"] == prohibited),
+            "watchlist {prohibited} uses a non-canonical key and must not alert"
+        );
+    }
+    assert!(
+        alerts
+            .iter()
+            .filter(|alert| alert.entity_id == format!("outage:{outage_city_ixp}"))
+            .all(|alert| alert.payload["trigger"] == "OUTAGE"),
+        "country/city/ixp outage watchers all match the same outage safely"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

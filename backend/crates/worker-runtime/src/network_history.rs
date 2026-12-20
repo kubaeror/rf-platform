@@ -19,6 +19,14 @@
 //! Exact coordinates/geometry, contact data, and raw payloads are never stored
 //! in safe history JSON: location-bearing entities keep only
 //! `location_precision` and `has_location`.
+//!
+//! Watchlist keys are canonical per entity type: `ROUTE`/`CITY`/`IXP`/`ASN`
+//! use the domain table id text, `COUNTRY` uses the ISO2 country code, and
+//! `SOURCE` uses `source_catalog.key`. Coverage change alerts only target
+//! `COUNTRY` (LAU `unit_code` is not a canonical CITY id). Outage alerts map
+//! ASN/city/IXP ids to active gated canonical rows. Coverage medians select one
+//! `geography_type` per LAU unit (`PREMISES` > `OUTDOOR` > `INDOOR`) before
+//! taking the unweighted median.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -1182,6 +1190,7 @@ async fn collect_trend_points(
              SELECT s.unit_id, u.country_code::text AS country_code,
                     s.source_key::text AS source_key,
                     s.technology::text AS technology,
+                    s.geography_type::text AS geography_type,
                     s.value::float8 AS value, s.period_date
              FROM network_coverage_stats s
              JOIN network_coverage_units u ON u.id = s.unit_id
@@ -1198,18 +1207,41 @@ async fn collect_trend_points(
                     max(period_date) AS period_date
              FROM gated
              GROUP BY country_code, source_key, technology
+         ),
+         latest_rows AS (
+             SELECT g.unit_id, g.country_code, g.source_key, g.technology,
+                    g.period_date, g.value, g.geography_type
+             FROM gated g
+             JOIN latest l
+               ON l.country_code = g.country_code
+              AND l.source_key = g.source_key
+              AND l.technology = g.technology
+              AND l.period_date = g.period_date
+         ),
+         -- One value per LAU unit/source/technology/latest period:
+         -- PREMISES > OUTDOOR > INDOOR (deterministic, no unit double-count).
+         unit_values AS (
+             SELECT DISTINCT ON (
+                        unit_id, country_code, source_key, technology, period_date
+                    )
+                    unit_id, country_code, source_key, technology, period_date,
+                    value
+             FROM latest_rows
+             ORDER BY unit_id, country_code, source_key, technology, period_date,
+                      CASE geography_type
+                          WHEN 'PREMISES' THEN 0
+                          WHEN 'OUTDOOR' THEN 1
+                          WHEN 'INDOOR' THEN 2
+                          ELSE 3
+                      END,
+                      geography_type
          )
-         SELECT g.country_code, g.source_key, g.technology, l.period_date,
-                percentile_cont(0.5) WITHIN GROUP (ORDER BY g.value)::float8
+         SELECT country_code, source_key, technology, period_date,
+                percentile_cont(0.5) WITHIN GROUP (ORDER BY value)::float8
                     AS median_value
-         FROM gated g
-         JOIN latest l
-           ON l.country_code = g.country_code
-          AND l.source_key = g.source_key
-          AND l.technology = g.technology
-          AND l.period_date = g.period_date
-         GROUP BY g.country_code, g.source_key, g.technology, l.period_date
-         ORDER BY g.country_code, g.source_key, g.technology
+         FROM unit_values
+         GROUP BY country_code, source_key, technology, period_date
+         ORDER BY country_code, source_key, technology
          LIMIT $2",
     )
     .bind(gated)
@@ -1464,17 +1496,12 @@ fn change_kind_label_pl(change_kind: &str) -> &'static str {
 
 fn change_event_matches_watchlist(watchlist: &WatchlistRow, event: &NewChangeEvent) -> bool {
     let entity_matches = if event.entity_type == "COVERAGE_UNIT" {
-        match watchlist.entity_type.as_str() {
-            "COUNTRY" => {
-                event.full_state.get("country_code").and_then(Value::as_str)
-                    == Some(watchlist.entity_key.as_str())
-            }
-            "CITY" => {
-                event.full_state.get("unit_code").and_then(Value::as_str)
-                    == Some(watchlist.entity_key.as_str())
-            }
-            _ => false,
-        }
+        // Canonical coverage watchlists are COUNTRY + ISO2 country_code;
+        // LAU unit_code is not a canonical CITY id, so CITY coverage alerts
+        // are intentionally unsupported.
+        watchlist.entity_type == "COUNTRY"
+            && event.full_state.get("country_code").and_then(Value::as_str)
+                == Some(watchlist.entity_key.as_str())
     } else {
         watchlist.entity_type == event.entity_type && watchlist.entity_key == event.entity_key
     };
@@ -1626,6 +1653,11 @@ struct OutageAlertRow {
     country_code: Option<String>,
     asn: Option<i64>,
     detected_at: Option<DateTime<Utc>>,
+    city_id: Option<i64>,
+    ixp_id: Option<i64>,
+    city_canonical_id: Option<i64>,
+    ixp_canonical_id: Option<i64>,
+    asn_canonical_id: Option<i64>,
 }
 
 async fn process_outage_alerts(
@@ -1646,14 +1678,24 @@ async fn process_outage_alerts(
     let cutoff = outage_cutoff(conn, now).await?;
     let snapshot_date = now.date_naive();
     let rows: Vec<OutageAlertRow> = sqlx::query_as(
-        "SELECT id, source_key::text, scope::text,
-                country_code::text AS country_code, asn, detected_at
-         FROM network_outage_events
-         WHERE active
-           AND created_at > $1
-           AND created_at <= $2
-           AND source_key = ANY($3)
-         ORDER BY id
+        "SELECT o.id, o.source_key::text, o.scope::text,
+                o.country_code::text AS country_code, o.asn, o.detected_at,
+                o.city_id, o.ixp_id,
+                c.id AS city_canonical_id,
+                i.id AS ixp_canonical_id,
+                a.id AS asn_canonical_id
+         FROM network_outage_events o
+         LEFT JOIN network_cities c
+           ON c.id = o.city_id AND c.active AND c.source_key = ANY($3)
+         LEFT JOIN network_ixps i
+           ON i.id = o.ixp_id AND i.active AND i.source_key = ANY($3)
+         LEFT JOIN network_asns a
+           ON a.asn = o.asn AND a.active AND a.source_key = ANY($3)
+         WHERE o.active
+           AND o.created_at > $1
+           AND o.created_at <= $2
+           AND o.source_key = ANY($3)
+         ORDER BY o.id
          LIMIT $4",
     )
     .bind(cutoff)
@@ -1671,31 +1713,46 @@ async fn process_outage_alerts(
         if !gated_set.contains(&row.source_key) {
             continue;
         }
-        let target = match row.scope.as_str() {
-            "COUNTRY" => row
+        let mut targets: Vec<(&'static str, String)> = Vec::new();
+        if row.scope == "COUNTRY"
+            && let Some(country_code) = row
                 .country_code
                 .as_deref()
                 .filter(|value| !value.is_empty())
-                .map(|value| ("COUNTRY", value.to_string())),
-            "ASN" => row.asn.map(|value| ("ASN", value.to_string())),
-            _ => None,
-        };
-        let Some((target_type, target_key)) = target else {
+        {
+            targets.push(("COUNTRY", country_code.to_string()));
+        }
+        if row.scope == "ASN"
+            && let Some(asn_id) = row.asn_canonical_id
+        {
+            targets.push(("ASN", asn_id.to_string()));
+        }
+        if let Some(city_id) = row.city_canonical_id {
+            targets.push(("CITY", city_id.to_string()));
+        }
+        if let Some(ixp_id) = row.ixp_canonical_id {
+            targets.push(("IXP", ixp_id.to_string()));
+        }
+        if targets.is_empty() {
             continue;
-        };
+        }
         let alert_entity_id = format!("outage:{}", row.id);
         for watchlist in &relevant {
             if alerts_inserted >= MAX_ALERTS_PER_RUN {
                 break;
             }
-            if watchlist.entity_type != target_type || watchlist.entity_key != target_key {
+            let Some((target_type, target_key)) = targets.iter().find(|(entity_type, key)| {
+                watchlist.entity_type == *entity_type && watchlist.entity_key == *key
+            }) else {
                 continue;
-            }
+            };
             let title = "Nowe zdarzenie awaryjne w sieci".to_string();
-            let label = if target_type == "COUNTRY" {
-                "kraju"
-            } else {
-                "ASN"
+            let label = match *target_type {
+                "COUNTRY" => "kraju",
+                "ASN" => "ASN",
+                "CITY" => "miasta",
+                "IXP" => "IXP",
+                _ => "obiektu",
             };
             let body = format!(
                 "Wykryto nowe zdarzenie awaryjne dla {label} {target_key} w dniu {snapshot_date}."
@@ -1708,6 +1765,13 @@ async fn process_outage_alerts(
                 "scope": row.scope,
                 "country_code": row.country_code,
                 "asn": row.asn,
+                "asn_id": row.asn_canonical_id,
+                "city_id": row.city_id,
+                "ixp_id": row.ixp_id,
+                "target_entity_type": target_type,
+                "target_entity_key": target_key,
+                "watchlist_entity_type": watchlist.entity_type,
+                "watchlist_entity_key": watchlist.entity_key,
                 "source_key": row.source_key,
                 "detected_at": row.detected_at.map(|value| value.to_rfc3339()),
                 "snapshot_date": snapshot_date.to_string(),
@@ -1748,23 +1812,24 @@ async fn process_freshness_alerts(
         return Ok(());
     }
     let snapshot_date = now.date_naive();
+    // `gated` already applies the canonical approved + enabled + consent gate
+    // from GATED_SOURCE_SQL. Staleness matches the platform definition used by
+    // the source list: stale flag OR never succeeded OR last success older than
+    // COALESCE(freshness timer, catalog timer, 86400s).
     let stale_sources: Vec<String> = sqlx::query_scalar(
-        "SELECT sf.source_key::text
-         FROM source_freshness sf
-         JOIN source_catalog sc ON sc.key = sf.source_key
-         WHERE sf.source_key = ANY($1)
-           AND sc.enabled
-           AND sc.license_status = 'approved'
-           AND (NOT sc.consent_required
-                OR (sc.consent_reference IS NOT NULL
-                    AND btrim(sc.consent_reference) <> ''
-                    AND sc.consent_date IS NOT NULL))
-           AND (sf.stale
-                OR (sf.stale_after_secs IS NOT NULL
-                    AND sf.last_success_at IS NOT NULL
-                    AND sf.last_success_at
-                        < $2 - make_interval(secs => sf.stale_after_secs::double precision)))
-         ORDER BY sf.source_key
+        "SELECT sc.key::text
+         FROM source_catalog sc
+         LEFT JOIN source_freshness sf ON sf.source_key = sc.key
+         WHERE sc.key = ANY($1)
+           AND (COALESCE(sf.stale, false)
+                OR sf.last_success_at IS NULL
+                OR sf.last_success_at
+                    < $2 - make_interval(
+                        secs => COALESCE(
+                            sf.stale_after_secs, sc.stale_after_secs, 86400
+                        )::double precision
+                    ))
+         ORDER BY sc.key
          LIMIT $3",
     )
     .bind(gated)
