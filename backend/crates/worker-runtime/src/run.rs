@@ -46,6 +46,7 @@ pub enum WorkerSource {
     OpenCellId,
     GeonamesCities,
     PeeringDb,
+    CloudflareRadar,
     WorldBankBandwidth,
 }
 
@@ -84,6 +85,7 @@ impl WorkerSource {
             Self::OpenCellId => "opencellid",
             Self::GeonamesCities => "geonames-cities-europe",
             Self::PeeringDb => "c13-peeringdb",
+            Self::CloudflareRadar => "cloudflare-radar",
             Self::WorldBankBandwidth => "worldbank-bandwidth",
         }
     }
@@ -122,6 +124,7 @@ impl WorkerSource {
             Self::OpenCellId => "OPENCELLID",
             Self::GeonamesCities => "GEONAMES",
             Self::PeeringDb => "PEERINGDB",
+            Self::CloudflareRadar => "CLOUDFLARE_RADAR",
             Self::WorldBankBandwidth => "WORLD_BANK_BANDWIDTH",
         }
     }
@@ -159,6 +162,7 @@ impl WorkerSource {
             Self::OpenCellId => Duration::from_secs(86_400),
             Self::GeonamesCities => Duration::from_secs(604_800),
             Self::PeeringDb => Duration::from_secs(86_400),
+            Self::CloudflareRadar => Duration::from_secs(86_400),
             Self::WorldBankBandwidth => Duration::from_secs(604_800),
         }
     }
@@ -189,6 +193,7 @@ impl WorkerSource {
             | Self::OpenCellId
             | Self::GeonamesCities
             | Self::PeeringDb
+            | Self::CloudflareRadar
             | Self::WorldBankBandwidth => Duration::from_secs(3_600),
             Self::UkeDab | Self::UkeDvb => Duration::from_secs(86_400),
             _ => self.interval(),
@@ -308,6 +313,7 @@ async fn run_inner(
         source,
         WorkerSource::OsmNetworkRoutes
             | WorkerSource::EmodnetCables
+            | WorkerSource::CloudflareRadar
             | WorkerSource::WorldBankBandwidth
     );
     if !gated_inside_worker {
@@ -389,6 +395,7 @@ async fn run_inner(
             WorkerSource::OpenCellId => crate::sources::opencellid::run(pool, &policy).await,
             WorkerSource::GeonamesCities => crate::sources::geonames::run(pool, &policy).await,
             WorkerSource::PeeringDb => crate::sources::peeringdb::run(pool, &policy).await,
+            WorkerSource::CloudflareRadar => crate::cloudflare_radar::run(pool, &policy).await,
             WorkerSource::WorldBankBandwidth => {
                 crate::sources::worldbank_bandwidth::run(pool, &policy).await
             }

@@ -4,6 +4,7 @@ pub mod brandmeister_talkgroups;
 pub mod bts_matcher;
 pub(crate) mod cable_common;
 pub mod celestrak;
+pub use crate::cloudflare_radar;
 pub mod emodnet_bathymetry;
 pub mod emodnet_cables;
 pub mod emodnet_ha;

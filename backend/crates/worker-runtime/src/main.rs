@@ -106,6 +106,7 @@ fn parse_source(raw: &str) -> Result<WorkerSource> {
         "opencellid" => Ok(WorkerSource::OpenCellId),
         "geonames-cities-europe" => Ok(WorkerSource::GeonamesCities),
         "c13-peeringdb" => Ok(WorkerSource::PeeringDb),
+        "cloudflare-radar" => Ok(WorkerSource::CloudflareRadar),
         "worldbank-bandwidth" => Ok(WorkerSource::WorldBankBandwidth),
         other => anyhow::bail!("unsupported WORKER_SOURCE {other:?}"),
     }
@@ -278,6 +279,17 @@ mod tests {
         assert_eq!(source, WorkerSource::PeeringDb);
         assert_eq!(source.worker_name(), "c13-peeringdb");
         assert_eq!(source.source_key(), "PEERINGDB");
+        assert_eq!(source.interval().as_secs(), 86_400);
+        assert_eq!(source.retry_interval().as_secs(), 3_600);
+    }
+
+    #[test]
+    fn cloudflare_radar_cli_name_maps_to_the_worker_and_source() {
+        let source =
+            parse_source(" CLOUDFLARE-RADAR ").expect("cloudflare-radar is a known source");
+        assert_eq!(source, WorkerSource::CloudflareRadar);
+        assert_eq!(source.worker_name(), "cloudflare-radar");
+        assert_eq!(source.source_key(), "CLOUDFLARE_RADAR");
         assert_eq!(source.interval().as_secs(), 86_400);
         assert_eq!(source.retry_interval().as_secs(), 3_600);
     }

@@ -1,6 +1,9 @@
+pub mod cloudflare_radar;
 pub mod heartbeat;
 pub mod manual;
 pub mod network_geo;
+pub mod network_ixp_traffic_import;
+pub mod network_ooni_import;
 pub mod network_perf;
 pub mod network_refs;
 pub mod network_routes;

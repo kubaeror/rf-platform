@@ -33,6 +33,14 @@ path = "src/bin/network_performance_import.rs"
 name = "network-bandwidth-import"
 path = "src/bin/network_bandwidth_import.rs"
 
+[[bin]]
+name = "network-ixp-traffic-import"
+path = "src/bin/network_ixp_traffic_import.rs"
+
+[[bin]]
+name = "network-ooni-import"
+path = "src/bin/network_ooni_import.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 blob-store = { path = "../blob-store" }

@@ -1,0 +1,45 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": {
+    "series": [
+      {
+        "scope": "COUNTRY",
+        "entity_code": "PL",
+        "metric": "TRAFFIC_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 1.42,
+        "unit": "index"
+      },
+      {
+        "scope": "COUNTRY",
+        "entity_code": "DE",
+        "metric": "TRAFFIC_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 0.95,
+        "unit": "index"
+      },
+      {
+        "scope": "COUNTRY",
+        "entity_code": "US",
+        "metric": "TRAFFIC_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 1.1,
+        "unit": "index"
+      },
+      {
+        "scope": "ASN",
+        "entity_code": "64500",
+        "metric": "TRAFFIC_INDEX",
+        "period_start": "2026-12-18T00:00:00Z",
+        "period_end": "2026-12-19T00:00:00Z",
+        "value": 1.25,
+        "unit": "index"
+      }
+    ]
+  }
+}
