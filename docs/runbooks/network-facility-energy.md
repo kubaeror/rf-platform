@@ -108,11 +108,14 @@ Walidacja i bramka:
 Przykłady (syntetyczne; owner `DATABASE_URL`):
 
 ```bash
-# energia: FACILITY_ENERGY_PUBLIC jest pending+disabled — DB-backed dry-run
-# zwróci source gate blocked. Waliduj plik bez bazy (DB-free; bez DATABASE_URL,
-# np. env -u DATABASE_URL, bo CLI ładuje .env), a zapis/import uruchom dopiero
-# po przyszłym włączeniu źródła (approved+enabled+consent_reference/date).
-env -u DATABASE_URL network-facility-context-import \
+# energia: FACILITY_ENERGY_PUBLIC jest pending+disabled — z ustawionym niepustym
+# DATABASE_URL (także z .env) dry-run z bazą zwraca `source gate blocked:
+# FACILITY_ENERGY_PUBLIC`. Puste DATABASE_URL= (nie `env -u`, które dotenvy
+# ponownie uzupełni z .env!) wybiera DB-free dry-run: waliduje kontrakt CLI,
+# parę kind/source i parser wiersza, bez bramki źródła i bez rozwiązywania
+# obiektów w bazie. Zapis/import uruchom dopiero po przyszłym włączeniu źródła
+# (approved+enabled+consent_reference/consent_date, np. w kontenerze bez .env).
+DATABASE_URL= network-facility-context-import \
   --kind energy --source FACILITY_ENERGY_PUBLIC --format csv \
   --file test-energy.csv --dataset-name facility-energy-test --dry-run
 
