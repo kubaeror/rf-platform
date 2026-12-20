@@ -84,17 +84,24 @@ export function LandingsList() {
     normalize: (next) => next.trim().slice(0, 120),
   })
 
-  const params = useMemo(
-    () => ({
+  const params = useMemo(() => {
+    // The API filters Europe rows by `country_code` (`country`) and external
+    // rows by `external_country_code` (`external_country`). External rows have
+    // `country_code = NULL`, so non-Europe scopes route the country input to
+    // `external_country`; sending both would AND two mutually exclusive codes.
+    const usesExternalCountry = scope === 'EXTERNAL' || scope === 'ALL'
+    return {
       scope,
-      country: value.country ?? undefined,
+      country: usesExternalCountry ? undefined : (value.country ?? undefined),
+      external_country: usesExternalCountry
+        ? (value.country ?? undefined)
+        : undefined,
       status: value.status ?? undefined,
       q: value.q ?? undefined,
       limit: NETWORK_PAGE_SIZE,
       offset: (value.page - 1) * NETWORK_PAGE_SIZE,
-    }),
-    [scope, value.country, value.page, value.q, value.status],
-  )
+    }
+  }, [scope, value.country, value.page, value.q, value.status])
 
   const {
     data,

@@ -282,7 +282,7 @@ function ConnectionListSection({
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             <Link
               to={`/network?tab=routes&route=${connection.route_id}`}
-              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50 break-words"
+              className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50 break-words"
             >
               {connection.route_name}
             </Link>
@@ -303,7 +303,7 @@ function ConnectionListSection({
                 {connection.other_city_id !== null ? (
                   <Link
                     to={`/network?city=${connection.other_city_id}`}
-                    className="text-primary underline underline-offset-4"
+                    className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50"
                   >
                     {connection.other_city_name}
                   </Link>

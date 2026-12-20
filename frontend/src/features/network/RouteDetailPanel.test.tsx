@@ -197,9 +197,11 @@ describe('RouteDetailPanel', () => {
     expect(screen.getByText('United States')).toBeInTheDocument()
     expect(screen.getByText(LANDING_PRECISION_NOTE)).toBeInTheDocument()
 
-    expect(
-      screen.getAllByRole('link', { name: 'Warszawa' })[0],
-    ).toHaveAttribute('href', '/network?city=1')
+    const cityLink = screen.getAllByRole('link', { name: 'Warszawa' })[0]
+    expect(cityLink).toHaveAttribute('href', '/network?city=1')
+    expect(cityLink?.className).toContain('pointer-coarse:min-h-11')
+    expect(cityLink?.className).toContain('pointer-coarse:min-w-11')
+    expect(cityLink?.className).toContain('pointer-coarse:items-center')
     const terms = screen.getByRole('link', {
       name: 'Warunki użycia źródła',
     })

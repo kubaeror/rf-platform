@@ -60,7 +60,7 @@ function CityLink({ id, name }: { id: number | null; name: string | null }) {
   return (
     <Link
       to={`/network?city=${id}`}
-      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center font-medium text-primary underline underline-offset-4 outline-none hover:text-primary/80 focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       {name ?? `Miasto #${id}`}
     </Link>

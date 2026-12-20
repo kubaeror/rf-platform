@@ -149,6 +149,49 @@ describe('LandingsList', () => {
     expect(await screen.findByText('Test External Landing')).toBeInTheDocument()
   })
 
+  it('maps the country filter to external_country for external and all scopes', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(
+      <>
+        <LandingsList />
+        <LocationProbe />
+      </>,
+      { route: '/network?tab=landings&country=US' },
+    )
+    await screen.findAllByTestId('network-landing-row')
+
+    await waitFor(() => {
+      const request = landingRequests.at(-1)
+      expect(request?.searchParams.get('scope')).toBe('EUROPE')
+      expect(request?.searchParams.get('country')).toBe('US')
+      expect(request?.searchParams.get('external_country')).toBeNull()
+    })
+
+    await selectOption(
+      user,
+      'Filtr zakresu punktów lądowania',
+      'Poza Europą',
+    )
+    await waitFor(() => {
+      const request = landingRequests.at(-1)
+      expect(request?.searchParams.get('scope')).toBe('EXTERNAL')
+      expect(request?.searchParams.get('external_country')).toBe('US')
+      expect(request?.searchParams.get('country')).toBeNull()
+    })
+
+    await selectOption(
+      user,
+      'Filtr zakresu punktów lądowania',
+      'Wszystkie',
+    )
+    await waitFor(() => {
+      const request = landingRequests.at(-1)
+      expect(request?.searchParams.get('scope')).toBe('ALL')
+      expect(request?.searchParams.get('external_country')).toBe('US')
+      expect(request?.searchParams.get('country')).toBeNull()
+    })
+  })
+
   it('writes country, status and search filters to the URL and request and paginates', async () => {
     const user = userEvent.setup()
     server.use(landingsHandler({ EUROPE: [makeLanding()] }, 120))

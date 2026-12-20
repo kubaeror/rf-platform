@@ -254,6 +254,11 @@ describe('CityDetailPanel', () => {
     expect(
       screen.getByRole('link', { name: 'TEST-CABLE-1' }),
     ).toHaveAttribute('href', '/network?tab=routes&route=31')
+    const otherCityLink = screen.getByRole('link', { name: 'Kraków' })
+    expect(otherCityLink).toHaveAttribute('href', '/network?city=2')
+    expect(otherCityLink.className).toContain('pointer-coarse:min-h-11')
+    expect(otherCityLink.className).toContain('pointer-coarse:min-w-11')
+    expect(otherCityLink.className).toContain('pointer-coarse:items-center')
     expect(screen.queryByText('SUBMARINE_CABLE')).not.toBeInTheDocument()
     expect(screen.queryByText('UNDER_CONSTRUCTION')).not.toBeInTheDocument()
   })
