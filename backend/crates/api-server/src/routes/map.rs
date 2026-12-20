@@ -280,7 +280,9 @@ fn parse_category(layer: TileLayer, value: Option<String>) -> Result<Option<Stri
         TileLayer::NetworkCities
         | TileLayer::NetworkCityBoundaries
         | TileLayer::NetworkFacilities
-        | TileLayer::NetworkIxps => {
+        | TileLayer::NetworkIxps
+        | TileLayer::NetworkRoutes
+        | TileLayer::NetworkLandingPoints => {
             if category.is_some() {
                 return Err(ApiError::bad_request(format!(
                     "category is not supported for {} tiles",
@@ -345,7 +347,9 @@ fn parse_source(layer: TileLayer, value: Option<String>) -> Result<Option<String
         TileLayer::NetworkCities
         | TileLayer::NetworkCityBoundaries
         | TileLayer::NetworkFacilities
-        | TileLayer::NetworkIxps => {
+        | TileLayer::NetworkIxps
+        | TileLayer::NetworkRoutes
+        | TileLayer::NetworkLandingPoints => {
             if source.is_some() {
                 return Err(ApiError::bad_request(format!(
                     "source is not supported for {} tiles",

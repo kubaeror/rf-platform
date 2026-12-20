@@ -35,6 +35,11 @@ pub const NETWORK_CITY_BOUNDARIES_MIN_ZOOM: u32 = 5;
 pub const NETWORK_FACILITIES_MIN_ZOOM: u32 = 5;
 pub const NETWORK_IXPS_MIN_ZOOM: u32 = 4;
 
+/// Wave 7 network backbone routes and landing points are current-only and
+/// zoom-gated.
+pub const NETWORK_ROUTES_MIN_ZOOM: u32 = 2;
+pub const NETWORK_LANDING_POINTS_MIN_ZOOM: u32 = 4;
+
 /// A supported vector-tile layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileLayer {
@@ -71,6 +76,8 @@ pub enum TileLayer {
     NetworkCityBoundaries,
     NetworkFacilities,
     NetworkIxps,
+    NetworkRoutes,
+    NetworkLandingPoints,
 }
 
 impl TileLayer {
@@ -109,6 +116,8 @@ impl TileLayer {
             Self::NetworkCityBoundaries => "network_city_boundaries",
             Self::NetworkFacilities => "network_facilities",
             Self::NetworkIxps => "network_ixps",
+            Self::NetworkRoutes => "network_routes",
+            Self::NetworkLandingPoints => "network_landing_points",
         }
     }
 
@@ -155,6 +164,8 @@ impl TileLayer {
                     | Self::NetworkCityBoundaries
                     | Self::NetworkFacilities
                     | Self::NetworkIxps
+                    | Self::NetworkRoutes
+                    | Self::NetworkLandingPoints
             )
     }
 
@@ -194,6 +205,8 @@ impl TileLayer {
             "network_city_boundaries" => Some(Self::NetworkCityBoundaries),
             "network_facilities" => Some(Self::NetworkFacilities),
             "network_ixps" => Some(Self::NetworkIxps),
+            "network_routes" => Some(Self::NetworkRoutes),
+            "network_landing_points" => Some(Self::NetworkLandingPoints),
             _ => None,
         }
     }
@@ -301,6 +314,8 @@ pub async fn tile(
         (TileLayer::NetworkCityBoundaries, false) => CURRENT_NETWORK_CITY_BOUNDARIES_SQL,
         (TileLayer::NetworkFacilities, false) => CURRENT_NETWORK_FACILITIES_SQL,
         (TileLayer::NetworkIxps, false) => CURRENT_NETWORK_IXPS_SQL,
+        (TileLayer::NetworkRoutes, false) => CURRENT_NETWORK_ROUTES_SQL,
+        (TileLayer::NetworkLandingPoints, false) => CURRENT_NETWORK_LANDING_POINTS_SQL,
         (TileLayer::SatellitePositions, false) => {
             unreachable!("satellite_positions is handled before the SQL match")
         }
@@ -341,7 +356,9 @@ pub async fn tile(
             | TileLayer::NetworkCities
             | TileLayer::NetworkCityBoundaries
             | TileLayer::NetworkFacilities
-            | TileLayer::NetworkIxps,
+            | TileLayer::NetworkIxps
+            | TileLayer::NetworkRoutes
+            | TileLayer::NetworkLandingPoints,
             true,
         ) => {
             return Err(ApiError::bad_request(
@@ -365,6 +382,8 @@ pub async fn tile(
         TileLayer::NetworkCityBoundaries => coords.z < NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
         TileLayer::NetworkFacilities => coords.z < NETWORK_FACILITIES_MIN_ZOOM,
         TileLayer::NetworkIxps => coords.z < NETWORK_IXPS_MIN_ZOOM,
+        TileLayer::NetworkRoutes => coords.z < NETWORK_ROUTES_MIN_ZOOM,
+        TileLayer::NetworkLandingPoints => coords.z < NETWORK_LANDING_POINTS_MIN_ZOOM,
         _ => false,
     };
     if network_below_min_zoom {
@@ -1710,6 +1729,72 @@ const CURRENT_NETWORK_IXPS_SQL: &str = tile_sql!(
         LIMIT 1000 \
     ) \
     SELECT ST_AsMVT(features.*, 'network_ixps', 4096, 'geom') FROM features"
+);
+
+// Wave 7 backbone routes are current-only and source-gated on both the route
+// parent and the segment source. Only active routes/segments intersecting the
+// tile render; owners is the semicolon-joined public operator array (DB check
+// rejects e-mail addresses) and no raw/contact fields are selected. Low-zoom
+// geometry is simplified without mutating the stored segment.
+const CURRENT_NETWORK_ROUTES_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT r.id AS route_id, s.id AS segment_id, r.name, r.route_type, \
+               r.status, r.cross_border, s.is_approximate, s.geometry_kind, \
+               s.confidence, array_to_string(r.owners, '; ') AS owners, \
+               r.capacity_gbps, r.fiber_pairs, \
+               ST_AsMVTGeom( \
+                   ST_Transform( \
+                       ST_SimplifyPreserveTopology( \
+                           s.geom, \
+                           CASE WHEN bounds.z <= 5 THEN 0.05::double precision \
+                                WHEN bounds.z <= 8 THEN 0.01::double precision \
+                                ELSE 0.002::double precision END \
+                       ), \
+                       3857 \
+                   ), \
+                   bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_route_segments s \
+        JOIN network_routes r ON r.id = s.route_id AND r.active \
+        JOIN source_catalog sc ON sc.key = r.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        JOIN source_catalog ssc ON ssc.key = s.source_key \
+         AND ssc.enabled AND ssc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE s.active \
+          AND ST_Intersects(s.geom, bounds.geom4326) \
+        ORDER BY r.id, s.id \
+        LIMIT 5000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_routes', 4096, 'geom') FROM features"
+);
+
+// Wave 7 landing points are current-only and source-gated. Only active rows
+// with a published location render. External landings keep scope='EXTERNAL'
+// and external_country_code with country_code NULL so the client can mark them
+// as outside Europe; city/unknown precision rows have no location and are
+// therefore omitted.
+const CURRENT_NETWORK_LANDING_POINTS_SQL: &str = tile_sql!(
+    "features AS ( \
+        SELECT lp.id AS landing_id, lp.name, lp.scope, \
+               lp.country_code::text AS country_code, \
+               lp.external_country_code::text AS external_country_code, \
+               lp.city_name, lp.location_precision, lp.status, \
+               ST_AsMVTGeom( \
+                   ST_Transform(lp.location::geometry, 3857), \
+                   bounds.geom, 4096, 64, true \
+               ) AS geom \
+        FROM network_landing_points lp \
+        JOIN source_catalog sc ON sc.key = lp.source_key \
+         AND sc.enabled AND sc.license_status = 'approved' \
+        CROSS JOIN bounds \
+        WHERE lp.active \
+          AND lp.location IS NOT NULL \
+          AND ST_Intersects(lp.location::geometry, bounds.geom4326) \
+        ORDER BY lp.id \
+        LIMIT 2000 \
+    ) \
+    SELECT ST_AsMVT(features.*, 'network_landing_points', 4096, 'geom') FROM features"
 );
 
 fn query_error(layer: TileLayer, error: sqlx::Error) -> ApiError {
