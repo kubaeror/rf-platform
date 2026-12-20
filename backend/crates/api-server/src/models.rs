@@ -4830,3 +4830,74 @@ pub struct CityConnectivityResponse {
     pub city_id: i64,
     pub routes: Vec<CityRouteConnection>,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct NetworkBackboneAnalyticsQuery {
+    pub country: Option<String>,
+    pub route_type: Option<String>,
+    pub status: Option<String>,
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NetworkBackboneAnalyticsResponse {
+    pub generated_at: DateTime<Utc>,
+    pub gated: bool,
+    pub totals: BackboneTotals,
+    pub known_length_km: Option<f64>,
+    pub by_country: Vec<BackboneCountryStats>,
+    pub by_status: Vec<BackboneStatusStats>,
+    pub by_type: Vec<BackboneTypeStats>,
+    pub top_owners: Vec<BackboneOwnerStats>,
+    pub by_source: Vec<BackboneSourceStats>,
+    pub freshness: Vec<NetworkSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct BackboneTotals {
+    pub routes: i64,
+    pub active_routes: i64,
+    pub cross_border_routes: i64,
+    pub submarine_cables: i64,
+    pub terrestrial_fiber: i64,
+    pub landing_points: i64,
+    pub segments: i64,
+    pub approximate_segments: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneCountryStats {
+    pub country_code: String,
+    pub country_name_pl: String,
+    pub routes: i64,
+    pub submarine_cables: i64,
+    pub cross_border_routes: i64,
+    pub landings: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneStatusStats {
+    pub status: String,
+    pub routes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneTypeStats {
+    pub route_type: String,
+    pub routes: i64,
+    pub known_length_km: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct BackboneOwnerStats {
+    pub owner: String,
+    pub routes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackboneSourceStats {
+    pub source_key: String,
+    pub routes: i64,
+    pub landings: i64,
+    pub data_available: bool,
+}
