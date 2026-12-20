@@ -601,3 +601,88 @@ describe('route and landing layer attributions', () => {
     ).toBeInTheDocument()
   })
 })
+
+
+describe('Wave 7 enriched network layer attributions', () => {
+  it('adds only active enriched-layer sources with licences, links and no restricted sources', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<MapAttributionsButton />, {
+      mapUi: { asOf: null, filters: {} },
+    })
+    await user.click(screen.getByRole('button', { name: 'Atrybucje' }))
+    const panel = screen.getByTestId('map-attributions-panel')
+
+    // Inactive layers keep their sources out of the panel.
+    expect(panel).not.toHaveTextContent('Cloudflare Radar')
+    expect(panel).not.toHaveTextContent('ARCEP')
+
+    act(() => {
+      getRenderedMapUi().setFilters({
+        showNetworkPerformance: true,
+        showNetworkCoverage: true,
+        showNetworkAsnPresence: true,
+        showNetworkOutageEvents: true,
+        showPathHighlight: true,
+        showNetworkFacilities: true,
+        showFiberRoutes: true,
+        showSubmarineCables: true,
+        showSubmarineLandings: true,
+      })
+    })
+
+    await waitFor(() => {
+      expect(panel).toHaveTextContent('Cloudflare Radar')
+    })
+    const text = panel.textContent ?? ''
+    for (const expected of [
+      'RouteViews',
+      'CC BY 4.0',
+      'Cloudflare Radar',
+      'CC BY-NC 4.0',
+      'OONI',
+      'CC BY-NC-SA 4.0',
+      'PCH IXP Directory',
+      'CC BY-NC-SA 3.0',
+      'ARCEP',
+      'Licence Ouverte',
+      'Ofcom',
+      'OGL v3',
+      'RTR Breitbandatlas',
+      'CC BY 3.0 AT',
+      'ANACOM',
+      'HELCOM HOLAS 3',
+      'WRI Aqueduct',
+      'Global Power Plant Database',
+      'Global Solar Atlas',
+      'Global Wind Atlas',
+      'OpenStreetMap',
+      'EMODnet',
+      'Wikidata',
+      'PeeringDB',
+      'AUP',
+    ]) {
+      expect(text, expected).toContain(expected)
+    }
+    for (const forbidden of [
+      'TeleGeography',
+      'Infrapedia',
+      'Submarine Networks',
+      'ITU',
+      'IX-F',
+    ]) {
+      expect(text, forbidden).not.toContain(forbidden)
+    }
+    for (const link of within(panel).getAllByRole('link')) {
+      expect(link.getAttribute('href') ?? '').toMatch(/^https:\/\//)
+    }
+
+    act(() => {
+      getRenderedMapUi().setAsOf('2026-09-30')
+    })
+    await waitFor(() => {
+      expect(panel).not.toHaveTextContent('Cloudflare Radar')
+    })
+    expect(panel).not.toHaveTextContent('ARCEP')
+    expect(panel).not.toHaveTextContent('RouteViews')
+  })
+})

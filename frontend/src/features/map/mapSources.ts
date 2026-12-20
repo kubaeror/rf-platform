@@ -16,10 +16,14 @@ import {
   BTS_CLUSTERS_MIN_ZOOM,
 } from './btsDensity'
 import {
+  NETWORK_ASN_PRESENCE_MIN_ZOOM,
   NETWORK_CITIES_MIN_ZOOM,
   NETWORK_CITY_BOUNDARIES_MIN_ZOOM,
+  NETWORK_COVERAGE_MIN_ZOOM,
   NETWORK_FACILITIES_MIN_ZOOM,
   NETWORK_IXPS_MIN_ZOOM,
+  NETWORK_OUTAGE_EVENTS_MIN_ZOOM,
+  NETWORK_PERFORMANCE_MIN_ZOOM,
 } from './networkLayers'
 import {
   NETWORK_LANDING_POINTS_MIN_ZOOM,
@@ -72,6 +76,10 @@ export type CurrentTileLayer =
   | 'network_ixps'
   | 'network_routes'
   | 'network_landing_points'
+  | 'network_performance'
+  | 'network_coverage'
+  | 'network_asn_presence'
+  | 'network_outage_events'
 
 export const TILE_LAYERS: readonly TileLayer[] = [
   'stations',
@@ -121,6 +129,10 @@ export const CURRENT_TILE_LAYERS: readonly CurrentTileLayer[] = [
   'network_ixps',
   'network_routes',
   'network_landing_points',
+  'network_performance',
+  'network_coverage',
+  'network_asn_presence',
+  'network_outage_events',
 ]
 
 const LIVE_SOURCE_IDS: Record<LiveTileLayer, string> = {
@@ -160,6 +172,10 @@ const CURRENT_SOURCE_IDS: Record<CurrentTileLayer, string> = {
   network_ixps: SOURCE_IDS.networkIxps,
   network_routes: SOURCE_IDS.networkRoutes,
   network_landing_points: SOURCE_IDS.networkLandingPoints,
+  network_performance: SOURCE_IDS.networkPerformance,
+  network_coverage: SOURCE_IDS.networkCoverage,
+  network_asn_presence: SOURCE_IDS.networkAsnPresence,
+  network_outage_events: SOURCE_IDS.networkOutageEvents,
 }
 
 /**
@@ -283,6 +299,14 @@ function currentTileMinZoom(
       return NETWORK_ROUTES_MIN_ZOOM
     case 'network_landing_points':
       return NETWORK_LANDING_POINTS_MIN_ZOOM
+    case 'network_performance':
+      return NETWORK_PERFORMANCE_MIN_ZOOM
+    case 'network_coverage':
+      return NETWORK_COVERAGE_MIN_ZOOM
+    case 'network_asn_presence':
+      return NETWORK_ASN_PRESENCE_MIN_ZOOM
+    case 'network_outage_events':
+      return NETWORK_OUTAGE_EVENTS_MIN_ZOOM
     default:
       return undefined
   }

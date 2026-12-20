@@ -674,7 +674,10 @@ function joinList(values: Array<string | number> | undefined): string | undefine
  * canonical CSV strings matching the backend's repeated/CSV parser; previous
  * results are kept while filters refine to avoid flashing empty states.
  */
-export function useNetworkGraphPaths(params: NetworkGraphPathsParams) {
+export function useNetworkGraphPaths(
+  params: NetworkGraphPathsParams,
+  options: { enabled?: boolean } = {},
+) {
   return useQuery<NetworkPathSearchResponse>({
     queryKey: ['network', 'graph', 'paths', params],
     queryFn: ({ signal }) =>
@@ -694,7 +697,8 @@ export function useNetworkGraphPaths(params: NetworkGraphPathsParams) {
           signal,
         },
       ),
-    enabled: isValidGraphPathsParams(params),
+    enabled:
+      options.enabled !== false && isValidGraphPathsParams(params),
     placeholderData: keepPreviousData,
   })
 }

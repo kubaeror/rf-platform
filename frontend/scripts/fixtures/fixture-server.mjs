@@ -1103,6 +1103,94 @@ const ALLOWED_VIEW_KEYS = new Set([
   'z',
   'layers',
   'panel_closed',
+  'coverageMetric',
+  'pathFrom',
+  'pathTo',
+  'pathMaxHops',
+  'pathMinHops',
+  'pathIndex',
+])
+const COVERAGE_METRICS = ['gigabit', 'ftth', '5g', 'fwa']
+const COVERAGE_METRIC_MESSAGE =
+  'coverageMetric must be one of gigabit, ftth, 5g, fwa'
+const KNOWN_TILE_LAYERS = new Set([
+  'stations',
+  'links',
+  'network_sites',
+  'live_repeaters',
+  'live_sondes',
+  'live_aprs',
+  'mesh_nodes',
+  'web_sdrs',
+  'external_sites',
+  'broadband_sites',
+  'airports',
+  'navaids',
+  'airspaces',
+  'lorawan_gateways',
+  'air_quality',
+  'broadcast_sites',
+  'broadcast_dvb_sites',
+  'amateur_nodes',
+  'maritime_zones',
+  'maritime_ports',
+  'maritime_features',
+  'bathymetry',
+  'seabed_habitats',
+  'human_activities',
+  'atlas_probes',
+  'cell_sites',
+  'bts_sites',
+  'bts_clusters',
+  'satellite_positions',
+  'network_cities',
+  'network_city_boundaries',
+  'network_facilities',
+  'network_ixps',
+  'network_routes',
+  'network_landing_points',
+  'network_performance',
+  'network_coverage',
+  'network_asn_presence',
+  'network_outage_events',
+])
+const CURRENT_ONLY_TILE_LAYERS = new Set([
+  'live_repeaters',
+  'live_sondes',
+  'live_aprs',
+  'mesh_nodes',
+  'web_sdrs',
+  'external_sites',
+  'broadband_sites',
+  'airports',
+  'navaids',
+  'airspaces',
+  'lorawan_gateways',
+  'air_quality',
+  'broadcast_sites',
+  'broadcast_dvb_sites',
+  'amateur_nodes',
+  'maritime_zones',
+  'maritime_ports',
+  'maritime_features',
+  'bathymetry',
+  'seabed_habitats',
+  'human_activities',
+  'atlas_probes',
+  'cell_sites',
+  'bts_sites',
+  'bts_clusters',
+  'satellite_positions',
+  'network_cities',
+  'network_city_boundaries',
+  'network_facilities',
+  'network_ixps',
+  'network_routes',
+  'network_landing_points',
+  'network_performance',
+  'network_coverage',
+  'network_asn_presence',
+  'network_outage_events',
 ])
 const FAVORITE_BTS_KEY_RE = /^(uke:[0-9a-f]{16}|cell:[0-9]+)$/
 const UUID_RE =
@@ -1138,7 +1226,7 @@ function validateViewQuery(raw) {
     return { error: 'query must be at most 2000 characters' }
   }
   const seen = new Set()
-  for (const [key] of new URLSearchParams(raw)) {
+  for (const [key, value] of new URLSearchParams(raw)) {
     if (!ALLOWED_VIEW_KEYS.has(key)) {
       return { error: 'query parameter is not allowed' }
     }
@@ -1146,6 +1234,12 @@ function validateViewQuery(raw) {
       return { error: 'query parameters must not repeat' }
     }
     seen.add(key)
+    if (key === 'coverageMetric') {
+      const metric = value.trim()
+      if (metric !== '' && !COVERAGE_METRICS.includes(metric)) {
+        return { error: COVERAGE_METRIC_MESSAGE }
+      }
+    }
   }
   return { value: raw }
 }
@@ -2884,19 +2978,72 @@ async function handleApi(request, response, url) {
     const tileMatch =
       /^\/api\/v1\/map\/tiles\/([^/]+)\/(\d+)\/(\d+)\/(\d+)\.mvt$/.exec(path)
     const layer = tileMatch?.[1]
+    if (!tileMatch || !layer || !KNOWN_TILE_LAYERS.has(layer)) {
+      sendError(response, 400, 'bad_request', 'unknown tile layer')
+      return
+    }
+    const tileQuery = (name) => {
+      const rawValue = url.searchParams.get(name)
+      return rawValue === null ? null : rawValue.trim()
+    }
+    if (CURRENT_ONLY_TILE_LAYERS.has(layer) && url.searchParams.has('as_of')) {
+      sendError(
+        response,
+        400,
+        'bad_request',
+        'as_of is not supported for current data',
+      )
+      return
+    }
+    if (
+      ['network_performance', 'network_coverage', 'network_asn_presence', 'network_outage_events'].includes(
+        layer,
+      )
+    ) {
+      const category = tileQuery('category')
+      if (url.searchParams.has('category') && category) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `category is not supported for ${layer} tiles`,
+        )
+        return
+      }
+      const source = tileQuery('source')
+      if (url.searchParams.has('source') && source) {
+        sendError(
+          response,
+          400,
+          'bad_request',
+          `source is not supported for ${layer} tiles`,
+        )
+        return
+      }
+    }
+    const metricRaw =
+      url.searchParams.get('coverageMetric') ??
+      url.searchParams.get('coverage_metric')
+    if (metricRaw !== null) {
+      const metric = metricRaw.trim()
+      if (metric !== '' && !COVERAGE_METRICS.includes(metric)) {
+        sendError(response, 400, 'bad_request', COVERAGE_METRIC_MESSAGE)
+        return
+      }
+    }
     // `bts_clusters` carries one count point so the fixture cluster layer
     // exercises geometry/symbol rendering; `network_sites` serves one Warsaw
-    // point at z11 for popup/context-link e2e; the four network_* layers
-    // (network_cities, network_city_boundaries, network_facilities,
-    // network_ixps) and all other tiles are empty 200 MVT responses.
+    // point at z11 for popup/context-link e2e; the four network_* layers and
+    // the four Wave 7 enriched network_* layers and all other tiles are empty
+    // 200 MVT responses.
     const body =
       layer === 'bts_clusters'
         ? fixtureBtsClusterTile()
         : layer === 'network_sites'
           ? fixtureNetworkSiteTile(
-              Number(tileMatch?.[2]),
-              Number(tileMatch?.[3]),
-              Number(tileMatch?.[4]),
+              Number(tileMatch[2]),
+              Number(tileMatch[3]),
+              Number(tileMatch[4]),
             )
           : Buffer.alloc(0)
     response.writeHead(200, {

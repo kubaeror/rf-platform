@@ -916,4 +916,38 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('enriched map layers and path highlight fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(
+      page,
+      '/map?layers=network-performance,network-coverage,network-asn-presence,network-outage-events,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=1',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-path-highlight-status'),
+    ).toContainText('Ścieżka analityczna — nie plan trasy')
+    await expect(page.getByTestId('map-export-notice')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(
+      dialog.getByTestId('network-performance-legend'),
+    ).toBeVisible()
+    await expect(dialog.getByTestId('path-highlight-legend')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
 })

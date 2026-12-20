@@ -176,6 +176,29 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('map enriched network layers baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(
+      page,
+      '/map?layers=network-performance,network-coverage,network-asn-presence,network-outage-events,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=1',
+    )
+    await waitForRouteReady(page, { region: 'Mapa stacji' })
+    await expect(
+      page.getByTestId('map-canvas').locator('canvas'),
+    ).toBeVisible()
+    await expect(page.getByTestId('map-path-highlight-status')).toContainText(
+      'Ścieżka analityczna — nie plan trasy',
+    )
+    await page.getByRole('button', { name: /Warstwy \(aktywne:/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Menedżer warstw' })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByTestId('network-performance-legend')).toBeVisible()
+    await expect(dialog.getByTestId('path-highlight-legend')).toBeVisible()
+    await capture(page, 'map-enriched-layers')
+    issues.expectClean()
+  })
+
   test('open-data operators baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

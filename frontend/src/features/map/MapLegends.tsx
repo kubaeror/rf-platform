@@ -63,8 +63,12 @@ import { useTheme } from '@/theme/ThemeProvider'
 import { getMapPalette, type MapPalette } from './mapPalette'
 import type { MapFilters } from './mapUiState'
 import {
+  DEFAULT_COVERAGE_METRIC,
   NETWORK_DATA_INCOMPLETE_NOTE,
+  networkEnrichmentLegend,
   networkLayerLegend,
+  type CoverageMetric,
+  type NetworkEnrichmentLegendKey,
   type NetworkLegendKey,
 } from './networkLayers'
 import {
@@ -76,6 +80,7 @@ import { NETWORK_ATTRIBUTION } from '@/features/network/network'
 export interface MapLegendsProps {
   filters: MapFilters
   asOf: string | null
+  coverageMetric?: CoverageMetric
 }
 
 /** Whether any active layer has legend/attribution content to show. */
@@ -114,7 +119,12 @@ export function hasActiveLegends(
       filters.showNetworkIxps ||
       filters.showFiberRoutes ||
       filters.showSubmarineCables ||
-      filters.showSubmarineLandings,
+      filters.showSubmarineLandings ||
+      filters.showNetworkPerformance ||
+      filters.showNetworkCoverage ||
+      filters.showNetworkAsnPresence ||
+      filters.showNetworkOutageEvents ||
+      filters.showPathHighlight,
   )
 }
 
@@ -189,7 +199,11 @@ function LegendList({
  * mobile) and disappear as soon as their layer is hidden or historical mode
  * is active for current-only layers.
  */
-export function MapLegends({ filters, asOf }: MapLegendsProps) {
+export function MapLegends({
+  filters,
+  asOf,
+  coverageMetric = DEFAULT_COVERAGE_METRIC,
+}: MapLegendsProps) {
   const { theme } = useTheme()
   const palette = getMapPalette(theme)
   const current = asOf === null
@@ -373,6 +387,21 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
   const routeLegendSections = routeActive
     ? routeLayerLegend(palette).filter(
         (section) => routeFilters[section.key],
+      )
+    : []
+
+  const enrichmentFilters: Record<NetworkEnrichmentLegendKey, boolean> = {
+    performance: filters.showNetworkPerformance,
+    coverage: filters.showNetworkCoverage,
+    asnPresence: filters.showNetworkAsnPresence,
+    outageEvents: filters.showNetworkOutageEvents,
+    pathHighlight: filters.showPathHighlight,
+  }
+  const enrichmentActive =
+    current && Object.values(enrichmentFilters).some(Boolean)
+  const enrichmentLegendSections = enrichmentActive
+    ? networkEnrichmentLegend(palette, coverageMetric).filter(
+        (section) => enrichmentFilters[section.key],
       )
     : []
 
@@ -571,6 +600,29 @@ export function MapLegends({ filters, asOf }: MapLegendsProps) {
           title="Światłowody i kable podmorskie"
         >
           {routeLegendSections.map((section) => (
+            <div
+              key={section.key}
+              data-testid={section.testId}
+              className="flex min-w-0 flex-col gap-1"
+            >
+              <p className="font-semibold text-foreground">
+                {section.title}
+              </p>
+              <LegendList items={section.items} />
+              {section.notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          ))}
+        </Legend>
+      ) : null}
+
+      {enrichmentActive ? (
+        <Legend
+          testId="network-enriched-map-legend"
+          title="Sieć i łączność — wydajność, pokrycie, ASN, awarie, ścieżka"
+        >
+          {enrichmentLegendSections.map((section) => (
             <div
               key={section.key}
               data-testid={section.testId}

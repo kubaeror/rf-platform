@@ -6,6 +6,7 @@ import {
 } from '@/features/network/network'
 
 import { getMapPalette, type MapPalette } from './mapPalette'
+import { EXTERNAL_LANDING_LABEL } from './networkLayers'
 
 /** MVT zoom gates shared by the route layer styles and tile sources. */
 export const NETWORK_ROUTES_MIN_ZOOM = 2
@@ -131,6 +132,12 @@ export function routeLayerLegend(
           key: 'landing-point',
           label: 'Punkt lądowania kabla',
           swatch: palette.landingPoint,
+          shape: 'dot',
+        },
+        {
+          key: 'landing-external',
+          label: EXTERNAL_LANDING_LABEL,
+          swatch: palette.externalLanding,
           shape: 'dot',
         },
       ],

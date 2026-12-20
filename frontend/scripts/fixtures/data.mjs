@@ -3531,6 +3531,14 @@ export const savedMapViews = [
     created_at: '2026-12-13T12:00:00Z',
     updated_at: '2026-12-13T12:00:00Z',
   },
+  {
+    id: 'view-wave7-enriched',
+    name: 'Sieć — warstwy rozszerzone',
+    query:
+      'layers=network-performance,network-coverage,network-asn-presence,network-outage-events,path-highlight&coverageMetric=ftth&pathFrom=1&pathTo=2&pathMaxHops=4&pathIndex=0',
+    created_at: '2026-12-14T12:00:00Z',
+    updated_at: '2026-12-14T12:00:00Z',
+  },
 ]
 
 export const favorites = [

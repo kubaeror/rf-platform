@@ -3,9 +3,17 @@ import { describe, expect, it } from 'vitest'
 import { formatCount } from '@/lib/format'
 import {
   APPROXIMATE_ROUTE_WARNING,
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  COVERAGE_AGGREGATE_NOTE,
+  COVERAGE_ATTRIBUTION,
   DECLARED_IXP_CAPACITY_NOTE,
+  DECLARED_IXP_METRIC_NOTE,
   LANDING_PRECISION_NOTE,
+  MEASURED_PERF_METRIC_NOTE,
   NETWORK_ATTRIBUTION,
+  PATH_APPROXIMATE_WARNING,
+  PATH_COMPLETE_CAPACITY_NOTE,
+  PATH_INCOMPLETE_CAPACITY_NOTE,
   ROUTE_CAPACITY_NOTE,
 } from '@/features/network/network'
 
@@ -24,7 +32,10 @@ import {
   withPopupContextLinks,
 } from './mapFeatureDetails'
 import {
+  ASN_PRESENCE_LOGICAL_NOTE,
+  EXTERNAL_LANDING_LABEL,
   NETWORK_CITY_LOCATION_WARNING,
+  PATH_HIGHLIGHT_NOTICE,
 } from './networkLayers'
 
 function detailMap(
@@ -1241,5 +1252,307 @@ describe('withPopupContextLinks', () => {
         point: { lat: 52.2297, lon: 21.0122 },
       }),
     ).toContain('data-popup-context-links="true"')
+  })
+})
+
+
+describe('Wave 7 enriched network feature details', () => {
+  it('detects performance, coverage, ASN presence, outage and path layers as network layers', () => {
+    for (const layerId of [
+      LAYER_IDS.networkPerformanceDeclared,
+      LAYER_IDS.networkPerformanceMeasured,
+      LAYER_IDS.networkCoverageFill,
+      LAYER_IDS.networkAsnPresenceCircles,
+      LAYER_IDS.networkOutageEventsCircles,
+      LAYER_IDS.pathHighlightLines,
+      LAYER_IDS.pathHighlightApproxLines,
+      LAYER_IDS.pathHighlightEndpoints,
+    ]) {
+      expect(isNetworkLayer(layerId), layerId).toBe(true)
+      const summary = buildFeatureSummary(layerId, {}, [21, 52])
+      expect(summary.title, layerId).not.toBe('')
+      expect(summary.title, layerId).not.toBe(layerId)
+    }
+  })
+
+  it('renders performance rows with separate declared Gb/s and measured Mbps scales, notes and safe sources', () => {
+    const props = {
+      city_id: 1,
+      name: 'Testowo',
+      country_code: 'PL',
+      declared_ixp_speed_mbps: 140_000,
+      declared_ixp_port_count: 2,
+      measured_median_download_mbps: 325,
+      measured_median_upload_mbps: 85,
+      measured_median_latency_ms: 13.5,
+      measured_sample_count: 1200,
+      measured_period_end: '2026-11-30',
+      source_keys: 'MLAB_NDT,OOKLA_OPEN',
+      raw: 'PRIVATE_RAW',
+      contact_email: 'secret@example.test',
+    }
+    const declared = detailMap(LAYER_IDS.networkPerformanceDeclared, props)
+    expect(declared['Miasto']).toBe('Testowo')
+    expect(declared['Kraj']).toBe('PL')
+    expect(declared['Deklarowana pojemność IXP (Gb/s)']).toContain('140 Gb/s')
+    expect(declared['Deklarowana pojemność IXP (Gb/s)']).toContain('porty: 2')
+    expect(declared['Deklarowana pojemność IXP (Gb/s)']).toContain(
+      DECLARED_IXP_METRIC_NOTE,
+    )
+    expect(declared['Zmierzona przepustowość pobierania (Mbps)']).toContain(
+      '325',
+    )
+    expect(declared['Zmierzona przepustowość pobierania (Mbps)']).toContain(
+      'Mbps',
+    )
+    expect(declared['Zmierzona przepustowość wysyłania (Mbps)']).toContain('85')
+    expect(declared['Opóźnienie pomiaru (ms)']).toContain('ms')
+    expect(declared['Liczba próbek pomiaru']).toContain('1')
+    expect(declared['Okres pomiaru']).toContain('2026')
+    expect(declared['Nota pomiarowa']).toBe(MEASURED_PERF_METRIC_NOTE)
+    expect(declared['Źródła']).toContain('M-Lab NDT')
+    expect(declared['Źródła']).toContain('Speedtest by Ookla')
+    expect(JSON.stringify(declared)).not.toContain('PRIVATE_RAW')
+    expect(JSON.stringify(declared)).not.toContain('secret@example.test')
+
+    const missing = detailMap(LAYER_IDS.networkPerformanceMeasured, {
+      name: 'Testburg',
+      country_code: 'DE',
+    })
+    expect(missing['Deklarowana pojemność IXP (Gb/s)']).toContain('Brak danych')
+    expect(missing['Deklarowana pojemność IXP (Gb/s)']).toContain(
+      DECLARED_IXP_METRIC_NOTE,
+    )
+    expect(missing['Zmierzona przepustowość pobierania (Mbps)']).toContain(
+      'Brak danych',
+    )
+    expect(missing['Okres pomiaru']).toContain('Brak danych')
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.networkPerformanceDeclared,
+      props,
+      { point: { lat: 52, lon: 21 } },
+    )
+    expect(html).toContain('Testowo')
+    expect(html).toContain('140 Gb/s')
+    expect(html).toContain('Mbps')
+    expect(html).not.toContain('PRIVATE_RAW')
+    expect(html).not.toContain('secret@example.test')
+    expect(html).not.toContain('href="/network')
+  })
+
+  it('renders coverage rows with unit, period, technology percentages and aggregate note', () => {
+    const props = {
+      unit_id: 1,
+      unit_code: 'PL-LAU-1',
+      country_code: 'PL',
+      period_date: '2026-09-30',
+      gigabit_pct: 62.5,
+      ftth_pct: 48.25,
+      '5g_pct': 70,
+      fwa_pct: null,
+      raw: 'PRIVATE_RAW',
+    }
+    const rows = detailMap(LAYER_IDS.networkCoverageFill, props)
+    expect(rows['Jednostka']).toBe('PL-LAU-1')
+    expect(rows['Kraj']).toBe('PL')
+    expect(rows['Okres']).toContain('2026')
+    expect(rows['Gigabit (≥1 Gb/s)']).toBe('62,5%')
+    expect(rows['Światłowód FTTH']).toBe('48,25%')
+    expect(rows['5G']).toBe('70%')
+    expect(rows['FWA (dostęp bezprzewodowy)']).toBe('Brak danych')
+    expect(rows['Nota agregacji']).toBe(COVERAGE_AGGREGATE_NOTE)
+    expect(rows['Źródła']).toBe(COVERAGE_ATTRIBUTION)
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_RAW')
+    const html = buildFeaturePopupHtml(LAYER_IDS.networkCoverageFill, props)
+    expect(html).toContain(COVERAGE_AGGREGATE_NOTE)
+    expect(html).not.toContain('PRIVATE_RAW')
+    expect(html).not.toContain('href="/network')
+  })
+
+  it('renders ASN logical presence rows with observed/declared prefix kinds and no BGP implication', () => {
+    const observed = detailMap(LAYER_IDS.networkAsnPresenceCircles, {
+      asn: 64500,
+      name: 'Test Network',
+      country_code: 'PL',
+      city_id: 1,
+      city_name: 'Testowo',
+      ixp_count: 2,
+      prefix_count: 3,
+      prefix_count_kind: 'OBSERVED',
+      location_precision: 'CITY',
+      raw: 'PRIVATE_RAW',
+      bgp_edges: 'should-not-render',
+    })
+    expect(observed['ASN']).toBe('AS64500')
+    expect(observed['Operator']).toBe('Test Network')
+    expect(observed['Miasto']).toBe('Testowo')
+    expect(observed['Kraj']).toBe('PL')
+    expect(observed['Liczba IXP']).toBe('2')
+    expect(observed['Liczba prefiksów']).toContain('3')
+    expect(observed['Liczba prefiksów']).toContain('obserwowane')
+    expect(observed['Precyzja lokalizacji']).toBe('Miasto')
+    expect(observed['Uwaga']).toBe(ASN_PRESENCE_LOGICAL_NOTE)
+    expect(JSON.stringify(observed)).not.toContain('PRIVATE_RAW')
+    expect(JSON.stringify(observed)).not.toContain('should-not-render')
+
+    const declared = detailMap(LAYER_IDS.networkAsnPresenceCircles, {
+      asn: 64501,
+      name: 'Declared Network',
+      country_code: 'DE',
+      city_name: 'Testburg',
+      ixp_count: 1,
+      prefix_count: 17,
+      prefix_count_kind: 'DECLARED',
+      location_precision: 'CITY',
+    })
+    expect(declared['Liczba prefiksów']).toContain('17')
+    expect(declared['Liczba prefiksów']).toContain('deklarowane')
+
+    const missing = detailMap(LAYER_IDS.networkAsnPresenceCircles, {
+      asn: 64502,
+      name: 'Missing Network',
+      city_name: 'Testowo',
+      ixp_count: 1,
+      location_precision: 'CITY',
+    })
+    expect(missing['Liczba prefiksów']).toBe('Brak danych')
+    expect(missing['Liczba prefiksów']).not.toContain('0')
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.networkAsnPresenceCircles,
+      {
+        asn: 64500,
+        name: 'Test Network',
+        city_name: 'Testowo',
+        ixp_count: 2,
+        prefix_count: 3,
+        prefix_count_kind: 'OBSERVED',
+        location_precision: 'CITY',
+      },
+    )
+    expect(html).toContain(ASN_PRESENCE_LOGICAL_NOTE)
+    expect(html).toContain('AS64500')
+    expect(html).not.toContain('PRIVATE_RAW')
+    expect(html).not.toContain('href="/network')
+  })
+
+  it('renders outage rows with Polish scope/severity/source, UTC time and Cloudflare sample note', () => {
+    const rows = detailMap(LAYER_IDS.networkOutageEventsCircles, {
+      event_id: 1,
+      title: 'Test outage',
+      scope: 'COUNTRY',
+      country_code: 'PL',
+      asn: null,
+      severity: 'HIGH',
+      detected_at: '2026-12-14T12:00:00Z',
+      source_key: 'CLOUDFLARE_RADAR',
+      raw: 'PRIVATE_RAW',
+      contact_email: 'secret@example.test',
+    })
+    expect(rows['Tytuł']).toBe('Test outage')
+    expect(rows['Zakres']).toBe('Kraj')
+    expect(rows['Kraj']).toBe('PL')
+    expect(rows['ASN']).toBe('Brak danych')
+    expect(rows['Ważność']).toBe('Wysoki')
+    expect(rows['Wykryto (UTC)']).toContain('2026')
+    expect(rows['Wykryto (UTC)']).toContain('UTC')
+    expect(rows['Źródło']).toBe('Cloudflare Radar')
+    expect(rows['Nota próbki']).toBe(CLOUDFLARE_RADAR_SAMPLE_NOTE)
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_RAW')
+    expect(JSON.stringify(rows)).not.toContain('secret@example.test')
+    const html = buildFeaturePopupHtml(LAYER_IDS.networkOutageEventsCircles, {
+      title: 'Test outage',
+      scope: 'COUNTRY',
+      severity: 'HIGH',
+      detected_at: '2026-12-14T12:00:00Z',
+      source_key: 'CLOUDFLARE_RADAR',
+    })
+    expect(html).toContain(CLOUDFLARE_RADAR_SAMPLE_NOTE)
+    expect(html).toContain('Test outage')
+  })
+
+  it('renders path-highlight popup rows with analytic notice, hops, approx warning and bottleneck', () => {
+    const approximate = detailMap(LAYER_IDS.pathHighlightApproxLines, {
+      kind: 'segment',
+      route_name: 'TEST-EMODNET-1',
+      route_type: 'SUBMARINE_CABLE',
+      from_name: 'Testowo',
+      to_name: 'Test Landing B',
+      is_approximate: true,
+      has_approximate_segment: true,
+      hops: 2,
+      total_length_km: null,
+      bottleneck_capacity_gbps: null,
+      complete_capacity: false,
+      source_keys: 'EMODNET_HA,GEONAMES,OSM',
+      raw: 'PRIVATE_RAW',
+      contact_email: 'secret@example.test',
+      internal_href: '/network?tab=graph',
+    })
+    expect(approximate['Uwaga']).toBe(PATH_HIGHLIGHT_NOTICE)
+    expect(approximate['Przeskoki']).toBe('2')
+    expect(approximate['Długość']).toBe('Brak danych')
+    expect(approximate['Bottleneck pojemności']).toBe('Brak danych')
+    expect(approximate['Pełna pojemność']).toBe(PATH_INCOMPLETE_CAPACITY_NOTE)
+    expect(approximate['Źródła']).toContain('EMODnet Human Activities')
+    expect(approximate['Źródła']).toContain('OpenStreetMap')
+    expect(JSON.stringify(approximate)).not.toContain('PRIVATE_RAW')
+    expect(JSON.stringify(approximate)).not.toContain('secret@example.test')
+    expect(JSON.stringify(approximate)).not.toContain('/network?tab=graph')
+
+    const html = buildFeaturePopupHtml(
+      LAYER_IDS.pathHighlightApproxLines,
+      {
+        kind: 'segment',
+        route_name: 'TEST-EMODNET-1',
+        route_type: 'SUBMARINE_CABLE',
+        from_name: 'Testowo',
+        to_name: 'Test Landing B',
+        is_approximate: true,
+        has_approximate_segment: true,
+        hops: 2,
+        total_length_km: null,
+        bottleneck_capacity_gbps: null,
+        complete_capacity: false,
+        source_keys: 'EMODNET_HA,OSM',
+      },
+    )
+    expect(html).toContain(PATH_HIGHLIGHT_NOTICE)
+    expect(html).toContain(PATH_APPROXIMATE_WARNING)
+    expect(html).toContain(PATH_INCOMPLETE_CAPACITY_NOTE)
+    expect(html).toContain('Brak danych')
+    expect(html).not.toContain('href="/network')
+
+    const complete = detailMap(LAYER_IDS.pathHighlightLines, {
+      kind: 'segment',
+      route_name: 'TEST-CABLE-1',
+      route_type: 'SUBMARINE_CABLE',
+      hops: 1,
+      total_length_km: 123.4,
+      bottleneck_capacity_gbps: 1.2,
+      complete_capacity: true,
+      has_approximate_segment: false,
+      source_keys: 'GEONAMES,OSM',
+    })
+    expect(complete['Długość']).toContain('123,4 km')
+    expect(complete['Bottleneck pojemności']).toContain('1,2 Gb/s')
+    expect(complete['Pełna pojemność']).toBe(PATH_COMPLETE_CAPACITY_NOTE)
+    expect(complete['Uwaga']).toBe(PATH_HIGHLIGHT_NOTICE)
+  })
+
+  it('labels external landings as points outside Europe', () => {
+    const external = detailMap(LAYER_IDS.submarineLandingCircles, {
+      landing_id: 6,
+      name: 'Test External Landing',
+      scope: 'EXTERNAL',
+      country_code: null,
+      external_country_code: 'US',
+      city_name: null,
+      location_precision: 'CITY',
+      status: 'ACTIVE',
+    })
+    expect(external['Punkt zewnętrzny']).toBe(EXTERNAL_LANDING_LABEL)
+    expect(external['Kraj']).toBe('US')
   })
 })

@@ -189,3 +189,28 @@ describe('routeLayerLegend', () => {
     expect(landingText).toContain('Punkt zewnętrzny')
   })
 })
+
+
+describe('external landing styling metadata', () => {
+  it('includes a distinct external landing swatch and label outside Europe', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const palette = getMapPalette(theme)
+      expect(palette.externalLanding).toMatch(/^#[0-9a-f]{6}$/i)
+      expect(palette.externalLanding).not.toBe(palette.landingPoint)
+      expect(
+        contrastRatio(palette.externalLanding, palette.background),
+      ).toBeGreaterThanOrEqual(3)
+      const landings = routeLayerLegend(palette).find(
+        (section) => section.key === 'submarineLandings',
+      )!
+      const external = landings.items.find((item) =>
+        item.label.includes('Punkt zewnętrzny'),
+      )
+      expect(external).toMatchObject({
+        label: 'Punkt zewnętrzny poza Europą',
+        swatch: palette.externalLanding,
+        shape: 'dot',
+      })
+    }
+  })
+})

@@ -214,3 +214,99 @@ describe('route and landing layer catalog entries', () => {
     expect(filtered.showBtsClusters).toBe(false)
   })
 })
+
+
+describe('enriched network layer catalog entries', () => {
+  it('defines the five Wave 7 toggles in infrastructure with attribution titles and default-off filters', () => {
+    const expected = [
+      {
+        key: 'network-performance',
+        filter: 'showNetworkPerformance',
+        label: 'Wydajność i pojemność IXP',
+        styleLayers: [
+          LAYER_IDS.networkPerformanceDeclared,
+          LAYER_IDS.networkPerformanceMeasured,
+        ],
+        titleWords: ['PeeringDB', 'M-Lab', 'Ookla', 'Gb/s', 'Mbps', 'Brak danych'],
+      },
+      {
+        key: 'network-coverage',
+        filter: 'showNetworkCoverage',
+        label: 'Pokrycie krajowe',
+        styleLayers: [LAYER_IDS.networkCoverageFill],
+        titleWords: ['ARCEP', 'Ofcom', 'RTR', 'ANACOM', 'Brak danych'],
+      },
+      {
+        key: 'network-asn-presence',
+        filter: 'showNetworkAsnPresence',
+        label: 'Obecność ASN (logiczna)',
+        styleLayers: [LAYER_IDS.networkAsnPresenceCircles],
+        titleWords: ['RouteViews', 'PeeringDB', 'logiczna', 'BGP'],
+      },
+      {
+        key: 'network-outage-events',
+        filter: 'showNetworkOutageEvents',
+        label: 'Awarie/ruch',
+        styleLayers: [LAYER_IDS.networkOutageEventsCircles],
+        titleWords: ['Cloudflare Radar', 'OONI', 'PCH', 'Brak danych'],
+      },
+      {
+        key: 'path-highlight',
+        filter: 'showPathHighlight',
+        label: 'Podświetlenie ścieżki',
+        styleLayers: [
+          LAYER_IDS.pathHighlightLines,
+          LAYER_IDS.pathHighlightApproxLines,
+          LAYER_IDS.pathHighlightEndpoints,
+        ],
+        titleWords: ['analityczna', 'nie plan trasy', 'przybliż', 'Brak danych'],
+      },
+    ] as const
+
+    const infrastructure = layersByCategory('infrastructure')
+    const defaults = createDefaultMapFilters()
+    for (const item of expected) {
+      const definition = LAYER_BY_KEY[item.key]
+      expect(definition, item.key).toMatchObject({
+        key: item.key,
+        filter: item.filter,
+        label: item.label,
+        category: 'infrastructure',
+        styleLayers: item.styleLayers,
+      })
+      expect(definition.pending).toBeUndefined()
+      expect(definition.experimental).not.toBe(true)
+      for (const word of item.titleWords) {
+        expect(definition.title, `${item.key}:${word}`).toContain(word)
+      }
+      expect(infrastructure).toContain(definition)
+      expect(visibleLayerCatalog(false)).toContain(definition)
+      expect(defaults[item.filter]).toBe(false)
+    }
+
+    expect(defaults.showNetworkPerformance).toBe(false)
+    expect(defaults.showNetworkCoverage).toBe(false)
+    expect(defaults.showNetworkAsnPresence).toBe(false)
+    expect(defaults.showNetworkOutageEvents).toBe(false)
+    expect(defaults.showPathHighlight).toBe(false)
+
+    const kept = filterExperimentalLayers(
+      {
+        ...defaults,
+        showNetworkPerformance: true,
+        showNetworkCoverage: true,
+        showNetworkAsnPresence: true,
+        showNetworkOutageEvents: true,
+        showPathHighlight: true,
+        showBtsClusters: true,
+      },
+      false,
+    )
+    expect(kept.showNetworkPerformance).toBe(true)
+    expect(kept.showNetworkCoverage).toBe(true)
+    expect(kept.showNetworkAsnPresence).toBe(true)
+    expect(kept.showNetworkOutageEvents).toBe(true)
+    expect(kept.showPathHighlight).toBe(true)
+    expect(kept.showBtsClusters).toBe(false)
+  })
+})

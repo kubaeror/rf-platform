@@ -1,7 +1,12 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { APPROXIMATE_ROUTE_WARNING } from '@/features/network/network'
+import {
+  APPROXIMATE_ROUTE_WARNING,
+  CLOUDFLARE_RADAR_SAMPLE_NOTE,
+  PATH_APPROXIMATE_WARNING,
+  PATH_COMPLETE_CAPACITY_NOTE,
+} from '@/features/network/network'
 import { ThemeProvider } from '@/theme/ThemeProvider'
 
 import { hasActiveLegends, MapLegends } from './MapLegends'
@@ -9,6 +14,7 @@ import { createDefaultMapFilters } from './mapUiState'
 import {
   NETWORK_DATA_INCOMPLETE_NOTE,
 } from './networkLayers'
+
 import {
   OPEN_FIBRE_DATA_ATTRIBUTION_NOTE,
   ROUTE_APPROXIMATION_NOTE,
@@ -190,5 +196,73 @@ describe('MapLegends', () => {
     expect(cable).toHaveTextContent('Kable podmorskie')
     expect(cable).toHaveTextContent('Linia przerywana')
     expect(cable).toHaveTextContent(APPROXIMATE_ROUTE_WARNING)
+  })
+})
+
+
+describe('MapLegends enriched network layers', () => {
+  it('shows performance, coverage, ASN, outage and path legends only while active and current', () => {
+    const filters = {
+      ...createDefaultMapFilters(),
+      showNetworkPerformance: true,
+      showNetworkCoverage: true,
+      showNetworkAsnPresence: true,
+      showNetworkOutageEvents: true,
+      showPathHighlight: true,
+    }
+    expect(hasActiveLegends(filters, null)).toBe(true)
+    expect(hasActiveLegends(filters, '2026-09-30')).toBe(false)
+
+    const { rerender } = render(
+      <ThemeProvider>
+        <MapLegends filters={filters} asOf={null} coverageMetric="ftth" />
+      </ThemeProvider>,
+    )
+    const performance = screen.getByTestId('network-performance-legend')
+    expect(performance).toHaveTextContent('Wydajność i pojemność IXP')
+    expect(performance).toHaveTextContent('Gb/s')
+    expect(performance).toHaveTextContent('Mbps')
+    expect(performance).toHaveTextContent('Deklarowana pojemność portów IXP')
+    expect(performance).toHaveTextContent(
+      'Zmierzona przepustowość i opóźnienie',
+    )
+    const coverage = screen.getByTestId('network-coverage-legend')
+    expect(coverage).toHaveTextContent('Pokrycie krajowe')
+    expect(coverage).toHaveTextContent('FTTH')
+    expect(coverage).toHaveTextContent('%')
+    const asn = screen.getByTestId('network-asn-presence-legend')
+    expect(asn).toHaveTextContent('Obecność logiczna ASN — nie fizyczna trasa')
+    expect(asn).toHaveTextContent(/BGP/)
+    const outages = screen.getByTestId('network-outage-events-legend')
+    expect(outages).toHaveTextContent('Awarie/ruch')
+    expect(outages).toHaveTextContent(CLOUDFLARE_RADAR_SAMPLE_NOTE)
+    const path = screen.getByTestId('path-highlight-legend')
+    expect(path).toHaveTextContent('Podświetlenie ścieżki')
+    expect(path).toHaveTextContent('Ścieżka analityczna — nie plan trasy')
+    expect(path).toHaveTextContent(PATH_APPROXIMATE_WARNING)
+    expect(path).toHaveTextContent(PATH_COMPLETE_CAPACITY_NOTE)
+
+    rerender(
+      <ThemeProvider>
+        <MapLegends filters={filters} asOf="2026-09-30" coverageMetric="ftth" />
+      </ThemeProvider>,
+    )
+    expect(
+      screen.queryByTestId('network-performance-legend'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('path-highlight-legend'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('defaults the coverage legend to the gigabit metric', () => {
+    const filters = {
+      ...createDefaultMapFilters(),
+      showNetworkCoverage: true,
+    }
+    renderLegends(filters, null)
+    expect(screen.getByTestId('network-coverage-legend')).toHaveTextContent(
+      'Gigabit',
+    )
   })
 })

@@ -108,6 +108,60 @@ describe('mapPalette', () => {
   })
 })
 
+describe('Wave 7 enriched map palette tokens', () => {
+  it('provides accessible distinct tokens for declared/measured, coverage, ASN, outages, path and external landings', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const palette = getMapPalette(theme)
+      const tokens = [
+        palette.networkPerformanceDeclared,
+        palette.networkPerformanceMeasured,
+        palette.networkCoverage.missing,
+        palette.networkCoverage.tech.gigabit,
+        palette.networkCoverage.tech.ftth,
+        palette.networkCoverage.tech['5g'],
+        palette.networkCoverage.tech.fwa,
+        ...palette.networkCoverage.ramp,
+        palette.networkAsnPresence,
+        palette.networkOutage.critical,
+        palette.networkOutage.high,
+        palette.networkOutage.medium,
+        palette.networkOutage.low,
+        palette.networkOutage.unknown,
+        palette.pathHighlight.line,
+        palette.pathHighlight.approximate,
+        palette.pathHighlight.endpoint,
+        palette.externalLanding,
+      ]
+      for (const token of tokens) {
+        expect(token, token).toMatch(/^#[0-9a-f]{6}$/i)
+        expect(
+          contrastRatio(token, palette.background),
+          `${theme}:${token}`,
+        ).toBeGreaterThanOrEqual(3)
+      }
+      expect(
+        new Set([
+          palette.networkPerformanceDeclared,
+          palette.networkPerformanceMeasured,
+          palette.networkAsnPresence,
+          palette.externalLanding,
+        ]).size,
+      ).toBe(4)
+    }
+    const light = getMapPalette('light')
+    const dark = getMapPalette('dark')
+    expect(light.networkPerformanceDeclared).not.toBe(
+      dark.networkPerformanceDeclared,
+    )
+    expect(light.networkPerformanceMeasured).not.toBe(
+      dark.networkPerformanceMeasured,
+    )
+    expect(light.networkCoverage.missing).not.toBe(dark.networkCoverage.missing)
+    expect(light.pathHighlight.line).not.toBe(dark.pathHighlight.line)
+    expect(light.externalLanding).not.toBe(dark.externalLanding)
+  })
+})
+
 interface CssRule {
   selector: string
   declarations: string

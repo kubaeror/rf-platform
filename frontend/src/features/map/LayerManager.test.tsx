@@ -65,7 +65,7 @@ describe('LayerManager', () => {
         'checkbox',
       ),
     ).toHaveLength(6)
-    expect(screen.getAllByRole('checkbox')).toHaveLength(43)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(48)
     expect(
       screen.getByRole('checkbox', { name: 'Etykiety' }),
     ).toBeChecked()
@@ -116,7 +116,7 @@ describe('LayerManager', () => {
       screen.getByRole('button', { name: 'Wyczyść wyszukiwanie' }),
     )
 
-    expect(screen.getAllByRole('checkbox')).toHaveLength(43)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(48)
   })
 
   it('updates provider filters and active counters when toggles change', async () => {
@@ -404,7 +404,7 @@ describe('LayerManager experimental_map_layers flag', () => {
         screen.queryByRole('checkbox', { name: hidden }),
       ).not.toBeInTheDocument()
     }
-    expect(screen.getAllByRole('checkbox')).toHaveLength(40)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(45)
   })
 
   it('filters experimental layers out of search, active counts, and legends', async () => {
@@ -440,5 +440,55 @@ describe('LayerManager experimental_map_layers flag', () => {
     expect(
       screen.getByText(/Nie znaleziono warstw pasujących do/),
     ).toBeInTheDocument()
+  })
+})
+
+
+describe('LayerManager enriched network layers', () => {
+  it('shows the five default-off Wave 7 toggles in infrastructure and updates active counts', async () => {
+    const user = userEvent.setup()
+    render(<LayerManager open onOpenChange={() => {}} />)
+    const infrastructure = await screen.findByRole('group', {
+      name: 'Infrastruktura i sieci',
+    })
+    const expected = [
+      ['Wydajność i pojemność IXP', 'showNetworkPerformance', 'PeeringDB'],
+      ['Pokrycie krajowe', 'showNetworkCoverage', 'ARCEP'],
+      ['Obecność ASN (logiczna)', 'showNetworkAsnPresence', 'RouteViews'],
+      ['Awarie/ruch', 'showNetworkOutageEvents', 'Cloudflare Radar'],
+      ['Podświetlenie ścieżki', 'showPathHighlight', 'analityczna'],
+    ] as const
+
+    for (const [label, filter, titleWord] of expected) {
+      const toggle = within(infrastructure).getByRole('checkbox', { name: label })
+      expect(toggle).not.toBeChecked()
+      expect(toggle).not.toBeDisabled()
+      expect(toggle.getAttribute('title')).toContain(titleWord)
+      expect(toggle.getAttribute('title')).toContain('Brak danych')
+      expect(getRenderedMapUi().filters[filter]).toBe(false)
+    }
+
+    for (const [label] of expected) {
+      await user.click(
+        within(infrastructure).getByRole('checkbox', { name: label }),
+      )
+    }
+    expect(getRenderedMapUi().filters.showNetworkPerformance).toBe(true)
+    expect(getRenderedMapUi().filters.showNetworkCoverage).toBe(true)
+    expect(getRenderedMapUi().filters.showNetworkAsnPresence).toBe(true)
+    expect(getRenderedMapUi().filters.showNetworkOutageEvents).toBe(true)
+    expect(getRenderedMapUi().filters.showPathHighlight).toBe(true)
+    expect(screen.getByTestId('layer-manager-active-count')).toHaveTextContent(
+      'Aktywne: 18',
+    )
+    for (const testId of [
+      'network-performance-legend',
+      'network-coverage-legend',
+      'network-asn-presence-legend',
+      'network-outage-events-legend',
+      'path-highlight-legend',
+    ]) {
+      expect(screen.getByTestId(testId), testId).toBeInTheDocument()
+    }
   })
 })
