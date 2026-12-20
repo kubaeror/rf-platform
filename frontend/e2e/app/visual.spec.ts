@@ -117,6 +117,17 @@ test.describe('visual baselines', () => {
     issues.expectClean()
   })
 
+  test('network coverage tab baseline', async ({ page }) => {
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+    await gotoFixture(page, '/network?tab=coverage')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(page.getByTestId('network-coverage-pack-card')).toHaveCount(4)
+    await expect(page.getByTestId('network-coverage-unit-row')).toHaveCount(14)
+    await capture(page, 'network-coverage')
+    issues.expectClean()
+  })
+
   test('map route layers baseline', async ({ page }) => {
     await prepareFixturePage(page, { auth: true })
     const issues = watchPageIssues(page)

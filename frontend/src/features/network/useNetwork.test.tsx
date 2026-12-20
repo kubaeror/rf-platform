@@ -15,6 +15,9 @@ import {
   useNetworkBandwidth,
   useNetworkCities,
   useNetworkCity,
+  useNetworkCoverage,
+  useNetworkCoverageAnalytics,
+  useNetworkCoveragePacks,
   useNetworkFacilities,
   useNetworkIxpTraffic,
   useNetworkIxps,
@@ -38,6 +41,9 @@ import {
   makeCityConnectivity,
   makeCityDetail,
   makeCitySummary,
+  makeCoverageAnalytics,
+  makeCoveragePacks,
+  makeCoverageUnit,
   makeFacility,
   makeIxp,
   makeIxpTrafficResponse,
@@ -1156,6 +1162,177 @@ describe('network query hooks', () => {
     await waitFor(() => expect(signals).toHaveLength(2))
     analyticsHook.unmount()
     trafficHook.unmount()
+    await waitFor(() => {
+      expect(signals.every((signal) => signal.aborted)).toBe(true)
+    })
+  })
+
+  it('fetches coverage units, packs and analytics with exact keys and params', async () => {
+    const client = createClient()
+    const coverageRequests: URL[] = []
+    const packsRequests: URL[] = []
+    const analyticsRequests: URL[] = []
+    server.use(
+      http.get('/api/infra/v1/network/coverage', ({ request }) => {
+        coverageRequests.push(new URL(request.url))
+        return HttpResponse.json(makePage([makeCoverageUnit()]))
+      }),
+      http.get('/api/infra/v1/network/coverage/packs', ({ request }) => {
+        packsRequests.push(new URL(request.url))
+        return HttpResponse.json(makeCoveragePacks())
+      }),
+      http.get('/api/v1/analytics/network/coverage', ({ request }) => {
+        analyticsRequests.push(new URL(request.url))
+        return HttpResponse.json(makeCoverageAnalytics())
+      }),
+    )
+    const coverageParams = {
+      country: 'FR',
+      technology: 'FTTH',
+      metric: 'COVERAGE_PCT',
+      level: 'LAU',
+      period_date: '2026-09-30',
+      limit: 50,
+      offset: 0,
+    }
+    const analyticsParams = { country: 'FR', technology: 'FTTH' }
+
+    const coverageHook = renderHook(
+      () => useNetworkCoverage(coverageParams),
+      { wrapper: wrapperFor(client) },
+    )
+    const packsHook = renderHook(() => useNetworkCoveragePacks(), {
+      wrapper: wrapperFor(client),
+    })
+    const analyticsHook = renderHook(
+      () => useNetworkCoverageAnalytics(analyticsParams),
+      { wrapper: wrapperFor(client) },
+    )
+
+    await waitFor(() =>
+      expect(coverageHook.result.current.data?.items[0]?.unit_code).toBe(
+        'FR-LAU-1',
+      ),
+    )
+    await waitFor(() =>
+      expect(packsHook.result.current.data?.[0]?.source_key).toBe(
+        'ANACOM_COVERAGE',
+      ),
+    )
+    await waitFor(() =>
+      expect(analyticsHook.result.current.data?.by_country[0]?.units).toBe(2),
+    )
+
+    const coverageUrl = coverageRequests[0]
+    expect(coverageUrl?.pathname).toBe('/api/infra/v1/network/coverage')
+    expect(coverageUrl?.searchParams.get('country')).toBe('FR')
+    expect(coverageUrl?.searchParams.get('technology')).toBe('FTTH')
+    expect(coverageUrl?.searchParams.get('metric')).toBe('COVERAGE_PCT')
+    expect(coverageUrl?.searchParams.get('level')).toBe('LAU')
+    expect(coverageUrl?.searchParams.get('period_date')).toBe('2026-09-30')
+    expect(coverageUrl?.searchParams.get('limit')).toBe('50')
+    expect(coverageUrl?.searchParams.get('offset')).toBe('0')
+    expect(packsRequests[0]?.pathname).toBe(
+      '/api/infra/v1/network/coverage/packs',
+    )
+    expect(analyticsRequests[0]?.pathname).toBe(
+      '/api/v1/analytics/network/coverage',
+    )
+    expect(analyticsRequests[0]?.searchParams.get('country')).toBe('FR')
+    expect(analyticsRequests[0]?.searchParams.get('technology')).toBe('FTTH')
+    expect(analyticsRequests[0]?.searchParams.get('metric')).toBeNull()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'coverage', coverageParams],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['network', 'coverage', 'packs'],
+      }),
+    ).toBeDefined()
+    expect(
+      client.getQueryCache().find({
+        queryKey: ['analytics', 'network', 'coverage', analyticsParams],
+      }),
+    ).toBeDefined()
+  })
+
+  it('keeps previous coverage rows while the next page loads', async () => {
+    const client = createClient()
+    let releaseSecond: (() => void) | undefined
+    const second = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    server.use(
+      http.get('/api/infra/v1/network/coverage', async ({ request }) => {
+        const url = new URL(request.url)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        if (offset === 50) {
+          await second
+        }
+        return HttpResponse.json(
+          makePage(
+            [makeCoverageUnit({ unit_id: offset === 0 ? 101 : 102 })],
+            120,
+            offset,
+          ),
+        )
+      }),
+    )
+    const { result, rerender } = renderHook(
+      ({ value }) => useNetworkCoverage(value),
+      {
+        initialProps: { value: { limit: 50, offset: 0 } },
+        wrapper: wrapperFor(client),
+      },
+    )
+    await waitFor(() =>
+      expect(result.current.data?.items[0]?.unit_id).toBe(101),
+    )
+    rerender({ value: { limit: 50, offset: 50 } })
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(true))
+    expect(result.current.data?.items[0]?.unit_id).toBe(101)
+    releaseSecond?.()
+    await waitFor(() =>
+      expect(result.current.data?.items[0]?.unit_id).toBe(102),
+    )
+  })
+
+  it('propagates AbortSignal for coverage packs and analytics queries', async () => {
+    const client = createClient()
+    const signals: AbortSignal[] = []
+    const waitForAbort = async (request: Request) => {
+      signals.push(request.signal)
+      await new Promise<void>((resolve) => {
+        if (request.signal.aborted) {
+          resolve()
+          return
+        }
+        request.signal.addEventListener('abort', () => resolve(), {
+          once: true,
+        })
+      })
+    }
+    server.use(
+      http.get('/api/infra/v1/network/coverage/packs', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json(makeCoveragePacks())
+      }),
+      http.get('/api/v1/analytics/network/coverage', async ({ request }) => {
+        await waitForAbort(request)
+        return HttpResponse.json(makeCoverageAnalytics())
+      }),
+    )
+    const packsHook = renderHook(() => useNetworkCoveragePacks(), {
+      wrapper: wrapperFor(client),
+    })
+    const analyticsHook = renderHook(() => useNetworkCoverageAnalytics({}), {
+      wrapper: wrapperFor(client),
+    })
+    await waitFor(() => expect(signals).toHaveLength(2))
+    packsHook.unmount()
+    analyticsHook.unmount()
     await waitFor(() => {
       expect(signals.every((signal) => signal.aborted)).toBe(true)
     })

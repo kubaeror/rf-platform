@@ -30,6 +30,9 @@ import {
   makeCityConnectivity,
   makeCityDetail,
   makeCitySummary,
+  makeCoverageAnalytics,
+  makeCoveragePacks,
+  makeCoverageUnit,
   makeFacility,
   makeIxp,
   makeIxpTrafficResponse,
@@ -54,6 +57,9 @@ const requests = {
   outages: [] as URL[],
   outageAnalytics: [] as URL[],
   ixpTraffic: [] as URL[],
+  coverage: [] as URL[],
+  coveragePacks: [] as URL[],
+  coverageAnalytics: [] as URL[],
 }
 
 function citiesHandler(
@@ -233,6 +239,41 @@ function ixpTrafficHandler() {
   })
 }
 
+function coverageHandler() {
+  return http.get('/api/infra/v1/network/coverage', ({ request }) => {
+    const url = new URL(request.url)
+    requests.coverage.push(url)
+    const country = url.searchParams.get('country')
+    const technology = url.searchParams.get('technology')
+    const metric = url.searchParams.get('metric')
+    const level = url.searchParams.get('level')
+    const period = url.searchParams.get('period_date')
+    const items = [makeCoverageUnit()].filter((unit) => {
+      if (country && unit.country_code !== country) return false
+      if (technology && unit.technology !== technology) return false
+      if (metric && unit.metric !== metric) return false
+      if (level && unit.level !== level) return false
+      if (period && unit.period_date !== period) return false
+      return true
+    })
+    return HttpResponse.json(makePage(items, items.length))
+  })
+}
+
+function coveragePacksHandler() {
+  return http.get('/api/infra/v1/network/coverage/packs', ({ request }) => {
+    requests.coveragePacks.push(new URL(request.url))
+    return HttpResponse.json(makeCoveragePacks())
+  })
+}
+
+function coverageAnalyticsHandler() {
+  return http.get('/api/v1/analytics/network/coverage', ({ request }) => {
+    requests.coverageAnalytics.push(new URL(request.url))
+    return HttpResponse.json(makeCoverageAnalytics())
+  })
+}
+
 beforeAll(() => {
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.setPointerCapture = () => {}
@@ -250,6 +291,9 @@ beforeEach(() => {
   requests.outages.length = 0
   requests.outageAnalytics.length = 0
   requests.ixpTraffic.length = 0
+  requests.coverage.length = 0
+  requests.coveragePacks.length = 0
+  requests.coverageAnalytics.length = 0
   server.use(
     citiesHandler(),
     cityDetailHandler(),
@@ -265,6 +309,9 @@ beforeEach(() => {
     outagesHandler(),
     outageAnalyticsHandler(),
     ixpTrafficHandler(),
+    coverageHandler(),
+    coveragePacksHandler(),
+    coverageAnalyticsHandler(),
     http.get('/api/infra/v1/network/cities/:id/connectivity', ({ params }) =>
       HttpResponse.json(
         makeCityConnectivity({ city_id: Number(params.id), routes: [] }),
@@ -643,6 +690,7 @@ describe('NetworkPage', () => {
       'Analityka',
       'ASN i routing',
       'Awarie i ruch',
+      'Pokrycie',
       'Źródła',
     ])
 
@@ -709,6 +757,79 @@ describe('NetworkPage', () => {
       await screen.findByRole('heading', { level: 2, name: 'Awarie i ruch' }),
     ).toBeInTheDocument()
     expect(await screen.findAllByTestId('network-outage-row')).toHaveLength(2)
+
+    await user.click(screen.getByRole('tab', { name: 'Pokrycie' }))
+    await waitFor(() =>
+      expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+        'coverage',
+      ),
+    )
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Pokrycie' }),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findAllByTestId('network-coverage-unit-row'),
+    ).toHaveLength(1)
+  })
+
+  it('opens coverage deep link and applies URL filters to list and analytics requests, preserving them on tab switches', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp({
+      route:
+        '/network?tab=coverage&country=FR&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
+    })
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Pokrycie' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Pokrycie' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(
+      await screen.findAllByTestId('network-coverage-unit-row'),
+    ).toHaveLength(1)
+    await waitFor(() => {
+      const list = requests.coverage.at(-1)
+      expect(list?.searchParams.get('country')).toBe('FR')
+      expect(list?.searchParams.get('technology')).toBe('FTTH')
+      expect(list?.searchParams.get('metric')).toBe('COVERAGE_PCT')
+      expect(list?.searchParams.get('level')).toBe('LAU')
+      expect(list?.searchParams.get('period_date')).toBe('2026-09-30')
+      expect(list?.searchParams.get('limit')).toBe('50')
+      expect(list?.searchParams.get('offset')).toBe('0')
+      const analytics = requests.coverageAnalytics.at(-1)
+      expect(analytics?.searchParams.get('country')).toBe('FR')
+      expect(analytics?.searchParams.get('technology')).toBe('FTTH')
+      expect(analytics?.searchParams.get('metric')).toBeNull()
+    })
+    expect(requests.coveragePacks.length).toBeGreaterThan(0)
+    expect(new URLSearchParams(router.state.location.search).get('tab')).toBe(
+      'coverage',
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Miasta' }))
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Miasta' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    expect(
+      new URLSearchParams(router.state.location.search).get('tab'),
+    ).toBeNull()
+    await user.click(screen.getByRole('tab', { name: 'Pokrycie' }))
+    await waitFor(() => {
+      const params = new URLSearchParams(router.state.location.search)
+      expect(params.get('tab')).toBe('coverage')
+      expect(params.get('country')).toBe('FR')
+      expect(params.get('coverage_tech')).toBe('FTTH')
+      expect(params.get('coverage_metric')).toBe('COVERAGE_PCT')
+      expect(params.get('coverage_level')).toBe('LAU')
+      expect(params.get('coverage_period')).toBe('2026-09-30')
+    })
+    expect(
+      await screen.findAllByTestId('network-coverage-unit-row'),
+    ).toHaveLength(1)
   })
 
   it('open outages deep link applies URL filters to list, analytics and IXP requests', async () => {

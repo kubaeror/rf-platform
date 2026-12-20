@@ -1938,6 +1938,302 @@ function validateFixturePagination(url) {
   return { limit, offset }
 }
 
+const COVERAGE_SOURCE_KEYS = [
+  'ANACOM_COVERAGE',
+  'ARCEP_COVERAGE',
+  'OFCOM_CONNECTED_NATIONS',
+  'RTR_BROADBAND_ATLAS',
+]
+const COVERAGE_SOURCE_VALUES =
+  'ARCEP_COVERAGE, OFCOM_CONNECTED_NATIONS, RTR_BROADBAND_ATLAS, ANACOM_COVERAGE'
+const COVERAGE_TECHNOLOGY_VALUES = [
+  'FIXED',
+  'FTTH',
+  'FTTC',
+  'DSL',
+  'HFC',
+  'FWA',
+  '4G',
+  '5G',
+  '5G_SA',
+  'VHCN',
+  'GIGABIT',
+]
+const COVERAGE_METRIC_VALUES = [
+  'COVERAGE_PCT',
+  'PREMISES_COVERED',
+  'PREMISES_TOTAL',
+  'TAKEUP_PCT',
+  'MAX_DOWNLOAD_MBPS',
+  'MEDIAN_DOWNLOAD_MBPS',
+]
+const COVERAGE_LEVEL_VALUES = ['COUNTRY', 'NUTS', 'LAU', 'MUNICIPALITY']
+const COVERAGE_GEOGRAPHY_VALUES = ['PREMISES', 'OUTDOOR', 'INDOOR']
+const COVERAGE_COUNTRY_NAMES = {
+  AT: 'Austria',
+  FR: 'Francja',
+  GB: 'Wielka Brytania',
+  IT: 'Włochy',
+  PL: 'Polska',
+  PT: 'Portugalia',
+}
+
+function compareFixtureText(left, right) {
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
+function parseCoverageEnum(raw, allowed, message) {
+  if (raw === null) {
+    return { value: null, error: null }
+  }
+  const canonical = raw.toUpperCase()
+  if (!allowed.includes(canonical)) {
+    return { value: null, error: message }
+  }
+  return { value: canonical, error: null }
+}
+
+function parseCoverageCountry(url) {
+  const raw = normalizedParam(url, 'country')
+  if (raw === null) {
+    return { value: null, error: null }
+  }
+  const country = raw.toUpperCase()
+  if (!/^[A-Z]{2}$/.test(country)) {
+    return {
+      value: null,
+      error: 'country must be a two-letter country code',
+    }
+  }
+  return { value: country, error: null }
+}
+
+function parseCoveragePeriod(url) {
+  const raw = normalizedParam(url, 'period_date')
+  if (raw === null) {
+    return { value: null, error: null }
+  }
+  if (
+    !FIXTURE_ISO_DATE_RE.test(raw) ||
+    parseFixtureIsoDate(raw, false) === null
+  ) {
+    return {
+      value: null,
+      error: 'period_date must be an ISO-8601 date (YYYY-MM-DD)',
+    }
+  }
+  return { value: raw, error: null }
+}
+
+function fixtureCoverageActiveSources() {
+  return new Set(
+    fixtures.networkSources
+      .filter(
+        (source) =>
+          source.enabled && source.license_status === 'approved',
+      )
+      .map((source) => source.key),
+  )
+}
+
+function fixtureCoveragePacks() {
+  const active = fixtureCoverageActiveSources()
+  return fixtures.networkCoveragePacks
+    .filter((pack) => active.has(pack.source_key))
+    .map((pack) => ({ ...pack }))
+}
+
+function fixtureCoverageGatedUnits() {
+  const active = fixtureCoverageActiveSources()
+  return fixtures.networkCoverageUnits
+    .filter(
+      (unit) =>
+        COVERAGE_SOURCE_KEYS.includes(unit.source_key) &&
+        active.has(unit.source_key),
+    )
+    .map((unit, index) => ({ unit, index }))
+}
+
+const COVERAGE_GEOGRAPHY_RANK = {
+  PREMISES: 0,
+  OUTDOOR: 1,
+  INDOOR: 2,
+}
+
+function fixtureCoverageRankedLatest(entries) {
+  const best = new Map()
+  for (const entry of entries) {
+    const { unit, index } = entry
+    const key = `${unit.unit_id}|${unit.technology}|${unit.metric}`
+    const current = best.get(key)
+    if (!current) {
+      best.set(key, entry)
+      continue
+    }
+    const periodCompare = compareFixtureText(
+      unit.period_date,
+      current.unit.period_date,
+    )
+    const geographyCompare =
+      (COVERAGE_GEOGRAPHY_RANK[unit.geography_type] ?? 3) -
+      (COVERAGE_GEOGRAPHY_RANK[current.unit.geography_type] ?? 3)
+    const wins =
+      periodCompare > 0 ||
+      (periodCompare === 0 &&
+        (geographyCompare < 0 ||
+          (geographyCompare === 0 && index > current.index)))
+    if (wins) {
+      best.set(key, entry)
+    }
+  }
+  return [...best.values()]
+}
+
+function fixtureCoverageFilteredEntries(filters) {
+  const filtered = fixtureCoverageGatedUnits().filter(({ unit }) => {
+    if (filters.country && unit.country_code !== filters.country) return false
+    if (filters.technology && unit.technology !== filters.technology) return false
+    if (filters.metric && unit.metric !== filters.metric) return false
+    if (filters.level && unit.level !== filters.level) return false
+    if (filters.geographyType && unit.geography_type !== filters.geographyType)
+      return false
+    if (filters.source && unit.source_key !== filters.source) return false
+    if (filters.periodDate && unit.period_date !== filters.periodDate)
+      return false
+    return true
+  })
+  if (filters.periodDate) {
+    return filtered
+  }
+  return fixtureCoverageRankedLatest(filtered)
+}
+
+function compareFixtureCoverageUnits(left, right) {
+  if (left.value !== right.value) return right.value - left.value
+  return (
+    compareFixtureText(left.unit_name, right.unit_name) ||
+    compareFixtureText(left.unit_code, right.unit_code) ||
+    left.unit_id - right.unit_id ||
+    compareFixtureText(right.period_date, left.period_date) ||
+    compareFixtureText(left.technology, right.technology) ||
+    compareFixtureText(left.metric, right.metric) ||
+    compareFixtureText(left.geography_type, right.geography_type) ||
+    compareFixtureText(left.source_key, right.source_key)
+  )
+}
+
+function fixtureCoverageMedian(values) {
+  const sorted = [...values].sort((left, right) => left - right)
+  const middle = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 === 1) {
+    return sorted[middle]
+  }
+  return (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+function fixtureCoverageTechStats(rows) {
+  const groups = new Map()
+  for (const row of rows) {
+    const key = `${row.technology}|${row.metric}|${row.unit}|${row.source_key}`
+    let group = groups.get(key)
+    if (!group) {
+      group = {
+        technology: row.technology,
+        metric: row.metric,
+        unit: row.unit,
+        source_key: row.source_key,
+        values: [],
+        unitIds: new Set(),
+        periodMax: row.period_date,
+      }
+      groups.set(key, group)
+    }
+    group.values.push(row.value)
+    group.unitIds.add(row.unit_id)
+    if (row.period_date > group.periodMax) {
+      group.periodMax = row.period_date
+    }
+  }
+  return [...groups.values()]
+    .map((group) => ({
+      technology: group.technology,
+      metric: group.metric,
+      unit: group.unit,
+      units: group.unitIds.size,
+      min_value: Math.min(...group.values),
+      median_value: fixtureCoverageMedian(group.values),
+      max_value: Math.max(...group.values),
+      period_max: group.periodMax,
+      source_key: group.source_key,
+    }))
+    .sort(
+      (left, right) =>
+        compareFixtureText(left.technology, right.technology) ||
+        compareFixtureText(left.metric, right.metric) ||
+        compareFixtureText(left.unit, right.unit) ||
+        compareFixtureText(left.source_key, right.source_key),
+    )
+}
+
+function fixtureCoverageAnalytics(country, technology) {
+  const packs = fixtureCoveragePacks()
+  const available = packs.length > 0
+  const rows = fixtureCoverageFilteredEntries({
+    country,
+    technology,
+  }).map(({ unit }) => unit)
+
+  const countryCodes = [...new Set(rows.map((row) => row.country_code))].sort(
+    compareFixtureText,
+  )
+  const byCountry = countryCodes.map((countryCode) => {
+    const countryRows = rows.filter(
+      (row) => row.country_code === countryCode,
+    )
+    return {
+      country_code: countryCode,
+      country_name_pl:
+        COVERAGE_COUNTRY_NAMES[countryCode] ?? countryCode,
+      units: new Set(countryRows.map((row) => row.unit_id)).size,
+      latest_period: countryRows.reduce(
+        (latest, row) => (row.period_date > latest ? row.period_date : latest),
+        '',
+      ),
+      technology_breakdown: fixtureCoverageTechStats(countryRows),
+    }
+  })
+
+  const bySource = COVERAGE_SOURCE_KEYS.map((sourceKey) => {
+    const sourceRows = rows.filter((row) => row.source_key === sourceKey)
+    return {
+      source_key: sourceKey,
+      units: new Set(sourceRows.map((row) => row.unit_id)).size,
+      stats: sourceRows.length,
+      latest_period:
+        sourceRows.length > 0
+          ? sourceRows.reduce(
+              (latest, row) =>
+                row.period_date > latest ? row.period_date : latest,
+              '',
+            )
+          : null,
+      data_available: sourceRows.length > 0,
+    }
+  })
+
+  return {
+    generated_at: fixtures.FIXTURE_NOW,
+    gated: !available,
+    available,
+    country_code: country,
+    packs,
+    by_country: byCountry,
+    by_technology: fixtureCoverageTechStats(rows),
+    by_source: bySource,
+  }
+}
+
 function fixtureIxpSamplesForRange(samples, range) {
   return samples.filter((sample) => {
     const start = Date.UTC(
@@ -4812,6 +5108,133 @@ async function handleApi(request, response, url) {
       .filter((sample) => ixpId === null || sample.ixp_id === ixpId)
       .slice(0, limit)
     sendJson(response, { ...base, samples })
+    return
+  }
+
+  // --- Country coverage packs and analytics (Wave 7 Task 18) ---------------
+  if (path === '/api/infra/v1/network/coverage/packs' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    sendJson(response, fixtureCoveragePacks())
+    return
+  }
+
+  if (path === '/api/infra/v1/network/coverage' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = parseCoverageCountry(url)
+    if (country.error) {
+      sendError(response, 400, 'bad_request', country.error)
+      return
+    }
+    const technology = parseCoverageEnum(
+      normalizedParam(url, 'technology'),
+      COVERAGE_TECHNOLOGY_VALUES,
+      `technology must be one of ${COVERAGE_TECHNOLOGY_VALUES.join(', ')}`,
+    )
+    if (technology.error) {
+      sendError(response, 400, 'bad_request', technology.error)
+      return
+    }
+    const metric = parseCoverageEnum(
+      normalizedParam(url, 'metric'),
+      COVERAGE_METRIC_VALUES,
+      `metric must be one of ${COVERAGE_METRIC_VALUES.join(', ')}`,
+    )
+    if (metric.error) {
+      sendError(response, 400, 'bad_request', metric.error)
+      return
+    }
+    const level = parseCoverageEnum(
+      normalizedParam(url, 'level'),
+      COVERAGE_LEVEL_VALUES,
+      `level must be one of ${COVERAGE_LEVEL_VALUES.join(', ')}`,
+    )
+    if (level.error) {
+      sendError(response, 400, 'bad_request', level.error)
+      return
+    }
+    const geographyType = parseCoverageEnum(
+      normalizedParam(url, 'geography_type'),
+      COVERAGE_GEOGRAPHY_VALUES,
+      `geography_type must be one of ${COVERAGE_GEOGRAPHY_VALUES.join(', ')}`,
+    )
+    if (geographyType.error) {
+      sendError(response, 400, 'bad_request', geographyType.error)
+      return
+    }
+    const source = parseCoverageEnum(
+      normalizedParam(url, 'source'),
+      COVERAGE_SOURCE_KEYS,
+      `source must be one of ${COVERAGE_SOURCE_VALUES}`,
+    )
+    if (source.error) {
+      sendError(response, 400, 'bad_request', source.error)
+      return
+    }
+    const period = parseCoveragePeriod(url)
+    if (period.error) {
+      sendError(response, 400, 'bad_request', period.error)
+      return
+    }
+    const pagination = validateFixturePagination(url)
+    if (pagination.error) {
+      sendError(response, 400, 'bad_request', pagination.error)
+      return
+    }
+    const items = fixtureCoverageFilteredEntries({
+      country: country.value,
+      technology: technology.value,
+      metric: metric.value,
+      level: level.value,
+      geographyType: geographyType.value,
+      source: source.value,
+      periodDate: period.value,
+    })
+      .map(({ unit }) => unit)
+      .sort(compareFixtureCoverageUnits)
+    sendJson(
+      response,
+      fixtures.page(
+        items.slice(
+          pagination.offset,
+          pagination.offset + pagination.limit,
+        ),
+        items.length,
+        pagination.limit,
+        pagination.offset,
+      ),
+    )
+    return
+  }
+
+  if (path === '/api/v1/analytics/network/coverage' && method === 'GET') {
+    if (url.searchParams.has('as_of')) {
+      sendError(response, 400, 'bad_request', 'as_of is not supported for current data')
+      return
+    }
+    const country = parseCoverageCountry(url)
+    if (country.error) {
+      sendError(response, 400, 'bad_request', country.error)
+      return
+    }
+    const technology = parseCoverageEnum(
+      normalizedParam(url, 'technology'),
+      COVERAGE_TECHNOLOGY_VALUES,
+      `technology must be one of ${COVERAGE_TECHNOLOGY_VALUES.join(', ')}`,
+    )
+    if (technology.error) {
+      sendError(response, 400, 'bad_request', technology.error)
+      return
+    }
+    sendJson(
+      response,
+      fixtureCoverageAnalytics(country.value, technology.value),
+    )
     return
   }
 

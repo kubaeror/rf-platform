@@ -3604,3 +3604,74 @@ export interface NetworkIxpTrafficResponse {
   notice: string
   samples: NetworkIxpTrafficSummary[]
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7 country coverage packs, unit summaries and analytics
+// ---------------------------------------------------------------------------
+
+export interface NetworkCoverageUnitSummary {
+  unit_id: number
+  unit_code: string
+  unit_name: string
+  country_code: string
+  level: string
+  technology: string
+  metric: string
+  value: number
+  unit: string
+  period_date: string
+  geography_type: string
+  source_key: string
+  has_geometry: boolean
+}
+
+export interface NetworkCoveragePackSummary {
+  source_key: string
+  country_code: string
+  license: string | null
+  attribution: string | null
+  terms_url: string | null
+  dataset_version: string | null
+  latest_period: string | null
+  unit_count: number
+  data_available: boolean
+}
+
+export interface NetworkCoverageTechStats {
+  technology: string
+  metric: string
+  unit: string
+  units: number
+  min_value: number
+  median_value: number
+  max_value: number
+  period_max: string
+  source_key: string
+}
+
+export interface NetworkCoverageCountryStats {
+  country_code: string
+  country_name_pl: string
+  units: number
+  latest_period: string
+  technology_breakdown: NetworkCoverageTechStats[]
+}
+
+export interface NetworkCoverageSourceStats {
+  source_key: string
+  units: number
+  stats: number
+  latest_period: string | null
+  data_available: boolean
+}
+
+export interface NetworkCoverageAnalyticsResponse {
+  generated_at: string
+  gated: boolean
+  available: boolean
+  country_code: string | null
+  packs: NetworkCoveragePackSummary[]
+  by_country: NetworkCoverageCountryStats[]
+  by_technology: NetworkCoverageTechStats[]
+  by_source: NetworkCoverageSourceStats[]
+}

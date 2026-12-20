@@ -237,7 +237,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(26)
+    await expect(sourceRows).toHaveCount(34)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -288,6 +288,28 @@ test.describe('network cities and infrastructure', () => {
       await expect(row).toContainText('Oczekuje na zgodę')
       await expect(row).toContainText('Brak danych')
       await expect(row).toContainText('Rekordy: 0')
+    }
+    for (const coverageKey of [
+      'ARCEP_COVERAGE',
+      'OFCOM_CONNECTED_NATIONS',
+      'RTR_BROADBAND_ATLAS',
+      'ANACOM_COVERAGE',
+    ]) {
+      const row = sourceRows.filter({ hasText: coverageKey })
+      await expect(row).toContainText('Aktywne')
+      await expect(row).toContainText('Dane dostępne')
+    }
+    const agcomRow = sourceRows.filter({ hasText: 'IT_AGCOM_COVERAGE' })
+    await expect(agcomRow).toContainText('Wyłączone')
+    await expect(agcomRow).toContainText('Brak danych')
+    for (const pendingCoverageKey of [
+      'EU_BROADBAND_COVERAGE',
+      'EU_DESI_DIGITAL_DECADE',
+      'EU_NATIONAL_COVERAGE',
+    ]) {
+      const row = sourceRows.filter({ hasText: pendingCoverageKey })
+      await expect(row).toContainText('Oczekuje na zgodę')
+      await expect(row).toContainText('Brak danych')
     }
     await expect(
       page.getByText(
@@ -1268,7 +1290,50 @@ test.describe('network outages and traffic tab', () => {
         data_available: boolean
       }>
     }
-    expect(sourceBody.sources).toHaveLength(26)
+    expect(sourceBody.sources).toHaveLength(34)
+    expect(
+      sourceBody.sources.filter((source) =>
+        ['ARCEP_COVERAGE', 'OFCOM_CONNECTED_NATIONS', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE'].includes(source.key),
+      ),
+    ).toEqual(
+      expect.arrayContaining(
+        ['ARCEP_COVERAGE', 'OFCOM_CONNECTED_NATIONS', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE'].map(
+          (key) =>
+            expect.objectContaining({
+              key,
+              enabled: true,
+              license_status: 'approved',
+              data_available: true,
+            }),
+        ),
+      ),
+    )
+    expect(
+      sourceBody.sources.find((source) => source.key === 'IT_AGCOM_COVERAGE'),
+    ).toEqual(
+      expect.objectContaining({
+        enabled: false,
+        license_status: 'approved',
+        record_count: 0,
+        data_available: false,
+      }),
+    )
+    for (const key of [
+      'EU_BROADBAND_COVERAGE',
+      'EU_DESI_DIGITAL_DECADE',
+      'EU_NATIONAL_COVERAGE',
+    ]) {
+      expect(
+        sourceBody.sources.find((source) => source.key === key),
+      ).toEqual(
+        expect.objectContaining({
+          enabled: false,
+          license_status: 'pending',
+          record_count: 0,
+          data_available: false,
+        }),
+      )
+    }
     expect(
       sourceBody.sources.filter((source) =>
         ['CLOUDFLARE_RADAR', 'OONI', 'PCH_IXP_DIRECTORY'].includes(source.key),
@@ -1487,7 +1552,7 @@ test.describe('network outages and traffic tab', () => {
       .poll(() => searchParam(page, 'tab'))
       .toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(26)
+    await expect(sourceRows).toHaveCount(34)
     await expect(
       sourceRows.filter({ hasText: 'PCH_IXP_DIRECTORY' }),
     ).toContainText('Aktywne')
@@ -1500,6 +1565,281 @@ test.describe('network outages and traffic tab', () => {
     await expect(sourceRows.filter({ hasText: 'ISOC_PULSE' })).toContainText(
       'Oczekuje na zgodę',
     )
+    await expect(
+      sourceRows.filter({ hasText: 'IT_AGCOM_COVERAGE' }),
+    ).toContainText('Wyłączone')
+    await expect(
+      sourceRows.filter({ hasText: 'EU_BROADBAND_COVERAGE' }),
+    ).toContainText('Oczekuje na zgodę')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+})
+
+test.describe('network country coverage tab', () => {
+  test('shows country coverage packs, licence attribution, aggregated units and filters without address data', async ({
+    page,
+    request,
+  }) => {
+    const coverageAsOf = await request.get(
+      '/api/infra/v1/network/coverage?as_of=2026-01-01',
+    )
+    expect(coverageAsOf.status()).toBe(400)
+    expect(
+      ((await coverageAsOf.json()) as { error?: { message?: string } }).error
+        ?.message,
+    ).toBe('as_of is not supported for current data')
+    for (const path of [
+      '/api/infra/v1/network/coverage/packs?as_of=2026-01-01',
+      '/api/v1/analytics/network/coverage?as_of=2026-01-01',
+    ]) {
+      const response = await request.get(path)
+      expect(response.status(), path).toBe(400)
+      expect(
+        ((await response.json()) as { error?: { message?: string } }).error
+          ?.message,
+        path,
+      ).toBe('as_of is not supported for current data')
+    }
+    for (const path of [
+      '/api/infra/v1/network/coverage?source=IT_AGCOM_COVERAGE',
+      '/api/infra/v1/network/coverage?source=EU_BROADBAND_COVERAGE',
+      '/api/infra/v1/network/coverage?limit=201',
+      '/api/v1/analytics/network/coverage?technology=NOPE',
+    ]) {
+      expect((await request.get(path)).status(), path).toBe(400)
+    }
+    const coverageResponse = await request.get(
+      '/api/infra/v1/network/coverage?limit=200',
+    )
+    expect(coverageResponse.status()).toBe(200)
+    const coverageBody = (await coverageResponse.json()) as {
+      items: Array<Record<string, unknown>>
+    }
+    expect(coverageBody.items).toHaveLength(14)
+    const serialized = JSON.stringify(coverageBody)
+    for (const key of [
+      '"address"',
+      '"postcode"',
+      '"postal_code"',
+      '"lat"',
+      '"lon"',
+      '"geom"',
+      '"geometry"',
+      '"raw"',
+      '"email"',
+      '"phone"',
+      '"contact"',
+      '"consent_reference"',
+    ]) {
+      expect(serialized).not.toContain(key)
+    }
+    expect(serialized).not.toContain('Testowo')
+    expect(serialized).not.toContain('Test Italia')
+
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=coverage')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('tab', { name: 'Pokrycie', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true')
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Pokrycie', exact: true }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-coverage-aggregate-note')).toHaveText(
+      'Dane zagregowane (LAU/gmina/kraj) — bez adresów, punktów, postcode i danych osobowych; brak pokrycia nie oznacza braku usługi.',
+    )
+    await expect(page.getByTestId('network-coverage-pending-note')).toContainText(
+      'IT AGCOM',
+    )
+    await expect(page.getByTestId('network-coverage-attribution')).toHaveText(
+      'ARCEP (Licence Ouverte) · © Ofcom — Connected Nations (OGL v3.0) · Breitbandatlas © RTR-GmbH/Breitbandbüro (CC BY 3.0 AT) · ANACOM — GEO.ANACOM (CC BY 4.0)',
+    )
+
+    await expect(page.getByTestId('network-coverage-kpi-packs')).toContainText(
+      '4',
+    )
+    await expect(
+      page.getByTestId('network-coverage-kpi-countries'),
+    ).toContainText('4')
+    await expect(page.getByTestId('network-coverage-kpi-units')).toContainText(
+      '10',
+    )
+    await expect(
+      page.getByTestId('network-coverage-kpi-sources'),
+    ).toContainText('4')
+
+    const packCards = page.getByTestId('network-coverage-pack-card')
+    await expect(packCards).toHaveCount(4)
+    const arcepCard = packCards.filter({ hasText: 'ARCEP_COVERAGE' })
+    await expect(arcepCard).toContainText('FR')
+    await expect(arcepCard).toContainText(
+      'Licence Ouverte / Open Licence (Etalab)',
+    )
+    await expect(arcepCard).toContainText(
+      'ARCEP — Mon réseau mobile / données ouvertes (data.gouv.fr, Licence Ouverte)',
+    )
+    await expect(arcepCard).toContainText('arcep-2026-q3')
+    const ofcomCard = packCards.filter({ hasText: 'OFCOM_CONNECTED_NATIONS' })
+    await expect(ofcomCard).toContainText('GB')
+    await expect(ofcomCard).toContainText('Open Government Licence v3.0')
+    await expect(ofcomCard).toContainText('ofcom-2026-q3')
+    const rtrCard = packCards.filter({ hasText: 'RTR_BROADBAND_ATLAS' })
+    await expect(rtrCard).toContainText('AT')
+    await expect(rtrCard).toContainText('CC BY 3.0 AT')
+    await expect(rtrCard).toContainText(
+      'Breitbandatlas — © RTR-GmbH / Breitbandbüro (CC BY 3.0 AT)',
+    )
+    const anacomCard = packCards.filter({ hasText: 'ANACOM_COVERAGE' })
+    await expect(anacomCard).toContainText('PT')
+    await expect(anacomCard).toContainText('CC BY 4.0')
+    await expect(anacomCard).toContainText(
+      'ANACOM — Cobertura da Rede Fixa de Comunicações Eletrónicas (GEO.ANACOM, CC BY 4.0)',
+    )
+    for (const [name, href] of [
+      ['Warunki użycia: ARCEP', 'https://www.data.gouv.fr/datasets/mon-reseau-mobile'],
+      [
+        'Warunki użycia: Ofcom Connected Nations',
+        'https://www.ofcom.org.uk/about-ofcom/our-research/opendata',
+      ],
+      ['Warunki użycia: RTR Breitbandatlas', 'https://www.data.gv.at/breitbandatlas'],
+      [
+        'Warunki użycia: ANACOM',
+        'https://dados.gov.pt/datasets/cobertura-da-rede-fixa-de-comunicacoes-eletronicas',
+      ],
+    ] as const) {
+      const link = page.getByRole('link', { name, exact: true })
+      await expect(link).toHaveAttribute('href', href)
+      await expect(link).toHaveAttribute('target', '_blank')
+      await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    }
+
+    const unitRows = page.getByTestId('network-coverage-unit-row')
+    await expect(unitRows).toHaveCount(14)
+    const alphaRow = unitRows
+      .filter({ hasText: 'FR-LAU-1' })
+      .filter({ hasText: '80%' })
+    await expect(alphaRow).toHaveCount(1)
+    await expect(alphaRow).toContainText('Testbourg Alpha')
+    await expect(alphaRow).toContainText('FR-LAU-1')
+    await expect(alphaRow).toContainText('FR')
+    await expect(alphaRow).toContainText('Gmina / LAU')
+    await expect(alphaRow).toContainText('Światłowód FTTH')
+    await expect(alphaRow).toContainText('Zasięg pokrycia')
+    await expect(alphaRow).toContainText('30.09.2026')
+    await expect(alphaRow).toContainText('Lokalizacje')
+    await expect(alphaRow).toContainText('Geometria dostępna')
+    await expect(alphaRow).toContainText('ARCEP')
+    const betaRow = unitRows.filter({ hasText: 'Testbourg Beta' })
+    await expect(betaRow).toContainText('60%')
+    await expect(betaRow).toContainText('Brak geometrii')
+    const ptRow = unitRows.filter({ hasText: '940,5 Mbps' })
+    await expect(ptRow).toContainText('Testópolis')
+    await expect(ptRow).toContainText('PT')
+    await expect(ptRow).toContainText('Stacjonarna')
+    await expect(ptRow).toContainText('Maksymalna przepustowość pobierania')
+    await expect(ptRow).toContainText('ANACOM')
+
+    for (const forbidden of [
+      'COVERAGE_PCT',
+      'MAX_DOWNLOAD_MBPS',
+      'MUNICIPALITY',
+      'PREMISES',
+      'OUTDOOR',
+      'ul. Testowa',
+      '00-001',
+      'raw@example.test',
+    ]) {
+      await expect(page.locator('body')).not.toContainText(forbidden)
+    }
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByLabel('Kraj (ISO2)').fill('gb')
+    await expect.poll(() => searchParam(page, 'country')).toBe('GB')
+    await expect(unitRows).toHaveCount(3)
+    await expect(
+      page.getByTestId('network-coverage-kpi-countries'),
+    ).toContainText('1')
+
+    await selectOption(page, 'Filtr technologii pokrycia', 'Światłowód FTTH')
+    await expect
+      .poll(() => searchParam(page, 'coverage_tech'))
+      .toBe('FTTH')
+    await expect(unitRows).toHaveCount(3)
+    await selectOption(page, 'Filtr metryki pokrycia', 'Zasięg pokrycia')
+    await expect
+      .poll(() => searchParam(page, 'coverage_metric'))
+      .toBe('COVERAGE_PCT')
+    await expect(unitRows).toHaveCount(3)
+    await selectOption(page, 'Filtr poziomu pokrycia', 'Gmina / LAU')
+    await expect
+      .poll(() => searchParam(page, 'coverage_level'))
+      .toBe('LAU')
+    await expect(unitRows).toHaveCount(2)
+    await page.getByLabel('Okres (data)').fill('2026-09-30')
+    await expect
+      .poll(() => searchParam(page, 'coverage_period'))
+      .toBe('2026-09-30')
+    await expect(unitRows).toHaveCount(2)
+    const testburgNorth = unitRows.filter({ hasText: 'Testburg North' })
+    await expect(testburgNorth).toContainText('85%')
+    await expect(testburgNorth).toContainText('Brak geometrii')
+    await expect(testburgNorth).toContainText('GB')
+    await expect(testburgNorth).toContainText('Gmina / LAU')
+    await expect(testburgNorth).toContainText('30.09.2026')
+    await expect(testburgNorth).toContainText('Ofcom Connected Nations')
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    for (const key of [
+      'country',
+      'coverage_tech',
+      'coverage_metric',
+      'coverage_level',
+      'coverage_period',
+    ]) {
+      await expect.poll(() => searchParam(page, key)).toBeNull()
+    }
+    await expect(unitRows).toHaveCount(14)
+
+    await selectOption(page, 'Filtr technologii pokrycia', 'Stacjonarna')
+    await expect
+      .poll(() => searchParam(page, 'coverage_tech'))
+      .toBe('FIXED')
+    await expect(unitRows).toHaveCount(1)
+    await selectOption(
+      page,
+      'Filtr metryki pokrycia',
+      'Maksymalna przepustowość pobierania',
+    )
+    await expect
+      .poll(() => searchParam(page, 'coverage_metric'))
+      .toBe('MAX_DOWNLOAD_MBPS')
+    await expect(unitRows).toHaveCount(1)
+    await expect(unitRows.first()).toContainText('Testópolis')
+    await expect(unitRows.first()).toContainText('940,5 Mbps')
+    await expect(unitRows.first()).toContainText('ANACOM')
+    await expect(page.locator('body')).not.toContainText('MAX_DOWNLOAD_MBPS')
+
+    await page.getByRole('button', { name: 'Wyczyść filtry' }).click()
+    await page.getByRole('tab', { name: 'Źródła', exact: true }).click()
+    await expect.poll(() => searchParam(page, 'tab')).toBe('sources')
+    const sourceRows = page.getByTestId('network-source-row')
+    await expect(sourceRows).toHaveCount(34)
+    const agcomRow = sourceRows.filter({ hasText: 'IT_AGCOM_COVERAGE' })
+    await expect(agcomRow).toContainText('Wyłączone')
+    await expect(agcomRow).toContainText('Brak danych')
+    await expect(
+      sourceRows.filter({ hasText: 'EU_BROADBAND_COVERAGE' }),
+    ).toContainText('Oczekuje na zgodę')
+    await expect(
+      sourceRows.filter({ hasText: 'ARCEP_COVERAGE' }),
+    ).toContainText('Dane dostępne')
     await expectNoHorizontalOverflow(page)
     await expectNoSeriousAxeViolations(page)
     issues.expectClean()

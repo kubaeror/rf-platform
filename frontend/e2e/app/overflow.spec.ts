@@ -660,6 +660,51 @@ test.describe('hard viewport overflow coverage', () => {
     issues.expectClean()
   })
 
+  test('network coverage packs, filters and tables fit at 360x800', async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== 'app-mobile-360',
+      'Runs in the dedicated 360px project.',
+    )
+    await prepareFixturePage(page, { auth: true })
+    const issues = watchPageIssues(page)
+
+    await gotoFixture(page, '/network?tab=coverage')
+    await waitForRouteReady(page, { heading: 'Sieć i miasta' })
+    await expect(
+      page.getByRole('heading', { level: 2, name: 'Pokrycie' }),
+    ).toBeVisible()
+    await expect(page.getByTestId('network-coverage-pack-card')).toHaveCount(4)
+    await expect(page.getByTestId('network-coverage-unit-row')).toHaveCount(14)
+    await expect(page.getByTestId('network-coverage-country-row')).toHaveCount(4)
+    await expect(
+      page.getByTestId('network-coverage-technology-row'),
+    ).toHaveCount(8)
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+
+    await selectOption(page, 'Filtr technologii pokrycia', 'Stacjonarna')
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('coverage_tech'))
+      .toBe('FIXED')
+    await selectOption(
+      page,
+      'Filtr metryki pokrycia',
+      'Maksymalna przepustowość pobierania',
+    )
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('coverage_metric'))
+      .toBe('MAX_DOWNLOAD_MBPS')
+    await expect(page.getByTestId('network-coverage-unit-row')).toHaveCount(1)
+    await expect(page.getByTestId('network-coverage-unit-row').first()).toContainText(
+      '940,5 Mbps',
+    )
+    await expectNoHorizontalOverflow(page)
+    await expectNoSeriousAxeViolations(page)
+    issues.expectClean()
+  })
+
   test('station comparison panel fits at 360x800', async ({
     page,
   }, testInfo) => {

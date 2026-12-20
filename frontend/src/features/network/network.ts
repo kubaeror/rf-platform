@@ -702,3 +702,143 @@ export function formatOutageWindow(
   }
   return 'Brak danych'
 }
+
+// ---------------------------------------------------------------------------
+// Wave 7: country coverage packs and aggregated coverage indicators
+// ---------------------------------------------------------------------------
+
+export const COVERAGE_ATTRIBUTION =
+  'ARCEP (Licence Ouverte) · © Ofcom — Connected Nations (OGL v3.0) · Breitbandatlas © RTR-GmbH/Breitbandbüro (CC BY 3.0 AT) · ANACOM — GEO.ANACOM (CC BY 4.0)'
+
+export const COVERAGE_AGGREGATE_NOTE =
+  'Dane zagregowane (LAU/gmina/kraj) — bez adresów, punktów, postcode i danych osobowych; brak pokrycia nie oznacza braku usługi.'
+
+export const COVERAGE_GATED_NOTE =
+  'Brak zatwierdzonych i włączonych pakietów pokrycia — źródła oczekujące lub wyłączone nie są wyświetlane.'
+
+export const COVERAGE_PENDING_NOTE =
+  'Źródła pokrycia są publikowane wyłącznie po zatwierdzeniu licencji i włączeniu — źródła oczekujące lub wyłączone (m.in. IT AGCOM, EU) nie są wyświetlane.'
+
+export const COVERAGE_TECH_LABELS = {
+  FIXED: 'Stacjonarna',
+  FTTH: 'Światłowód FTTH',
+  FTTC: 'Światłowód FTTC',
+  DSL: 'DSL',
+  HFC: 'Telewizja kablowa (HFC)',
+  FWA: 'FWA (dostęp bezprzewodowy)',
+  '4G': '4G LTE',
+  '5G': '5G',
+  '5G_SA': '5G SA (samodzielne)',
+  VHCN: 'VHCN (bardzo wysokoprzepustowa sieć)',
+  GIGABIT: 'Gigabit (≥1 Gb/s)',
+} as const
+
+export const COVERAGE_METRIC_LABELS = {
+  COVERAGE_PCT: 'Zasięg pokrycia',
+  PREMISES_COVERED: 'Pokryte lokalizacje',
+  PREMISES_TOTAL: 'Wszystkie lokalizacje',
+  TAKEUP_PCT: 'Wskaźnik penetracji',
+  MAX_DOWNLOAD_MBPS: 'Maksymalna przepustowość pobierania',
+  MEDIAN_DOWNLOAD_MBPS: 'Mediana przepustowości pobierania',
+} as const
+
+export const COVERAGE_LEVEL_LABELS = {
+  COUNTRY: 'Kraj',
+  NUTS: 'Region NUTS',
+  LAU: 'Gmina / LAU',
+  MUNICIPALITY: 'Gmina',
+} as const
+
+export const COVERAGE_GEOGRAPHY_LABELS = {
+  PREMISES: 'Lokalizacje',
+  OUTDOOR: 'Na zewnątrz',
+  INDOOR: 'Wewnątrz',
+} as const
+
+export const COVERAGE_UNIT_LABELS = {
+  percent: '%',
+  premises: 'lokale',
+  Mbps: 'Mbps',
+} as const
+
+export const COVERAGE_SOURCE_LABELS = {
+  ARCEP_COVERAGE: 'ARCEP',
+  OFCOM_CONNECTED_NATIONS: 'Ofcom Connected Nations',
+  RTR_BROADBAND_ATLAS: 'RTR Breitbandatlas',
+  ANACOM_COVERAGE: 'ANACOM',
+  IT_AGCOM_COVERAGE: 'AGCOM BroadbandMap',
+  EU_BROADBAND_COVERAGE: 'EU Open Data Portal — pokrycie',
+  EU_DESI_DIGITAL_DECADE: 'DESI / Digital Decade',
+  EU_NATIONAL_COVERAGE: 'Krajowe portale pokrycia',
+} as const
+
+const COVERAGE_NUMBER_FORMAT = new Intl.NumberFormat('pl-PL', {
+  maximumFractionDigits: 2,
+})
+
+/** Polish label for a coverage technology without exposing raw enum values. */
+export function coverageTechLabel(value: unknown): string {
+  return lookupLabel(COVERAGE_TECH_LABELS, value)
+}
+
+/** Polish label for a coverage metric key. */
+export function coverageMetricLabel(value: unknown): string {
+  return lookupLabel(COVERAGE_METRIC_LABELS, value)
+}
+
+/** Polish label for a coverage unit administrative level. */
+export function coverageLevelLabel(value: unknown): string {
+  return lookupLabel(COVERAGE_LEVEL_LABELS, value)
+}
+
+/** Polish label for a coverage geometry geography type. */
+export function coverageGeographyLabel(value: unknown): string {
+  return lookupLabel(COVERAGE_GEOGRAPHY_LABELS, value)
+}
+
+/** Friendly label for a coverage source/pack key. */
+export function coverageSourceLabel(value: unknown): string {
+  return lookupLabel(COVERAGE_SOURCE_LABELS, value)
+}
+
+/** Explicit unit label for a coverage statistic. */
+export function coverageUnitLabel(value: unknown): string {
+  return lookupLabel(COVERAGE_UNIT_LABELS, value)
+}
+
+/** Format a coverage value together with its explicit contract unit. */
+export function formatCoverageValue(
+  value: number | null | undefined,
+  unit: unknown,
+): string {
+  if (
+    value === null ||
+    value === undefined ||
+    !Number.isFinite(value)
+  ) {
+    return 'Brak danych'
+  }
+  const formatted = COVERAGE_NUMBER_FORMAT.format(value)
+  const normalized = typeof unit === 'string' ? unit.trim() : ''
+  switch (normalized) {
+    case 'percent':
+      return `${formatted}%`
+    case 'premises':
+      return `${formatted} lokale`
+    case 'Mbps':
+      return `${formatted} Mbps`
+    default:
+      return `${formatted} (nieznana jednostka)`
+  }
+}
+
+/** Format a nullable coverage period date, falling back to `Brak danych`. */
+export function formatCoverageDate(
+  value: string | null | undefined,
+): string {
+  if (!value) {
+    return 'Brak danych'
+  }
+  const formatted = formatDate(value)
+  return formatted === EMPTY_VALUE ? 'Brak danych' : formatted
+}

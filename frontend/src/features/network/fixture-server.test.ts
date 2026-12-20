@@ -130,6 +130,90 @@ const PCH_TRAFFIC_UNIT_NOTE =
 const IXP_TRAFFIC_PENDING_NOTE =
   'Statystyki IXP_OPTIONAL: wymagana umowa i pisemna zgoda.'
 
+const COVERAGE_UNIT_KEYS = [
+  'country_code',
+  'geography_type',
+  'has_geometry',
+  'level',
+  'metric',
+  'period_date',
+  'source_key',
+  'technology',
+  'unit',
+  'unit_code',
+  'unit_id',
+  'unit_name',
+  'value',
+]
+
+const COVERAGE_PACK_KEYS = [
+  'attribution',
+  'country_code',
+  'data_available',
+  'dataset_version',
+  'latest_period',
+  'license',
+  'source_key',
+  'terms_url',
+  'unit_count',
+]
+
+const COVERAGE_TECH_STATS_KEYS = [
+  'max_value',
+  'median_value',
+  'metric',
+  'min_value',
+  'period_max',
+  'source_key',
+  'technology',
+  'unit',
+  'units',
+]
+
+const COVERAGE_SOURCE_KEYS = [
+  'ANACOM_COVERAGE',
+  'ARCEP_COVERAGE',
+  'OFCOM_CONNECTED_NATIONS',
+  'RTR_BROADBAND_ATLAS',
+]
+
+function sortedKeys(value: Record<string, unknown>): string[] {
+  return Object.keys(value).sort()
+}
+
+function serializedForbiddenCoverageKeys(value: unknown): string[] {
+  const serialized = JSON.stringify(value)
+  return [
+    'address',
+    'address1',
+    'postcode',
+    'postal_code',
+    'lat',
+    'lon',
+    'latitude',
+    'longitude',
+    'raw',
+    'raw_payload',
+    'email',
+    'phone',
+    'contact',
+    'contact_email',
+    'contact_phone',
+    'ip',
+    'ip_address',
+    'ipaddr',
+    'ipaddr4',
+    'ipaddr6',
+    'operator_customer',
+    'notes',
+    'consent_reference',
+    'consent_date',
+    'privacy_review',
+    'geom',
+    'geometry',
+  ].filter((key) => serialized.includes(`"${key}"`))
+}
+
 describe('fixture server logical routing endpoints', () => {
   let port = 0
   let child: ChildProcess | null = null
@@ -157,7 +241,46 @@ describe('fixture server logical routing endpoints', () => {
     const response = await fixtureGet(port, '/api/infra/v1/network/sources')
     expect(response.status).toBe(200)
     const sources = response.body.sources as Array<Record<string, unknown>>
-    expect(sources).toHaveLength(26)
+    expect(sources).toHaveLength(34)
+    for (const [key, recordCount] of [
+      ['ARCEP_COVERAGE', 11],
+      ['OFCOM_CONNECTED_NATIONS', 6],
+      ['RTR_BROADBAND_ATLAS', 5],
+      ['ANACOM_COVERAGE', 4],
+    ] as const) {
+      expect(sources.find((source) => source.key === key)).toEqual(
+        expect.objectContaining({
+          enabled: true,
+          license_status: 'approved',
+          consent_required: false,
+          record_count: recordCount,
+          data_available: true,
+        }),
+      )
+    }
+    expect(sources.find((source) => source.key === 'IT_AGCOM_COVERAGE')).toEqual(
+      expect.objectContaining({
+        enabled: false,
+        license_status: 'approved',
+        record_count: 0,
+        data_available: false,
+      }),
+    )
+    for (const key of [
+      'EU_BROADBAND_COVERAGE',
+      'EU_DESI_DIGITAL_DECADE',
+      'EU_NATIONAL_COVERAGE',
+    ]) {
+      expect(sources.find((source) => source.key === key)).toEqual(
+        expect.objectContaining({
+          enabled: false,
+          license_status: 'pending',
+          consent_required: false,
+          record_count: 0,
+          data_available: false,
+        }),
+      )
+    }
     expect(sources.find((source) => source.key === 'ROUTEVIEWS')).toEqual(
       expect.objectContaining({
         enabled: true,
@@ -1003,6 +1126,514 @@ describe('fixture server outages, quality and IXP traffic endpoints', () => {
       '/api/v1/analytics/network/ixp-traffic?as_of=2026-01-01',
     ]
     for (const path of outagePaths) {
+      const response = await fixtureGet(port, path)
+      expect(response.status, path).toBe(400)
+      expect(
+        (response.body.error as { message?: string }).message,
+        path,
+      ).toBe('as_of is not supported for current data')
+      expect(response.headers['cache-control']).toBe('no-store')
+    }
+  })
+})
+
+describe('fixture server country coverage endpoints', () => {
+  let port = 0
+  let child: ChildProcess | null = null
+
+  beforeAll(async () => {
+    port = await getFreePort()
+    child = spawn(process.execPath, [FIXTURE_SERVER, '--port', String(port)], {
+      stdio: 'ignore',
+    })
+    await waitForHealth(port)
+  }, 15_000)
+
+  afterAll(async () => {
+    if (!child || child.exitCode !== null) {
+      return
+    }
+    const exited = new Promise<void>((resolveExit) => {
+      child?.once('exit', () => resolveExit())
+    })
+    child.kill('SIGTERM')
+    await exited
+  })
+
+  it('serves latest-period coverage units with filters, sorting, pagination and validation', async () => {
+    const list = await fixtureGet(port, '/api/infra/v1/network/coverage')
+    expect(list.status).toBe(200)
+    expect(list.body.total).toBe(14)
+    expect(list.body.limit).toBe(50)
+    expect(list.body.offset).toBe(0)
+    const items = list.body.items as Array<Record<string, unknown>>
+    expect(items).toHaveLength(14)
+    for (const item of items) {
+      expect(sortedKeys(item)).toEqual(COVERAGE_UNIT_KEYS)
+      expect(item.period_date).toBe('2026-09-30')
+    }
+    expect(items[0]).toEqual(
+      expect.objectContaining({
+        unit_code: 'PT-LAU-1',
+        unit_name: 'Testópolis',
+        country_code: 'PT',
+        level: 'LAU',
+        technology: 'FIXED',
+        metric: 'MAX_DOWNLOAD_MBPS',
+        value: 940.5,
+        unit: 'Mbps',
+        geography_type: 'PREMISES',
+        source_key: 'ANACOM_COVERAGE',
+        has_geometry: true,
+      }),
+    )
+    const values = items.map((item) => item.value as number)
+    expect(values.every((value, index) => index === 0 || values[index - 1]! >= value)).toBe(true)
+    const serialized = JSON.stringify(list.body)
+    expect(serialized).not.toContain('PL-LAU-1')
+    expect(serialized).not.toContain('Testowo')
+    expect(serialized).not.toContain('IT-LAU-1')
+    expect(serialized).not.toContain('Test Italia')
+    expect(serializedForbiddenCoverageKeys(list.body)).toEqual([])
+
+    const frFttH = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?country=FR&technology=FTTH&metric=COVERAGE_PCT',
+    )
+    expect(frFttH.status).toBe(200)
+    expect(frFttH.body.total).toBe(4)
+    const frItems = frFttH.body.items as Array<Record<string, unknown>>
+    expect(frItems.map((item) => item.unit_name)).toEqual([
+      'Testbourg Delta',
+      'Testbourg Alpha',
+      'Testbourg Region',
+      'Testbourg Beta',
+    ])
+    expect(frItems.map((item) => item.value)).toEqual([90, 80, 80, 60])
+    expect(
+      frItems.find((item) => item.unit_code === 'FR-LAU-1')?.has_geometry,
+    ).toBe(true)
+    expect(
+      frItems.find((item) => item.unit_code === 'FR-LAU-2')?.has_geometry,
+    ).toBe(false)
+
+    const older = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?country=FR&technology=FTTH&metric=COVERAGE_PCT&period_date=2026-06-30',
+    )
+    expect(older.status).toBe(200)
+    expect(older.body.total).toBe(2)
+    expect(
+      (older.body.items as Array<Record<string, unknown>>).map((item) => [
+        item.unit_code,
+        item.value,
+        item.period_date,
+      ]),
+    ).toEqual([
+      ['FR-LAU-1', 65, '2026-06-30'],
+      ['FR-LAU-2', 50, '2026-06-30'],
+    ])
+
+    const gb = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?country=gb',
+    )
+    expect(gb.status).toBe(200)
+    expect(gb.body.total).toBe(3)
+    expect(
+      (gb.body.items as Array<Record<string, unknown>>).every(
+        (item) =>
+          item.country_code === 'GB' &&
+          item.source_key === 'OFCOM_CONNECTED_NATIONS',
+      ),
+    ).toBe(true)
+
+    const gigabit = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?technology=GIGABIT',
+    )
+    expect(gigabit.status).toBe(200)
+    expect(
+      (gigabit.body.items as Array<Record<string, unknown>>).map(
+        (item) => item.value,
+      ),
+    ).toEqual([88.5, 66.5])
+
+    const nuts = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?level=NUTS',
+    )
+    expect(nuts.body.total).toBe(1)
+    expect(
+      (nuts.body.items as Array<Record<string, unknown>>)[0]?.unit_code,
+    ).toBe('FR-NUTS-1')
+
+    const outdoor = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?geography_type=OUTDOOR',
+    )
+    expect(outdoor.body.total).toBe(1)
+    expect(
+      (outdoor.body.items as Array<Record<string, unknown>>)[0],
+    ).toEqual(
+      expect.objectContaining({
+        unit_code: 'PT-LAU-1',
+        technology: '5G',
+        geography_type: 'OUTDOOR',
+      }),
+    )
+
+    for (const [sourceKey, countryCode, total] of [
+      ['ARCEP_COVERAGE', 'FR', 5],
+      ['OFCOM_CONNECTED_NATIONS', 'GB', 3],
+      ['RTR_BROADBAND_ATLAS', 'AT', 3],
+      ['ANACOM_COVERAGE', 'PT', 3],
+    ] as const) {
+      const filtered = await fixtureGet(
+        port,
+        `/api/infra/v1/network/coverage?source=${sourceKey}&limit=200`,
+      )
+      expect(filtered.status, sourceKey).toBe(200)
+      expect(filtered.body.total, sourceKey).toBe(total)
+      expect(
+        (filtered.body.items as Array<Record<string, unknown>>).every(
+          (item) =>
+            item.source_key === sourceKey &&
+            item.country_code === countryCode,
+        ),
+      ).toBe(true)
+    }
+
+    const page = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?country=FR&technology=FTTH&metric=COVERAGE_PCT&limit=2&offset=1',
+    )
+    expect(page.status).toBe(200)
+    expect(page.body.total).toBe(4)
+    expect(page.body.limit).toBe(2)
+    expect(page.body.offset).toBe(1)
+    expect(
+      (page.body.items as Array<Record<string, unknown>>).map(
+        (item) => item.unit_name,
+      ),
+    ).toEqual(['Testbourg Alpha', 'Testbourg Region'])
+
+    const unknownCountry = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage?country=ZZ',
+    )
+    expect(unknownCountry.status).toBe(200)
+    expect(unknownCountry.body.total).toBe(0)
+    expect(unknownCountry.body.items).toEqual([])
+
+    for (const query of [
+      'country=pl!',
+      'country=POL',
+      'technology=NOPE',
+      'metric=AVG',
+      'level=REGION',
+      'geography_type=INDOORX',
+      'source=IT_AGCOM_COVERAGE',
+      'source=EU_BROADBAND_COVERAGE',
+      'source=TEST_PENDING',
+      'period_date=not-a-date',
+      'period_date=2026-13-01',
+      'period_date=20260930',
+      'limit=0',
+      'limit=201',
+      'limit=abc',
+      'offset=-1',
+      'offset=abc',
+    ]) {
+      const invalid = await fixtureGet(
+        port,
+        `/api/infra/v1/network/coverage?${query}`,
+      )
+      expect(invalid.status, query).toBe(400)
+    }
+  })
+
+  it('serves four approved coverage packs with licences, attributions and nullable metadata safe', async () => {
+    const packs = await fixtureGet(
+      port,
+      '/api/infra/v1/network/coverage/packs',
+    )
+    expect(packs.status).toBe(200)
+    const rows = packs.body as unknown as Array<Record<string, unknown>>
+    expect(rows).toHaveLength(4)
+    expect(rows.map((row) => row.source_key)).toEqual(COVERAGE_SOURCE_KEYS)
+    for (const row of rows) {
+      expect(sortedKeys(row)).toEqual(COVERAGE_PACK_KEYS)
+      expect(row.latest_period).toBe('2026-09-30')
+      expect(row.data_available).toBe(true)
+      expect(typeof row.dataset_version).toBe('string')
+    }
+    expect(serializedForbiddenCoverageKeys(packs.body)).toEqual([])
+    const byKey = (key: string) =>
+      rows.find((row) => row.source_key === key)!
+    expect(byKey('ANACOM_COVERAGE')).toMatchObject({
+      country_code: 'PT',
+      license: 'CC BY 4.0',
+      attribution:
+        'ANACOM — Cobertura da Rede Fixa de Comunicações Eletrónicas (GEO.ANACOM, CC BY 4.0)',
+      terms_url:
+        'https://dados.gov.pt/datasets/cobertura-da-rede-fixa-de-comunicacoes-eletronicas',
+      dataset_version: 'anacom-2026-q3',
+      unit_count: 1,
+    })
+    expect(byKey('ARCEP_COVERAGE')).toMatchObject({
+      country_code: 'FR',
+      license: 'Licence Ouverte / Open Licence (Etalab)',
+      attribution:
+        'ARCEP — Mon réseau mobile / données ouvertes (data.gouv.fr, Licence Ouverte)',
+      terms_url: 'https://www.data.gouv.fr/datasets/mon-reseau-mobile',
+      dataset_version: 'arcep-2026-q3',
+      unit_count: 4,
+    })
+    expect(byKey('OFCOM_CONNECTED_NATIONS')).toMatchObject({
+      country_code: 'GB',
+      license: 'Open Government Licence v3.0',
+      attribution: '© Ofcom — Connected Nations (Open Government Licence v3.0)',
+      terms_url:
+        'https://www.ofcom.org.uk/about-ofcom/our-research/opendata',
+      dataset_version: 'ofcom-2026-q3',
+      unit_count: 3,
+    })
+    expect(byKey('RTR_BROADBAND_ATLAS')).toMatchObject({
+      country_code: 'AT',
+      license: 'CC BY 3.0 AT',
+      attribution:
+        'Breitbandatlas — © RTR-GmbH / Breitbandbüro (CC BY 3.0 AT)',
+      terms_url: 'https://www.data.gv.at/breitbandatlas',
+      dataset_version: 'rtr-2026-q3',
+      unit_count: 2,
+    })
+  })
+
+  it('recomputes coverage analytics with SQL-style min, median, max and filters but no average', async () => {
+    const analytics = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/coverage',
+    )
+    expect(analytics.status).toBe(200)
+    expect(analytics.body).toMatchObject({
+      gated: false,
+      available: true,
+      country_code: null,
+    })
+    const serialized = JSON.stringify(analytics.body)
+    for (const forbidden of ['"average"', '"avg"', '"mean"']) {
+      expect(serialized).not.toContain(forbidden)
+    }
+    expect(serializedForbiddenCoverageKeys(analytics.body)).toEqual([])
+    expect(analytics.body.packs).toHaveLength(4)
+    const countries = analytics.body.by_country as Array<
+      Record<string, unknown>
+    >
+    expect(
+      countries.map((row) => [
+        row.country_code,
+        row.country_name_pl,
+        row.units,
+        row.latest_period,
+      ]),
+    ).toEqual([
+      ['AT', 'Austria', 2, '2026-09-30'],
+      ['FR', 'Francja', 4, '2026-09-30'],
+      ['GB', 'Wielka Brytania', 3, '2026-09-30'],
+      ['PT', 'Portugalia', 1, '2026-09-30'],
+    ])
+    const byTech = analytics.body.by_technology as Array<
+      Record<string, unknown>
+    >
+    expect(byTech).toHaveLength(8)
+    for (const row of byTech) {
+      expect(sortedKeys(row)).toEqual(COVERAGE_TECH_STATS_KEYS)
+    }
+    const techRow = (
+      rows: Array<Record<string, unknown>>,
+      technology: string,
+      metric: string,
+      sourceKey: string,
+    ) =>
+      rows.find(
+        (row) =>
+          row.technology === technology &&
+          row.metric === metric &&
+          row.source_key === sourceKey,
+      )
+    expect(
+      techRow(byTech, 'FTTH', 'COVERAGE_PCT', 'ARCEP_COVERAGE'),
+    ).toMatchObject({
+      unit: 'percent',
+      units: 4,
+      min_value: 60,
+      median_value: 80,
+      max_value: 90,
+      period_max: '2026-09-30',
+    })
+    expect(
+      techRow(byTech, 'GIGABIT', 'COVERAGE_PCT', 'RTR_BROADBAND_ATLAS'),
+    ).toMatchObject({
+      unit: 'percent',
+      units: 2,
+      min_value: 66.5,
+      median_value: 77.5,
+      max_value: 88.5,
+    })
+    expect(
+      techRow(byTech, 'FIXED', 'MAX_DOWNLOAD_MBPS', 'ANACOM_COVERAGE'),
+    ).toMatchObject({
+      unit: 'Mbps',
+      units: 1,
+      min_value: 940.5,
+      median_value: 940.5,
+      max_value: 940.5,
+    })
+    const frBreakdown = (
+      countries.find((row) => row.country_code === 'FR')
+        ?.technology_breakdown as Array<Record<string, unknown>>
+    )
+    expect(techRow(frBreakdown, 'FTTH', 'COVERAGE_PCT', 'ARCEP_COVERAGE')).toMatchObject({
+      median_value: 80,
+    })
+
+    const bySource = analytics.body.by_source as Array<Record<string, unknown>>
+    expect(bySource.map((row) => row.source_key)).toEqual(COVERAGE_SOURCE_KEYS)
+    expect(bySource).toEqual([
+      expect.objectContaining({
+        source_key: 'ANACOM_COVERAGE',
+        units: 1,
+        stats: 3,
+        latest_period: '2026-09-30',
+        data_available: true,
+      }),
+      expect.objectContaining({
+        source_key: 'ARCEP_COVERAGE',
+        units: 4,
+        stats: 5,
+        latest_period: '2026-09-30',
+        data_available: true,
+      }),
+      expect.objectContaining({
+        source_key: 'OFCOM_CONNECTED_NATIONS',
+        units: 3,
+        stats: 3,
+        latest_period: '2026-09-30',
+        data_available: true,
+      }),
+      expect.objectContaining({
+        source_key: 'RTR_BROADBAND_ATLAS',
+        units: 2,
+        stats: 3,
+        latest_period: '2026-09-30',
+        data_available: true,
+      }),
+    ])
+
+    const fr = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/coverage?country=fr',
+    )
+    expect(fr.status).toBe(200)
+    expect(fr.body.country_code).toBe('FR')
+    expect(fr.body.packs).toHaveLength(4)
+    expect(fr.body.by_country).toHaveLength(1)
+    expect(
+      (fr.body.by_technology as Array<{ technology: string }>).map(
+        (row) => row.technology,
+      ),
+    ).toEqual(['5G', 'FTTH'])
+    const frSources = fr.body.by_source as Array<Record<string, unknown>>
+    expect(
+      frSources.find((row) => row.source_key === 'ARCEP_COVERAGE'),
+    ).toMatchObject({ units: 4, stats: 5, data_available: true })
+    for (const key of [
+      'ANACOM_COVERAGE',
+      'OFCOM_CONNECTED_NATIONS',
+      'RTR_BROADBAND_ATLAS',
+    ]) {
+      expect(frSources.find((row) => row.source_key === key)).toEqual({
+        source_key: key,
+        units: 0,
+        stats: 0,
+        latest_period: null,
+        data_available: false,
+      })
+    }
+
+    const frFtth = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/coverage?country=FR&technology=ftth',
+    )
+    expect(frFtth.body.by_technology).toEqual([
+      expect.objectContaining({
+        technology: 'FTTH',
+        metric: 'COVERAGE_PCT',
+        units: 4,
+        median_value: 80,
+      }),
+    ])
+    expect(
+      (frFtth.body.by_source as Array<Record<string, unknown>>).find(
+        (row) => row.source_key === 'ARCEP_COVERAGE',
+      ),
+    ).toMatchObject({ units: 4, stats: 4, data_available: true })
+
+    const gigabit = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/coverage?technology=GIGABIT',
+    )
+    expect(
+      (gigabit.body.by_country as Array<{ country_code: string }>).map(
+        (row) => row.country_code,
+      ),
+    ).toEqual(['AT'])
+    expect(
+      (gigabit.body.by_source as Array<Record<string, unknown>>).find(
+        (row) => row.source_key === 'RTR_BROADBAND_ATLAS',
+      ),
+    ).toMatchObject({ units: 2, stats: 2, data_available: true })
+
+    const empty = await fixtureGet(
+      port,
+      '/api/v1/analytics/network/coverage?country=ZZ',
+    )
+    expect(empty.status).toBe(200)
+    expect(empty.body.available).toBe(true)
+    expect(empty.body.gated).toBe(false)
+    expect(empty.body.packs).toHaveLength(4)
+    expect(empty.body.by_country).toEqual([])
+    expect(empty.body.by_technology).toEqual([])
+    expect(empty.body.by_source).toEqual(
+      COVERAGE_SOURCE_KEYS.map((key) => ({
+        source_key: key,
+        units: 0,
+        stats: 0,
+        latest_period: null,
+        data_available: false,
+      })),
+    )
+
+    for (const query of [
+      'country=pl!',
+      'country=POL',
+      'technology=SATELLITE',
+      'technology=5G-SA',
+    ]) {
+      const invalid = await fixtureGet(
+        port,
+        `/api/v1/analytics/network/coverage?${query}`,
+      )
+      expect(invalid.status, query).toBe(400)
+    }
+
+    const coveragePaths = [
+      '/api/infra/v1/network/coverage?as_of=2026-01-01',
+      '/api/infra/v1/network/coverage/packs?as_of=2026-01-01',
+      '/api/v1/analytics/network/coverage?as_of=2026-01-01',
+    ]
+    for (const path of coveragePaths) {
       const response = await fixtureGet(port, path)
       expect(response.status, path).toBe(400)
       expect(

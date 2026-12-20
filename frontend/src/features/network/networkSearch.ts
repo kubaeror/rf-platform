@@ -11,6 +11,7 @@ export type NetworkTab =
   | 'analytics'
   | 'routing'
   | 'outages'
+  | 'coverage'
   | 'sources'
 
 export type RouteTypeFilter = 'TERRESTRIAL_FIBER' | 'SUBMARINE_CABLE'
@@ -32,6 +33,30 @@ export type RoutingRelationshipFilter =
   | 'DOWNSTREAM'
   | 'PEER'
   | 'UNKNOWN'
+export type CoverageTechFilter =
+  | 'FIXED'
+  | 'FTTH'
+  | 'FTTC'
+  | 'DSL'
+  | 'HFC'
+  | 'FWA'
+  | '4G'
+  | '5G'
+  | '5G_SA'
+  | 'VHCN'
+  | 'GIGABIT'
+export type CoverageMetricFilter =
+  | 'COVERAGE_PCT'
+  | 'PREMISES_COVERED'
+  | 'PREMISES_TOTAL'
+  | 'TAKEUP_PCT'
+  | 'MAX_DOWNLOAD_MBPS'
+  | 'MEDIAN_DOWNLOAD_MBPS'
+export type CoverageLevelFilter =
+  | 'COUNTRY'
+  | 'NUTS'
+  | 'LAU'
+  | 'MUNICIPALITY'
 
 export interface NetworkSearch {
   tab: NetworkTab
@@ -65,6 +90,14 @@ export interface NetworkSearch {
   outagesTo: string | null
   outagesCountry: string | null
   outagesAsn: number | null
+  /**
+   * Canonical URL `coverage_tech`/`coverage_metric`/`coverage_level`/
+   * `coverage_period`: filters the country coverage pack units view.
+   */
+  coverageTech: CoverageTechFilter | null
+  coverageMetric: CoverageMetricFilter | null
+  coverageLevel: CoverageLevelFilter | null
+  coveragePeriod: string | null
 }
 
 export interface NetworkSearchParseResult {
@@ -83,6 +116,7 @@ export const NETWORK_TABS: readonly NetworkTab[] = [
   'analytics',
   'routing',
   'outages',
+  'coverage',
   'sources',
 ]
 
@@ -143,6 +177,36 @@ export const ROUTING_RELATIONSHIPS = [
   'UNKNOWN',
 ] as const satisfies readonly RoutingRelationshipFilter[]
 
+export const COVERAGE_TECHS = [
+  'FIXED',
+  'FTTH',
+  'FTTC',
+  'DSL',
+  'HFC',
+  'FWA',
+  '4G',
+  '5G',
+  '5G_SA',
+  'VHCN',
+  'GIGABIT',
+] as const satisfies readonly CoverageTechFilter[]
+
+export const COVERAGE_METRICS = [
+  'COVERAGE_PCT',
+  'PREMISES_COVERED',
+  'PREMISES_TOTAL',
+  'TAKEUP_PCT',
+  'MAX_DOWNLOAD_MBPS',
+  'MEDIAN_DOWNLOAD_MBPS',
+] as const satisfies readonly CoverageMetricFilter[]
+
+export const COVERAGE_LEVELS = [
+  'COUNTRY',
+  'NUTS',
+  'LAU',
+  'MUNICIPALITY',
+] as const satisfies readonly CoverageLevelFilter[]
+
 export const NETWORK_TRAFFIC_CLASSES = Object.keys(
   TRAFFIC_CLASS_LABELS,
 ) as readonly string[]
@@ -175,6 +239,10 @@ export const NETWORK_SEARCH_PARAM_KEYS = [
   'outages_to',
   'outages_country',
   'outages_asn',
+  'coverage_tech',
+  'coverage_metric',
+  'coverage_level',
+  'coverage_period',
 ] as const
 
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/
@@ -545,7 +613,7 @@ export function isValidOutageDateRange(
   return true
 }
 
-function parseOutageDateParam(
+function parseIsoDateParam(
   params: URLSearchParams,
   key: string,
   invalid: Set<string>,
@@ -608,6 +676,10 @@ export function emptyNetworkSearch(): NetworkSearch {
     outagesTo: null,
     outagesCountry: null,
     outagesAsn: null,
+    coverageTech: null,
+    coverageMetric: null,
+    coverageLevel: null,
+    coveragePeriod: null,
   }
 }
 
@@ -738,8 +810,8 @@ export function parseNetworkSearch(
     }
   }
 
-  let outagesFrom = parseOutageDateParam(params, 'outages_from', invalid)
-  let outagesTo = parseOutageDateParam(params, 'outages_to', invalid)
+  let outagesFrom = parseIsoDateParam(params, 'outages_from', invalid)
+  let outagesTo = parseIsoDateParam(params, 'outages_to', invalid)
   if (
     outagesFrom !== null &&
     outagesTo !== null &&
@@ -771,6 +843,30 @@ export function parseNetworkSearch(
       outagesAsn = parsed
     }
   }
+
+  const coverageTech = parseAllowedParam(
+    params,
+    'coverage_tech',
+    COVERAGE_TECHS,
+    invalid,
+  )
+  const coverageMetric = parseAllowedParam(
+    params,
+    'coverage_metric',
+    COVERAGE_METRICS,
+    invalid,
+  )
+  const coverageLevel = parseAllowedParam(
+    params,
+    'coverage_level',
+    COVERAGE_LEVELS,
+    invalid,
+  )
+  const coveragePeriod = parseIsoDateParam(
+    params,
+    'coverage_period',
+    invalid,
+  )
 
   let page = 1
   if (params.has('page')) {
@@ -810,6 +906,10 @@ export function parseNetworkSearch(
     outagesTo,
     outagesCountry,
     outagesAsn,
+    coverageTech,
+    coverageMetric,
+    coverageLevel,
+    coveragePeriod,
   }
   if (trafficClass !== null) {
     value.traffic_class = trafficClass
@@ -1032,6 +1132,34 @@ export function buildNetworkSearch(value: NetworkSearch): string {
     value.outagesAsn <= MAX_ASN
   ) {
     params.set('outages_asn', String(value.outagesAsn))
+  }
+
+  if (
+    value.coverageTech !== null &&
+    isAllowed(COVERAGE_TECHS, value.coverageTech)
+  ) {
+    params.set('coverage_tech', value.coverageTech)
+  }
+
+  if (
+    value.coverageMetric !== null &&
+    isAllowed(COVERAGE_METRICS, value.coverageMetric)
+  ) {
+    params.set('coverage_metric', value.coverageMetric)
+  }
+
+  if (
+    value.coverageLevel !== null &&
+    isAllowed(COVERAGE_LEVELS, value.coverageLevel)
+  ) {
+    params.set('coverage_level', value.coverageLevel)
+  }
+
+  if (value.coveragePeriod !== null) {
+    const period = value.coveragePeriod.trim()
+    if (isValidIsoDate(period)) {
+      params.set('coverage_period', period)
+    }
   }
 
   return params.toString()

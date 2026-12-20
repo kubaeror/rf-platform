@@ -13,6 +13,7 @@ import { CityCompare } from './CityCompare'
 import { CityDetailPanel } from './CityDetailPanel'
 import { CityList } from './CityList'
 import { ConnectivitySection } from './ConnectivitySection'
+import { CoverageSection } from './CoverageSection'
 import { FacilityList } from './FacilityList'
 import { IxpsList } from './IxpsList'
 import { LandingsList } from './LandingsList'
@@ -35,6 +36,7 @@ const TAB_LABELS: Record<NetworkTab, string> = {
   analytics: 'Analityka',
   routing: 'ASN i routing',
   outages: 'Awarie i ruch',
+  coverage: 'Pokrycie',
   sources: 'Źródła',
 }
 
@@ -114,6 +116,9 @@ export function NetworkPage() {
         </TabsContent>
         <TabsContent value="outages" className="min-w-0">
           <OutagesSection />
+        </TabsContent>
+        <TabsContent value="coverage" className="min-w-0">
+          <CoverageSection />
         </TabsContent>
         <TabsContent value="sources" className="min-w-0">
           <NetworkSourcesPanel />

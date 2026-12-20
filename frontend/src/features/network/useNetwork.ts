@@ -9,6 +9,9 @@ import type {
   NetworkBackboneAnalyticsResponse,
   NetworkBandwidthAnalyticsResponse,
   NetworkCityDetail,
+  NetworkCoverageAnalyticsResponse,
+  NetworkCoveragePackSummary,
+  NetworkCoverageUnitSummary,
   NetworkFacilitySummary,
   NetworkIxpTrafficResponse,
   NetworkIxpSummary,
@@ -157,6 +160,23 @@ export interface NetworkIxpTrafficParams {
   from?: string
   to?: string
   limit?: number
+}
+
+export interface NetworkCoverageParams {
+  country?: string
+  technology?: string
+  metric?: string
+  level?: string
+  geography_type?: string
+  source?: string
+  period_date?: string
+  limit?: number
+  offset?: number
+}
+
+export interface NetworkCoverageAnalyticsParams {
+  country?: string
+  technology?: string
 }
 
 /** Network data sources and licence status from `/api/infra/v1/network/sources`. */
@@ -412,6 +432,46 @@ export function useNetworkIxpTraffic(params: NetworkIxpTrafficParams = {}) {
     queryFn: ({ signal }) =>
       apiFetch<NetworkIxpTrafficResponse>(
         '/api/v1/analytics/network/ixp-traffic',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Paginated gated country coverage unit statistics. */
+export function useNetworkCoverage(params: NetworkCoverageParams = {}) {
+  return useQuery<Page<NetworkCoverageUnitSummary>>({
+    queryKey: ['network', 'coverage', params],
+    queryFn: ({ signal }) =>
+      apiFetch<Page<NetworkCoverageUnitSummary>>(
+        '/api/infra/v1/network/coverage',
+        { query: params, signal },
+      ),
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** Approved and enabled country coverage pack metadata. */
+export function useNetworkCoveragePacks() {
+  return useQuery<NetworkCoveragePackSummary[]>({
+    queryKey: ['network', 'coverage', 'packs'],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkCoveragePackSummary[]>(
+        '/api/infra/v1/network/coverage/packs',
+        { signal },
+      ),
+  })
+}
+
+/** Country coverage min/median/max aggregates and source availability. */
+export function useNetworkCoverageAnalytics(
+  params: NetworkCoverageAnalyticsParams = {},
+) {
+  return useQuery<NetworkCoverageAnalyticsResponse>({
+    queryKey: ['analytics', 'network', 'coverage', params],
+    queryFn: ({ signal }) =>
+      apiFetch<NetworkCoverageAnalyticsResponse>(
+        '/api/v1/analytics/network/coverage',
         { query: params, signal },
       ),
     placeholderData: keepPreviousData,

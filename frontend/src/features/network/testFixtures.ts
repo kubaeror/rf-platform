@@ -4,6 +4,12 @@ import type {
   NetworkBackboneAnalyticsResponse,
   NetworkBandwidthAnalyticsResponse,
   NetworkCityBoundarySummary,
+  NetworkCoverageAnalyticsResponse,
+  NetworkCoverageCountryStats,
+  NetworkCoveragePackSummary,
+  NetworkCoverageSourceStats,
+  NetworkCoverageTechStats,
+  NetworkCoverageUnitSummary,
   NetworkAsnDetail,
   NetworkAsnIxpPresence,
   NetworkAsnSummary,
@@ -1146,6 +1152,289 @@ export function makeOutageAnalytics(
       IODA_SOURCE,
       IXP_TRAFFIC_OPTIONAL_SOURCE,
       ISOC_PULSE_SOURCE,
+    ],
+    ...overrides,
+  }
+}
+
+export function makeCoverageUnit(
+  overrides: Partial<NetworkCoverageUnitSummary> = {},
+): NetworkCoverageUnitSummary {
+  return {
+    unit_id: 101,
+    unit_code: 'FR-LAU-1',
+    unit_name: 'Testbourg Alpha',
+    country_code: 'FR',
+    level: 'LAU',
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    value: 80,
+    unit: 'percent',
+    period_date: '2026-09-30',
+    geography_type: 'PREMISES',
+    source_key: 'ARCEP_COVERAGE',
+    has_geometry: true,
+    ...overrides,
+  }
+}
+
+export function makeCoveragePack(
+  overrides: Partial<NetworkCoveragePackSummary> = {},
+): NetworkCoveragePackSummary {
+  return {
+    source_key: 'ARCEP_COVERAGE',
+    country_code: 'FR',
+    license: 'Licence Ouverte / Open Licence (Etalab)',
+    attribution:
+      'ARCEP — Mon réseau mobile / données ouvertes (data.gouv.fr, Licence Ouverte)',
+    terms_url: 'https://www.data.gouv.fr/datasets/mon-reseau-mobile',
+    dataset_version: 'arcep-2026-q3',
+    latest_period: '2026-09-30',
+    unit_count: 4,
+    data_available: true,
+    ...overrides,
+  }
+}
+
+export function makeCoveragePacks(): NetworkCoveragePackSummary[] {
+  return [
+    makeCoveragePack({
+      source_key: 'ANACOM_COVERAGE',
+      country_code: 'PT',
+      license: 'CC BY 4.0',
+      attribution:
+        'ANACOM — Cobertura da Rede Fixa de Comunicações Eletrónicas (GEO.ANACOM, CC BY 4.0)',
+      terms_url:
+        'https://dados.gov.pt/datasets/cobertura-da-rede-fixa-de-comunicacoes-eletronicas',
+      dataset_version: 'anacom-2026-q3',
+      unit_count: 1,
+    }),
+    makeCoveragePack(),
+    makeCoveragePack({
+      source_key: 'OFCOM_CONNECTED_NATIONS',
+      country_code: 'GB',
+      license: 'Open Government Licence v3.0',
+      attribution:
+        '© Ofcom — Connected Nations (Open Government Licence v3.0)',
+      terms_url:
+        'https://www.ofcom.org.uk/about-ofcom/our-research/opendata',
+      dataset_version: 'ofcom-2026-q3',
+      unit_count: 3,
+    }),
+    makeCoveragePack({
+      source_key: 'RTR_BROADBAND_ATLAS',
+      country_code: 'AT',
+      license: 'CC BY 3.0 AT',
+      attribution:
+        'Breitbandatlas — © RTR-GmbH / Breitbandbüro (CC BY 3.0 AT)',
+      terms_url: 'https://www.data.gv.at/breitbandatlas',
+      dataset_version: 'rtr-2026-q3',
+      unit_count: 2,
+    }),
+  ]
+}
+
+export function makeCoverageTechStats(
+  overrides: Partial<NetworkCoverageTechStats> = {},
+): NetworkCoverageTechStats {
+  return {
+    technology: 'FTTH',
+    metric: 'COVERAGE_PCT',
+    unit: 'percent',
+    units: 4,
+    min_value: 60,
+    median_value: 80,
+    max_value: 90,
+    period_max: '2026-09-30',
+    source_key: 'ARCEP_COVERAGE',
+    ...overrides,
+  }
+}
+
+export function makeCoverageCountryStats(
+  overrides: Partial<NetworkCoverageCountryStats> = {},
+): NetworkCoverageCountryStats {
+  return {
+    country_code: 'FR',
+    country_name_pl: 'Francja',
+    units: 4,
+    latest_period: '2026-09-30',
+    technology_breakdown: [
+      makeCoverageTechStats({ technology: '5G', units: 1, min_value: 91, median_value: 91, max_value: 91 }),
+      makeCoverageTechStats(),
+    ],
+    ...overrides,
+  }
+}
+
+export function makeCoverageSourceStats(
+  overrides: Partial<NetworkCoverageSourceStats> = {},
+): NetworkCoverageSourceStats {
+  return {
+    source_key: 'ARCEP_COVERAGE',
+    units: 4,
+    stats: 5,
+    latest_period: '2026-09-30',
+    data_available: true,
+    ...overrides,
+  }
+}
+
+export function makeCoverageAnalytics(
+  overrides: Partial<NetworkCoverageAnalyticsResponse> = {},
+): NetworkCoverageAnalyticsResponse {
+  return {
+    generated_at: '2026-12-14T12:00:00Z',
+    gated: false,
+    available: true,
+    country_code: null,
+    packs: makeCoveragePacks(),
+    by_country: [
+      makeCoverageCountryStats({
+        country_code: 'AT',
+        country_name_pl: 'Austria',
+        units: 2,
+        technology_breakdown: [
+          makeCoverageTechStats({
+            technology: 'FTTH',
+            units: 1,
+            min_value: 40,
+            median_value: 40,
+            max_value: 40,
+            source_key: 'RTR_BROADBAND_ATLAS',
+          }),
+          makeCoverageTechStats({
+            technology: 'GIGABIT',
+            units: 2,
+            min_value: 66.5,
+            median_value: 77.5,
+            max_value: 88.5,
+            source_key: 'RTR_BROADBAND_ATLAS',
+          }),
+        ],
+      }),
+      makeCoverageCountryStats(),
+      makeCoverageCountryStats({
+        country_code: 'GB',
+        country_name_pl: 'Wielka Brytania',
+        units: 3,
+        technology_breakdown: [
+          makeCoverageTechStats({
+            units: 3,
+            min_value: 75,
+            median_value: 85,
+            max_value: 95,
+            source_key: 'OFCOM_CONNECTED_NATIONS',
+          }),
+        ],
+      }),
+      makeCoverageCountryStats({
+        country_code: 'PT',
+        country_name_pl: 'Portugalia',
+        units: 1,
+        technology_breakdown: [
+          makeCoverageTechStats({
+            technology: '5G',
+            units: 1,
+            min_value: 95,
+            median_value: 95,
+            max_value: 95,
+            source_key: 'ANACOM_COVERAGE',
+          }),
+          makeCoverageTechStats({
+            technology: 'FIXED',
+            metric: 'MAX_DOWNLOAD_MBPS',
+            unit: 'Mbps',
+            units: 1,
+            min_value: 940.5,
+            median_value: 940.5,
+            max_value: 940.5,
+            source_key: 'ANACOM_COVERAGE',
+          }),
+          makeCoverageTechStats({
+            units: 1,
+            min_value: 72,
+            median_value: 72,
+            max_value: 72,
+            source_key: 'ANACOM_COVERAGE',
+          }),
+        ],
+      }),
+    ],
+    by_technology: [
+      makeCoverageTechStats({
+        technology: '5G',
+        units: 1,
+        min_value: 95,
+        median_value: 95,
+        max_value: 95,
+        source_key: 'ANACOM_COVERAGE',
+      }),
+      makeCoverageTechStats({
+        technology: '5G',
+        units: 1,
+        min_value: 91,
+        median_value: 91,
+        max_value: 91,
+      }),
+      makeCoverageTechStats({
+        technology: 'FIXED',
+        metric: 'MAX_DOWNLOAD_MBPS',
+        unit: 'Mbps',
+        units: 1,
+        min_value: 940.5,
+        median_value: 940.5,
+        max_value: 940.5,
+        source_key: 'ANACOM_COVERAGE',
+      }),
+      makeCoverageTechStats({
+        units: 1,
+        min_value: 72,
+        median_value: 72,
+        max_value: 72,
+        source_key: 'ANACOM_COVERAGE',
+      }),
+      makeCoverageTechStats(),
+      makeCoverageTechStats({
+        units: 3,
+        min_value: 75,
+        median_value: 85,
+        max_value: 95,
+        source_key: 'OFCOM_CONNECTED_NATIONS',
+      }),
+      makeCoverageTechStats({
+        units: 1,
+        min_value: 40,
+        median_value: 40,
+        max_value: 40,
+        source_key: 'RTR_BROADBAND_ATLAS',
+      }),
+      makeCoverageTechStats({
+        technology: 'GIGABIT',
+        units: 2,
+        min_value: 66.5,
+        median_value: 77.5,
+        max_value: 88.5,
+        source_key: 'RTR_BROADBAND_ATLAS',
+      }),
+    ],
+    by_source: [
+      makeCoverageSourceStats({
+        source_key: 'ANACOM_COVERAGE',
+        units: 1,
+        stats: 3,
+      }),
+      makeCoverageSourceStats(),
+      makeCoverageSourceStats({
+        source_key: 'OFCOM_CONNECTED_NATIONS',
+        units: 3,
+        stats: 3,
+      }),
+      makeCoverageSourceStats({
+        source_key: 'RTR_BROADBAND_ATLAS',
+        units: 2,
+        stats: 3,
+      }),
     ],
     ...overrides,
   }

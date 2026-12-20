@@ -45,6 +45,10 @@ describe('networkSearch', () => {
       outagesTo: null,
       outagesCountry: null,
       outagesAsn: null,
+      coverageTech: null,
+      coverageMetric: null,
+      coverageLevel: null,
+      coveragePeriod: null,
     })
     expect(buildNetworkSearch(emptyNetworkSearch())).toBe('')
   })
@@ -78,11 +82,15 @@ describe('networkSearch', () => {
       outagesTo: '2026-12-31',
       outagesCountry: 'PL',
       outagesAsn: 64500,
+      coverageTech: 'FTTH',
+      coverageMetric: 'COVERAGE_PCT',
+      coverageLevel: 'LAU',
+      coveragePeriod: '2026-09-30',
     }
     const built = buildNetworkSearch(value)
 
     expect(built).toBe(
-      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500',
+      'tab=facilities&country=PL&q=Warszawa&city=12&compare=2%2C5%2C9&operator=Orange&type=DATACENTER&status=ACTIVE&traffic_class=1-5Gbps&page=3&route_type=SUBMARINE_CABLE&route_status=UNDER_CONSTRUCTION&owner=Orange&year=2024&cross_border=true&route=31&source=OOKLA_OPEN&network_kind=FIXED&city_id=1&asn=64500&routing_country=PL&relationship=PEER&prefix=198.51.100.0%2F24&outages_from=2026-12-01&outages_to=2026-12-31&outages_country=PL&outages_asn=64500&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
     )
     expect(parse(`?${built}`)).toEqual({ value, invalidKeys: [] })
     expect(Array.from(new URLSearchParams(built).keys())).toEqual([
@@ -346,6 +354,118 @@ describe('networkSearch', () => {
         routingPrefix: 'bad',
       }),
     ).toBe('routing_country=PL')
+  })
+
+  it('accepts the coverage tab and canonicalizes coverage filters', () => {
+    expect(parse('?tab=coverage')).toEqual({
+      value: { ...emptyNetworkSearch(), tab: 'coverage' },
+      invalidKeys: [],
+    })
+    const parsed = parse(
+      '?tab=coverage&country=PL&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
+    )
+    expect(parsed.value.tab).toBe('coverage')
+    expect(parsed.value.country).toBe('PL')
+    expect(parsed.invalidKeys).toEqual([])
+    expect(parsed.value).toMatchObject({
+      coverageTech: 'FTTH',
+      coverageMetric: 'COVERAGE_PCT',
+      coverageLevel: 'LAU',
+      coveragePeriod: '2026-09-30',
+    })
+    expect(
+      parse(
+        '?tab=coverage&country=PL&coverage_tech=GIGABIT&coverage_metric=MAX_DOWNLOAD_MBPS&coverage_level=MUNICIPALITY&coverage_period=2026-09-30',
+      ),
+    ).toMatchObject({
+      value: {
+        tab: 'coverage',
+        country: 'PL',
+        coverageTech: 'GIGABIT',
+        coverageMetric: 'MAX_DOWNLOAD_MBPS',
+        coverageLevel: 'MUNICIPALITY',
+        coveragePeriod: '2026-09-30',
+      },
+      invalidKeys: [],
+    })
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'coverage',
+        country: ' de ',
+        coverageTech: '5G_SA',
+        coverageMetric: 'TAKEUP_PCT',
+        coverageLevel: 'NUTS',
+        coveragePeriod: '2026-09-30',
+      }),
+    ).toBe(
+      'tab=coverage&country=DE&coverage_tech=5G_SA&coverage_metric=TAKEUP_PCT&coverage_level=NUTS&coverage_period=2026-09-30',
+    )
+  })
+
+  it('rejects invalid coverage enums and non-calendar period dates', () => {
+    const parsed = parse(
+      '?tab=coverage&coverage_tech=ftth&coverage_metric=AVG&coverage_level=REGION&coverage_period=2026-02-30',
+    )
+    expect(parsed.value).toMatchObject({
+      tab: 'coverage',
+      coverageTech: null,
+      coverageMetric: null,
+      coverageLevel: null,
+      coveragePeriod: null,
+    })
+    expect(parsed.invalidKeys).toEqual([
+      'coverage_tech',
+      'coverage_metric',
+      'coverage_level',
+      'coverage_period',
+    ])
+    for (const invalid of [
+      '2026-13-01',
+      '2026-1-1',
+      '20260930',
+      '2026-09-30T00:00:00Z',
+      '',
+    ]) {
+      const result = parse(
+        `?tab=coverage&coverage_period=${encodeURIComponent(invalid)}`,
+      )
+      expect(result.value.coveragePeriod, invalid).toBeNull()
+      expect(result.invalidKeys, invalid).toEqual(['coverage_period'])
+    }
+    expect(
+      buildNetworkSearch({
+        ...emptyNetworkSearch(),
+        tab: 'coverage',
+        coverageTech: 'BAD' as NetworkSearch['coverageTech'],
+        coverageMetric: 'BAD' as NetworkSearch['coverageMetric'],
+        coverageLevel: 'BAD' as NetworkSearch['coverageLevel'],
+        coveragePeriod: 'not-a-date',
+      }),
+    ).toBe('tab=coverage')
+  })
+
+  it('preserves coverage filters alongside existing search values', () => {
+    const parsed = parse(
+      '?tab=coverage&country=GB&q=Test&coverage_tech=FTTH&page=2',
+    )
+    expect(parsed.value).toMatchObject({
+      tab: 'coverage',
+      country: 'GB',
+      q: 'Test',
+      page: 2,
+      coverageTech: 'FTTH',
+    })
+    expect(
+      buildNetworkSearch({
+        ...parsed.value,
+        coverageMetric: 'COVERAGE_PCT',
+        coverageLevel: 'LAU',
+        coveragePeriod: '2026-09-30',
+      }),
+    ).toBe(
+      'tab=coverage&country=GB&q=Test&page=2&coverage_tech=FTTH&coverage_metric=COVERAGE_PCT&coverage_level=LAU&coverage_period=2026-09-30',
+    )
   })
 
   it('accepts the outages tab and canonicalizes outage filters', () => {

@@ -5,6 +5,16 @@ import {
   BANDWIDTH_ATTRIBUTION,
   CLOUDFLARE_RADAR_SAMPLE_NOTE,
   COUNTRY_BANDWIDTH_METRIC_NOTE,
+  COVERAGE_AGGREGATE_NOTE,
+  COVERAGE_ATTRIBUTION,
+  COVERAGE_GATED_NOTE,
+  COVERAGE_GEOGRAPHY_LABELS,
+  COVERAGE_LEVEL_LABELS,
+  COVERAGE_METRIC_LABELS,
+  COVERAGE_PENDING_NOTE,
+  COVERAGE_SOURCE_LABELS,
+  COVERAGE_TECH_LABELS,
+  COVERAGE_UNIT_LABELS,
   DECLARED_IXP_CAPACITY_NOTE,
   DECLARED_IXP_METRIC_NOTE,
   GEOMETRY_KIND_LABELS,
@@ -52,6 +62,14 @@ import {
   formatIxpTrafficGbps,
   formatKnownLengthKm,
   formatNetworkMetricValue,
+  coverageGeographyLabel,
+  coverageLevelLabel,
+  coverageMetricLabel,
+  coverageSourceLabel,
+  coverageTechLabel,
+  coverageUnitLabel,
+  formatCoverageDate,
+  formatCoverageValue,
   formatOutageWindow,
   formatSpeedMbps,
   geometryKindLabel,
@@ -433,5 +451,115 @@ describe('Wave 7 outages, quality and IXP traffic helpers', () => {
     expect(
       formatOutageWindow('2026-12-13T08:00:00Z', '2026-12-13T10:30:00Z'),
     ).toContain('–')
+  })
+})
+
+describe('Wave 7 country coverage constants and helpers', () => {
+  it('exports the exact coverage attribution, aggregate and gated notes', () => {
+    expect(COVERAGE_ATTRIBUTION).toBe(
+      'ARCEP (Licence Ouverte) · © Ofcom — Connected Nations (OGL v3.0) · Breitbandatlas © RTR-GmbH/Breitbandbüro (CC BY 3.0 AT) · ANACOM — GEO.ANACOM (CC BY 4.0)',
+    )
+    expect(COVERAGE_AGGREGATE_NOTE).toBe(
+      'Dane zagregowane (LAU/gmina/kraj) — bez adresów, punktów, postcode i danych osobowych; brak pokrycia nie oznacza braku usługi.',
+    )
+    expect(COVERAGE_GATED_NOTE).toBe(
+      'Brak zatwierdzonych i włączonych pakietów pokrycia — źródła oczekujące lub wyłączone nie są wyświetlane.',
+    )
+    expect(COVERAGE_PENDING_NOTE).toBe(
+      'Źródła pokrycia są publikowane wyłącznie po zatwierdzeniu licencji i włączeniu — źródła oczekujące lub wyłączone (m.in. IT AGCOM, EU) nie są wyświetlane.',
+    )
+  })
+
+  it('maps every backend technology, metric, level, geography, unit and source to Polish labels', () => {
+    expect(Object.keys(COVERAGE_TECH_LABELS)).toEqual([
+      'FIXED',
+      'FTTH',
+      'FTTC',
+      'DSL',
+      'HFC',
+      'FWA',
+      '4G',
+      '5G',
+      '5G_SA',
+      'VHCN',
+      'GIGABIT',
+    ])
+    for (const label of Object.values(COVERAGE_TECH_LABELS)) {
+      expect(label.length).toBeGreaterThan(0)
+    }
+    expect(Object.keys(COVERAGE_METRIC_LABELS)).toEqual([
+      'COVERAGE_PCT',
+      'PREMISES_COVERED',
+      'PREMISES_TOTAL',
+      'TAKEUP_PCT',
+      'MAX_DOWNLOAD_MBPS',
+      'MEDIAN_DOWNLOAD_MBPS',
+    ])
+    expect(COVERAGE_LEVEL_LABELS).toEqual({
+      COUNTRY: 'Kraj',
+      NUTS: 'Region NUTS',
+      LAU: 'Gmina / LAU',
+      MUNICIPALITY: 'Gmina',
+    })
+    expect(COVERAGE_GEOGRAPHY_LABELS).toEqual({
+      PREMISES: 'Lokalizacje',
+      OUTDOOR: 'Na zewnątrz',
+      INDOOR: 'Wewnątrz',
+    })
+    expect(COVERAGE_UNIT_LABELS).toEqual({
+      percent: '%',
+      premises: 'lokale',
+      Mbps: 'Mbps',
+    })
+    expect(COVERAGE_SOURCE_LABELS).toMatchObject({
+      ARCEP_COVERAGE: 'ARCEP',
+      OFCOM_CONNECTED_NATIONS: 'Ofcom Connected Nations',
+      RTR_BROADBAND_ATLAS: 'RTR Breitbandatlas',
+      ANACOM_COVERAGE: 'ANACOM',
+    })
+
+    expect(coverageTechLabel('FTTH')).toBe('Światłowód FTTH')
+    expect(coverageTechLabel('5G_SA')).toBe('5G SA (samodzielne)')
+    expect(coverageTechLabel('GIGABIT')).toBe('Gigabit (≥1 Gb/s)')
+    expect(coverageTechLabel('BOGUS')).toBe('Nieznana wartość')
+    expect(coverageTechLabel(null)).toBe('—')
+    expect(coverageMetricLabel('COVERAGE_PCT')).toBe('Zasięg pokrycia')
+    expect(coverageMetricLabel('MAX_DOWNLOAD_MBPS')).toBe(
+      'Maksymalna przepustowość pobierania',
+    )
+    expect(coverageMetricLabel('AVG')).toBe('Nieznana wartość')
+    expect(coverageLevelLabel('LAU')).toBe('Gmina / LAU')
+    expect(coverageLevelLabel('REGION')).toBe('Nieznana wartość')
+    expect(coverageGeographyLabel('OUTDOOR')).toBe('Na zewnątrz')
+    expect(coverageGeographyLabel('ADDRESS')).toBe('Nieznana wartość')
+    expect(coverageUnitLabel('percent')).toBe('%')
+    expect(coverageUnitLabel('premises')).toBe('lokale')
+    expect(coverageUnitLabel('Mbps')).toBe('Mbps')
+    expect(coverageUnitLabel('unknown')).toBe('Nieznana wartość')
+    expect(coverageSourceLabel('ARCEP_COVERAGE')).toBe('ARCEP')
+    expect(coverageSourceLabel('OFCOM_CONNECTED_NATIONS')).toBe(
+      'Ofcom Connected Nations',
+    )
+    expect(coverageSourceLabel('RTR_BROADBAND_ATLAS')).toBe(
+      'RTR Breitbandatlas',
+    )
+    expect(coverageSourceLabel('ANACOM_COVERAGE')).toBe('ANACOM')
+    expect(coverageSourceLabel('IT_AGCOM_COVERAGE')).toBe('AGCOM BroadbandMap')
+    expect(coverageSourceLabel('BOGUS')).toBe('Nieznana wartość')
+  })
+
+  it('formats coverage values with explicit units and safe missing fallbacks', () => {
+    expect(formatCoverageValue(80, 'percent')).toBe('80%')
+    expect(formatCoverageValue(88.5, 'percent')).toBe('88,5%')
+    expect(formatCoverageValue(940.5, 'Mbps')).toBe('940,5 Mbps')
+    expect(formatCoverageValue(1200, 'premises')).toMatch(/^1\s?200 lokale$/)
+    expect(formatCoverageValue(Number.NaN, 'percent')).toBe('Brak danych')
+    expect(formatCoverageValue(12.5, 'unknown')).toBe(
+      '12,5 (nieznana jednostka)',
+    )
+    expect(formatCoverageValue(12.5, 'unknown')).not.toContain('unknown')
+    expect(formatCoverageDate(null)).toBe('Brak danych')
+    expect(formatCoverageDate('2026-09-30')).toBe('30.09.2026')
+    expect(formatCoverageDate('not-a-date')).toBe('Brak danych')
   })
 })
