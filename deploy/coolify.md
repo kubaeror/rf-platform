@@ -1881,7 +1881,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 66), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 67), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -2077,7 +2077,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0066`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0067`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -3741,7 +3741,7 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 66). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 67). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
@@ -3751,7 +3751,7 @@ then the PostGIS and Redis resources, then confirm the migration job ran
 `0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
 `0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`,
 `0051_realtime_notify.sql`, `0052_admin_audit_log.sql`,
-`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, `0063_network_backbone.sql` (schema 63), `0064_worker_runtime_fixes.sql` (schema 64), `0065_worker_roles.sql` (schema 65), and `0066_network_worker_spatial_ref.sql` (schema 66).
+`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, `0063_network_backbone.sql` (schema 63), `0064_worker_runtime_fixes.sql` (schema 64), `0065_worker_roles.sql` (schema 65), `0066_network_worker_spatial_ref.sql` (schema 66), and `0067_api_worker_tables_read_only.sql` (schema 67).
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

@@ -200,7 +200,8 @@ rf-platform/
     │   ├── 0063_network_backbone.sql
     │   ├── 0064_worker_runtime_fixes.sql
     │   ├── 0065_worker_roles.sql
-    │   └── 0066_network_worker_spatial_ref.sql
+    │   ├── 0066_network_worker_spatial_ref.sql
+    │   └── 0067_api_worker_tables_read_only.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1280,8 +1281,13 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0066` (schema 66, `EXPECTED_SCHEMA_VERSION` 66).
-Migration `0066_network_worker_spatial_ref.sql` grants `rf_network_worker`
+The current schema is migration `0067` (schema 67, `EXPECTED_SCHEMA_VERSION` 67).
+Migration `0067_api_worker_tables_read_only.sql` narrows `rf_api` to
+`SELECT`-only on worker-owned source/runtime tables where the API has no DML
+(legacy external/broadcast/amateur/satellite/maritime/space-weather/environment
+tables, worker runtime bookkeeping, BTS derived sites/members, and read-only
+live-worker tables); writes stay with workers, owner/CLI, or API-owned/admin
+tables. Migration `0066_network_worker_spatial_ref.sql` grants `rf_network_worker`
 `SELECT` on the PostGIS `spatial_ref_sys` SRID catalog needed by
 `ST_DWithin`/`ST_Distance` on geography values (PeeringDB/OSM/EMODnet cable
 matching); `rf_worker` remains denied. Migration `0065_worker_roles.sql` adds the least-privilege worker login roles
@@ -1664,7 +1670,9 @@ The owner/CLI connection is reserved for offline reference/import CLIs
 use `rf_network_worker`, which can write only the network tables those workers
 own. `scripts/bootstrap-db-roles.sh` creates the nine service roles and applies the
 least-privilege grants documented in
-[`deploy/db/README.md`](deploy/db/README.md). It is idempotent, converges role
+[`deploy/db/README.md`](deploy/db/README.md). `rf_api` is read-only on
+worker-owned source/runtime tables (migration 0067) and keeps DML only on
+API-owned/admin-managed tables it actually writes. It is idempotent, converges role
 attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
 and removes role memberships, uses `CREATE ROLE ... \gexec` and
 `ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run

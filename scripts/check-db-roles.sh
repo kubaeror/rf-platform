@@ -252,6 +252,29 @@ DECLARE
         'network_facility_context', 'network_entity_snapshots',
         'network_change_events', 'network_trend_points'
     ];
+    -- 0067 worker-owned source/live tables: API reads them but has no DML.
+    -- Writes remain with worker roles, owner/CLI, or API/admin-owned tables.
+    api_worker_read_only_tables text[] := ARRAY[
+        'amateur_networks', 'amateur_nodes', 'amateur_optouts',
+        'amateur_reflectors', 'amateur_talkgroups', 'broadband_sites',
+        'broadcast_multiplexes', 'broadcast_networks', 'broadcast_sites',
+        'broadcast_transmitter_history', 'broadcast_transmitters',
+        'callsign_directory', 'cell_sites', 'env_current', 'env_stations',
+        'external_airport_frequencies', 'external_airports',
+        'external_airspaces', 'external_bathymetry_contours',
+        'external_equipment', 'external_equipment_stations',
+        'external_maritime_features', 'external_navaids', 'external_operators',
+        'external_runways', 'external_seabed_habitats',
+        'external_site_channels', 'external_sites', 'infra_atlas_probe',
+        'lorawan_gateways', 'numbering_plans', 'satellite_transponders',
+        'satellites', 'source_freshness', 'fetch_budget', 'fetch_cache',
+        'worker_heartbeats', 'worker_runs', 'space_weather_alerts',
+        'space_weather_feed_state', 'space_weather_grids',
+        'space_weather_observations', 'space_weather_scales',
+        'bts_sites', 'bts_site_members', 'live_aprs',
+        'live_repeater_history', 'live_repeaters', 'live_sondes',
+        'mesh_source_state', 'sonde_positions', 'web_sdr_checks'
+    ];
     -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
     -- UPDATE/DELETE/TRUNCATE.
     api_append_only_tables text[] := ARRAY['admin_audit_log'];
@@ -539,7 +562,8 @@ BEGIN
     IF NOT ('rf_api' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (bookkeeping_tables)
-               OR relation_name = ANY (api_read_only_tables) THEN
+               OR relation_name = ANY (api_read_only_tables)
+               OR relation_name = ANY (api_worker_read_only_tables) THEN
                 expected := ARRAY['SELECT'];
             ELSIF relation_name = ANY (api_append_only_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT'];
