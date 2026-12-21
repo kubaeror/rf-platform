@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0064_worker_runtime_fixes.sql.
+-- 0065_worker_roles.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -35,6 +35,22 @@ BEGIN
         RAISE EXCEPTION 'postgis extension must be 3.7 or newer, found %',
             COALESCE(version, '<missing>');
     END IF;
+END
+$$;
+
+-- Migration 0065 creates NOLOGIN skeletons for the least-privilege worker
+-- roles so fresh migration-only databases and `#[sqlx::test]` databases have
+-- the same role identities as a bootstrapped database. LOGIN/passwords are
+-- converged by scripts/bootstrap-db-roles.sh.
+DO $$
+DECLARE
+    role_name text;
+BEGIN
+    FOREACH role_name IN ARRAY ARRAY['rf_worker', 'rf_network_worker'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            RAISE EXCEPTION 'migration 0065 worker role % is missing', role_name;
+        END IF;
+    END LOOP;
 END
 $$;
 

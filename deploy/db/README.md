@@ -7,8 +7,13 @@ idempotent and must run after every migration job so grants cover new tables.
 The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 `OWNER_DATABASE_URL`.
 
-The current schema is migration `0064` (`EXPECTED_SCHEMA_VERSION` 64,
-schema 64).
+The current schema is migration `0065` (`EXPECTED_SCHEMA_VERSION` 65,
+schema 65).
+Migration `0065_worker_roles.sql` adds the least-privilege worker roles
+`rf_worker` (legacy `worker-runtime` sources) and `rf_network_worker`
+(Wave 6/7 network sources) as NOLOGIN skeletons plus their exact table,
+sequence, and function grants; `scripts/bootstrap-db-roles.sh` converges their
+LOGIN/passwords. Workers no longer connect as `rf_api` or the cluster owner.
 Migration `0064_worker_runtime_fixes.sql` adds the explicit `SKIPPED`
 heartbeat/run status for intentional budget/gate skips and restores the
 `rf_live` fetch-runtime grants (`SELECT` on `source_catalog`;
@@ -46,9 +51,11 @@ only `rf_backup` keeps `USAGE, SELECT` for pg_dump sequence state (never
 tables, constraints, seeds, sequences, and grants.
 
 **`CREATEROLE` prerequisite:** the owner/migration role must be able to create
-roles. Migration `0040` creates a NOLOGIN `rf_bts_matcher` skeleton so fresh
-`#[sqlx::test]` databases have the real role; `bootstrap-db-roles.sh` then
-converges its LOGIN and password. Migration `0041` adds the
+roles. Migration `0040` creates a NOLOGIN `rf_bts_matcher` skeleton and
+migration `0065` creates NOLOGIN `rf_worker`/`rf_network_worker` skeletons so
+fresh `#[sqlx::test]` databases have the real roles;
+`bootstrap-db-roles.sh` then converges their LOGIN and passwords. Migration
+`0041` adds the
 `bts_site_aliases` stable-cluster table and its matcher/API grants; migration
 `0042` adds the API-owned `bts_operator_mnc_aliases` admin map (API CRUD,
 matcher SELECT only); migration `0043` adds the API-owned
@@ -123,17 +130,20 @@ owner is the PostGIS superuser, so this works there; a managed owner without
 | `rf_backup` | `pg_dump` + backup status | `CONNECT`; `USAGE` on `public`; `SELECT` on every public table, view, and materialized view, plus append-only `INSERT` on `backup_runs` (migration 0057: `SELECT`/`INSERT` only, never `UPDATE`/`DELETE`/`TRUNCATE`; it still writes no other table); `USAGE/SELECT` on sequences (including `backup_runs_id_seq` and the 27 restricted 0061/0062/0063 network bigserial sequences, which keep only `USAGE, SELECT` for this role). No other writes, no `TEMP`. |
 | `rf_maint` | State-history backfill | `CONNECT`; `USAGE` on `public`; DML on `station_history`, `station_state_history`, `station_channel_state_history`, `network_site_state_history`, `alert_scan_state`; `TRUNCATE` on the three state-history tables; `SELECT` on `operators`, `station_history`, `network_sites`; `USAGE/SELECT` on sequences except the API-only `admin_audit_log_id_seq` (migration 0052), `api_request_log_id_seq` (migration 0053), and rf_backup-only `backup_runs_id_seq` (migration 0057) plus the 27 restricted 0061/0062/0063 network sequences; no access to `admin_audit_log`, `api_request_log`, or `backup_runs`. No `TEMP`. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker | `CONNECT`; `USAGE` on `public`; `SELECT` on `network_sites`, `cell_sites`, `operators`, `spatial_ref_sys` (the PostGIS SRID catalog behind `ST_Transform`/`ST_ClusterDBSCAN`), `source_catalog`, `source_freshness`, `worker_catalog`, `worker_heartbeats` (the runtime upsert preserves `last_success_at`), `bts_operator_mnc_aliases` (SELECT only, migration 0042), `bts_match_overrides` (SELECT only, migration 0043), and `alert_scan_state` (SELECT only, migration 0044); `INSERT/UPDATE` on `worker_heartbeats`, `worker_runs`, `source_freshness`; `SELECT/INSERT/UPDATE/DELETE` on `bts_sites`, `bts_site_members`, `bts_site_aliases` (migration 0041); append-only `SELECT/INSERT/DELETE` on `bts_site_events` (migration 0044, never `UPDATE`); `USAGE` on `bts_site_members_id_seq`, `bts_site_events_id_seq`, and `worker_runs_id_seq` only; `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)` (migration 0056, needed when rebuilding `bts_sites` expression-index rows). No DML on `network_sites`/`cell_sites`/`bts_operator_mnc_aliases`/`bts_match_overrides`/`alert_scan_state`/`spatial_ref_sys`, no `TEMP`, no other sequence privileges. |
+| `rf_worker` | Legacy `worker-runtime` apps (RepeaterBook, RadioID, UKE, amateur, aviation, satellite, maritime, space-weather, environment, RIPE Atlas, OpenCelliD) | `CONNECT`; `USAGE` on `public`; `SELECT` on `source_catalog`, `worker_catalog`, `amateur_optouts`; `SELECT/INSERT/UPDATE` on `fetch_budget`, `source_freshness`, `worker_heartbeats`, plus `SELECT/INSERT/UPDATE/DELETE` on `fetch_cache`; `SELECT/UPDATE` on `manual_imports`; `INSERT` on `worker_runs` and `broadcast_transmitter_history`; `INSERT/DELETE` on `external_site_channels`; `SELECT/INSERT/UPDATE/DELETE` on `amateur_nodes`, `amateur_reflectors`, `amateur_talkgroups`, `broadband_sites`, `callsign_directory`, `external_airport_frequencies`, `external_airports`, `external_bathymetry_contours`, `external_equipment_stations`, `external_maritime_features`, `external_navaids`, `external_runways`, `external_seabed_habitats`, `external_sites`, `numbering_plans`; `SELECT/INSERT/UPDATE` on `amateur_networks`, `broadcast_multiplexes`, `broadcast_networks`, `broadcast_sites`, `broadcast_transmitters`, `cell_sites`, `env_current`, `env_stations`, `external_airspaces`, `external_equipment`, `external_operators`, `infra_atlas_probe`, `lorawan_gateways`, `satellite_transponders`, `satellites`, `space_weather_*`; `USAGE` only on the 22 sequences for those bigserial tables plus `worker_runs_id_seq`; `EXECUTE` on `rf_unaccent(text)` and `unaccent(regdictionary, text)`. No API/user/watchdog/BTS/network/regulatory tables, no `TEMP`, no `similarity()`/`notify_alert_event()`/`queue_watchdog_test_alert(...)`. |
+| `rf_network_worker` | Wave 6/7 network workers (`geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`) | `CONNECT`; `USAGE` on `public`; `SELECT` on `source_catalog`, `worker_catalog`, `geo_countries`, `network_asns`, `network_coverage_stats`, `network_coverage_units`, `network_performance_samples`, `network_watchlist`, `watchdogs`; `SELECT/INSERT/UPDATE` on `fetch_budget`, `fetch_cache`, `source_freshness`, `worker_heartbeats`; `SELECT/INSERT` on `worker_runs` and `alert_events`; `INSERT` on `network_import_runs`; `SELECT/INSERT/UPDATE` on `network_cities`, `network_city_external_refs`, `network_country_bandwidth`, `network_facilities`, `network_facility_operators`, `network_ixp_facilities`, `network_ixp_members`, `network_ixps`, `network_landing_points`, `network_network_metrics`, `network_operators`, `network_outage_events`, `network_route_segments`, `network_routes`; `SELECT/INSERT/DELETE` on `network_change_events`; `SELECT/INSERT/UPDATE/DELETE` on `network_entity_snapshots`, `network_route_landings`, `network_trend_points`; `USAGE` only on the 15 sequences for those bigserial tables plus `worker_runs_id_seq`; `EXECUTE` on `rf_unaccent(text)`, `unaccent(regdictionary, text)`, and `notify_alert_event()`. No legacy/API/user/regulatory tables, no `TEMP`, no `similarity()`/`queue_watchdog_test_alert(...)`. |
 
 `rf_ingestor` also reads the `city_centroid_unique` view used by geocoding.
 `rf_watchdog` reads `stations` for channel alert titles and coordinates.
 Everything else follows the platform grant matrix, including the denials; the
 checker iterates every public relation (`r`, `p`, `v`, `f`, `m`), so a missing
-or extra privilege fails CI. For search functions (migration 0056), `rf_api`,
-`rf_ingestor`, and `rf_bts_matcher` have `EXECUTE` on `rf_unaccent(text)` and
-its underlying `unaccent(regdictionary, text)`; `rf_api` also has `EXECUTE` on
+or extra privilege fails CI. For search functions (migration 0056/0065),
+`rf_api`, `rf_ingestor`, `rf_bts_matcher`, `rf_worker`, and
+`rf_network_worker` have `EXECUTE` on `rf_unaccent(text)` and its underlying
+`unaccent(regdictionary, text)`; `rf_api` also has `EXECUTE` on
 `similarity(text, text)` for ranking. `rf_live`, `rf_watchdog`, `rf_backup`,
-`rf_maint`, `rf_bts_matcher` (for `similarity`), and PUBLIC are denied those
-functions. Migration 0059 revokes DEFAULT PUBLIC EXECUTE on `unaccent` and
+`rf_maint`, all other runtime roles for `similarity()`, and PUBLIC are denied
+those functions. Migration 0059 revokes DEFAULT PUBLIC EXECUTE on `unaccent` and
 `similarity` and converges the role grants with `bootstrap-db-roles.sh`, so a
 freshly migrated database matches the bootstrap matrix even before it runs.
 For backup status (migration
@@ -142,9 +152,10 @@ For backup status (migration
 `backup_runs` only; every other service role and PUBLIC are denied both. For
 feature flags (migration 0058), `rf_api` has `SELECT/INSERT/UPDATE/DELETE` on
 `feature_flags`, `rf_backup` has `SELECT`, and every other service role and
-PUBLIC are denied the table. For alert notify bounds (migration 0059),
-`notify_alert_event()` keeps `EXECUTE` only for `rf_api` and `rf_watchdog`
-with PUBLIC and the other runtime roles denied. The migration's
+PUBLIC are denied the table. For alert notify bounds (migration 0059/0065),
+`notify_alert_event()` keeps `EXECUTE` only for `rf_api`, `rf_watchdog`, and
+`rf_network_worker` (which appends `NETWORK_CHANGE` alerts) with PUBLIC and
+the other runtime roles denied. The migration's
 `queue_watchdog_test_alert(uuid, uuid, text, text, text, text)` SECURITY
 DEFINER helper is executable only by `rf_api`; PUBLIC and every other
 runtime role (including `rf_watchdog`) are denied. It is the sole permitted
@@ -510,7 +521,8 @@ Required environment:
   runtime resource. It is also used by `check-db-roles.sh`.
 - `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`,
   `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD`,
-  `RF_BTS_MATCHER_PASSWORD` — one generated password per role. A missing or
+  `RF_BTS_MATCHER_PASSWORD`, `RF_WORKER_PASSWORD`,
+  `RF_NETWORK_WORKER_PASSWORD` — one generated password per role. A missing or
   empty value aborts the script.
 
 ```bash
@@ -591,15 +603,16 @@ child environment, and psql uses scoped `PGPASSWORD`.
 
 `scripts/role-behavior-smoke.sh` performs the trigger-path test as
 `rf_ingestor` (station, channel, source, and network site, then asserts four
-history rows), proves `rf_backup`/`rf_live`/`rf_watchdog` cannot
-insert/update/delete/truncate history, and runs `pg_dump --schema=public` as
-`rf_backup`. It requires `OWNER_DATABASE_URL` and the
-`RF_INGESTOR/LIVE/WATCHDOG/BACKUP_PASSWORD` variables.
+history rows), proves `rf_backup`/`rf_live`/`rf_watchdog`/`rf_worker`/
+`rf_network_worker` cannot insert/update/delete/truncate history, exercises the
+new worker role paths, and runs `pg_dump --schema=public` as `rf_backup`. It
+requires `OWNER_DATABASE_URL` and the
+`RF_INGESTOR/LIVE/WATCHDOG/BACKUP/WORKER/NETWORK_WORKER_PASSWORD` variables.
 
 `scripts/backfill-role-smoke.sh` creates a scratch database, migrates it with
 `sqlx migrate run`, bootstraps the roles there, runs
 `api-server admin backfill-state` as `rf_maint`, and drops the scratch
-database. It requires `sqlx-cli` on `PATH`, `OWNER_DATABASE_URL`, all seven role
+database. It requires `sqlx-cli` on `PATH`, `OWNER_DATABASE_URL`, all nine role
 passwords, and `API_SERVER_BIN`. It never truncates the main database.
 
 ## Rotation and new tables
@@ -1032,3 +1045,20 @@ the live repeater/mesh/WebSDR pollers need: `SELECT` on `source_catalog`;
 `fetch_cache`, and `source_freshness`. `scripts/bootstrap-db-roles.sh`,
 `scripts/check-db-roles.sh`, and `scripts/role-behavior-smoke.sh` assert the
 same matrix.
+
+## Least-privilege worker roles (migration 0065)
+
+Migration `0065_worker_roles.sql` creates NOLOGIN skeletons for `rf_worker` and
+`rf_network_worker` and converges their grant matrix; `bootstrap-db-roles.sh`
+sets LOGIN and passwords. Neither role inherits other roles or gets `TEMP`,
+`CREATE`, `TRUNCATE`, extra sequences, or access to API/user/watchdog/BTS/
+regulatory tables. `rf_worker` is the shared role for every legacy
+`worker-runtime` source (including gated LoRaWAN/OpenAIP code tables); it has
+`SELECT/INSERT/UPDATE` on fetch/heartbeat/freshness bookkeeping, `DELETE` only
+on `fetch_cache` for cache invalidation, `SELECT/UPDATE` on `manual_imports`,
+and exact DML on legacy source tables. `rf_network_worker` is the shared role
+for the Wave 6/7 network workers; it writes only their network tables, may
+append `alert_events` (trigger `notify_alert_event()`), and may prune/update
+the history tables. `check-db-roles.sh` asserts every table and sequence
+allow/deny for both roles, and `role-behavior-smoke.sh` exercises real
+positive/negative statements.

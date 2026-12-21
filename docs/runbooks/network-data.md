@@ -51,11 +51,12 @@ cd ..
   `network_ixp_members`, `network_ixp_facilities` i
   `network_import_runs`, a także seedy `GEONAMES`, `GHSL_UCDB`,
   `EUROSTAT_GISCO`, `WIKIDATA` oraz workera `geonames-cities-europe`.
-- Wszystkie tabele `network_*` i `geo_countries` są zapisywane wyłącznie
-  przez ownera/CLI/workery z połączeniem ownera. `rf_api` i `rf_backup`
-  mają wyłącznie `SELECT`; `rf_ingestor`, `rf_live`, `rf_watchdog`,
-  `rf_maint`, `rf_bts_matcher` i `PUBLIC` nie mają żadnych uprawnień.
-  Szczegóły grantów: [`deploy/db/README.md`](../../deploy/db/README.md).
+- Tabele `network_*` i `geo_countries` są zapisywane przez dedykowaną rolę
+  `rf_network_worker` (workery sieciowe) lub ownera (offline CLI/importy).
+  `rf_api` i `rf_backup` mają wyłącznie `SELECT`; `rf_worker`,
+  `rf_ingestor`, `rf_live`, `rf_watchdog`, `rf_maint`, `rf_bts_matcher` i
+  `PUBLIC` nie mają uprawnień. Szczegóły grantów:
+  [`deploy/db/README.md`](../../deploy/db/README.md).
 
 ## Źródła, bramki i podstawy licencyjne
 
@@ -130,12 +131,13 @@ regulator/5G, share-alike; nie mieszać z UKE/pokryciem).
 ## Worker GeoNames (miasta Europy)
 
 ```bash
-WORKER_SOURCE=geonames-cities-europe DATABASE_URL=<owner> \
+WORKER_SOURCE=geonames-cities-europe \
+  DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   worker-runtime run --once
 ```
 
-- `DATABASE_URL` musi być połączeniem ownera/roli z prawem zapisu do tabel
-  `network_*` (role runtime API nie mają zapisu; API tylko czyta).
+- `DATABASE_URL` musi być połączeniem `rf_network_worker` (rola runtime API
+  nie ma zapisu do tabel `network_*`; API tylko czyta).
 - Endpoint pochodzi z `source_catalog.bulk_source_url` (test/ops override) lub
   domyślnie z `https://download.geonames.org/export/dump/cities15000.zip`.
   Worker nie wymaga sekretów ani klucza API.
@@ -252,7 +254,8 @@ owner `DATABASE_URL`.
 ## Worker PeeringDB (`c13-peeringdb`)
 
 ```bash
-WORKER_SOURCE=c13-peeringdb DATABASE_URL=<owner> \
+WORKER_SOURCE=c13-peeringdb \
+  DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   worker-runtime run --once
 ```
 

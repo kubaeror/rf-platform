@@ -41,14 +41,14 @@ API/UI/MVT nigdy nie sumują ani nie uzupełniają brakujących danych z innego
 
 `MLAB_NDT`/`OOKLA_OPEN` nie mają workerów HTTP ani aplikacji Coolify (CLI
 offline, bez sekretów). `WORLD_BANK_BANDWIDTH` ma worker `worldbank-bandwidth`
-z owner `DATABASE_URL`, bez sekretów. API v2 World Bank może zwracać 502/WAF
+z rolą `rf_network_worker` (`DATABASE_URL`), bez sekretów. API v2 World Bank może zwracać 502/WAF
 — wtedy użyj udokumentowanego fallbacku offline; nie zwiększaj limitów ani
 nie omijaj WAF.
 
 ## Worker `worldbank-bandwidth`
 
 ```bash
-WORKER_SOURCE=worldbank-bandwidth DATABASE_URL="$OWNER_DATABASE_URL" \
+WORKER_SOURCE=worldbank-bandwidth DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   worker-runtime run --once
 ```
 

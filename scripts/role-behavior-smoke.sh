@@ -2,9 +2,15 @@
 # Exercise the per-service roles with real statements:
 #   - rf_ingestor inserts a station/channel/source/network site and the
 #     SECURITY INVOKER triggers write the four derived history tables.
-#   - rf_backup, rf_live, and rf_watchdog cannot write those history tables.
+#   - rf_backup, rf_live, rf_watchdog, rf_worker, and rf_network_worker cannot
+#     write those history tables.
 #   - rf_live can read source_catalog and write fetch_budget/fetch_cache/
 #     source_freshness (no DELETE), exercising its fetch-runtime grant path.
+#   - rf_worker can read catalogs, use the fetch/manual/run bookkeeping path,
+#     execute rf_unaccent(), and is denied API/network tables.
+#   - rf_network_worker can read catalogs/reference, upsert fetch_cache (no
+#     DELETE), touch network tables, execute rf_unaccent(), and is denied API/
+#     legacy tables.
 #   - rf_backup can append one backup_runs status row but cannot UPDATE/DELETE/
 #     TRUNCATE it, and rf_backup can dump the public schema.
 #
@@ -19,6 +25,8 @@ umask 077
 : "${RF_LIVE_PASSWORD:?RF_LIVE_PASSWORD must be set}"
 : "${RF_WATCHDOG_PASSWORD:?RF_WATCHDOG_PASSWORD must be set}"
 : "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
+: "${RF_WORKER_PASSWORD:?RF_WORKER_PASSWORD must be set}"
+: "${RF_NETWORK_WORKER_PASSWORD:?RF_NETWORK_WORKER_PASSWORD must be set}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
@@ -196,11 +204,13 @@ ROLLBACK;
 SQL
 }
 
-for role in rf_backup rf_live rf_watchdog; do
+for role in rf_backup rf_live rf_watchdog rf_worker rf_network_worker; do
   case "$role" in
     rf_backup) password="$RF_BACKUP_PASSWORD" ;;
     rf_live) password="$RF_LIVE_PASSWORD" ;;
     rf_watchdog) password="$RF_WATCHDOG_PASSWORD" ;;
+    rf_worker) password="$RF_WORKER_PASSWORD" ;;
+    rf_network_worker) password="$RF_NETWORK_WORKER_PASSWORD" ;;
     *) echo "unexpected role $role" >&2; exit 1 ;;
   esac
   if run_psql_as "$role" "$password" -q -v ON_ERROR_STOP=1 \
@@ -261,6 +271,127 @@ if run_psql_as rf_live "$RF_LIVE_PASSWORD" -q -v ON_ERROR_STOP=1 \
   echo "fetch cache/budget/freshness checks passed for rf_live"
 else
   echo "fetch cache/budget/freshness checks failed for rf_live" >&2
+  exit 1
+fi
+
+# --- legacy worker role behavior -------------------------------------------
+worker_role_sql() {
+  cat <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  rows_seen bigint;
+BEGIN
+  SELECT count(*) INTO rows_seen FROM source_catalog;
+  IF rows_seen = 0 THEN
+    RAISE EXCEPTION 'rf_worker could not read source_catalog';
+  END IF;
+  IF rf_unaccent('Żółć') IS NULL THEN
+    RAISE EXCEPTION 'rf_worker could not execute rf_unaccent';
+  END IF;
+  SELECT count(*) INTO rows_seen FROM worker_catalog WHERE worker = 'repeaterbook';
+  IF rows_seen <> 1 THEN
+    RAISE EXCEPTION 'rf_worker could not read worker_catalog';
+  END IF;
+
+  INSERT INTO fetch_cache (source_key, request_key, fetched_at, status)
+  VALUES ('REPEATERBOOK', 'role-smoke-rf-worker', now(), 'OK')
+  ON CONFLICT (source_key, request_key) DO UPDATE SET status = 'OK';
+  DELETE FROM fetch_cache
+  WHERE source_key = 'REPEATERBOOK' AND request_key = 'role-smoke-rf-worker';
+  UPDATE manual_imports SET status = status WHERE false;
+  INSERT INTO worker_runs (worker, started_at, finished_at, status,
+                           items_seen, items_changed)
+  SELECT 'repeaterbook', now(), now(), 'OK', 0, 0
+  WHERE EXISTS (SELECT 1 FROM worker_catalog WHERE worker = 'repeaterbook');
+
+  BEGIN
+    PERFORM 1 FROM users LIMIT 1;
+    RAISE EXCEPTION 'unexpected SELECT allowed on users for rf_worker';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    UPDATE network_cities SET active = active WHERE false;
+    RAISE EXCEPTION 'unexpected UPDATE allowed on network_cities for rf_worker';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+ROLLBACK;
+SQL
+}
+if run_psql_as rf_worker "$RF_WORKER_PASSWORD" -q -v ON_ERROR_STOP=1 \
+  <<<"$(worker_role_sql)" >/dev/null; then
+  echo "legacy worker role checks passed for rf_worker"
+else
+  echo "legacy worker role checks failed for rf_worker" >&2
+  exit 1
+fi
+
+# --- network worker role behavior ------------------------------------------
+network_worker_role_sql() {
+  cat <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  rows_seen bigint;
+BEGIN
+  SELECT count(*) INTO rows_seen FROM source_catalog;
+  IF rows_seen = 0 THEN
+    RAISE EXCEPTION 'rf_network_worker could not read source_catalog';
+  END IF;
+  SELECT count(*) INTO rows_seen FROM geo_countries;
+  IF rows_seen = 0 THEN
+    RAISE EXCEPTION 'rf_network_worker could not read geo_countries';
+  END IF;
+  IF rf_unaccent('Żółć') IS NULL THEN
+    RAISE EXCEPTION 'rf_network_worker could not execute rf_unaccent';
+  END IF;
+
+  INSERT INTO fetch_cache (source_key, request_key, fetched_at, status)
+  VALUES ('GEONAMES', 'role-smoke-rf-network-worker', now(), 'OK')
+  ON CONFLICT (source_key, request_key) DO UPDATE SET status = 'OK';
+  BEGIN
+    DELETE FROM fetch_cache
+    WHERE source_key = 'GEONAMES'
+      AND request_key = 'role-smoke-rf-network-worker';
+    RAISE EXCEPTION 'unexpected DELETE allowed on fetch_cache for rf_network_worker';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  INSERT INTO worker_runs (worker, started_at, finished_at, status,
+                           items_seen, items_changed)
+  SELECT 'geonames-cities-europe', now(), now(), 'OK', 0, 0
+  WHERE EXISTS (
+    SELECT 1 FROM worker_catalog WHERE worker = 'geonames-cities-europe'
+  );
+  UPDATE network_cities SET active = active WHERE false;
+  DELETE FROM network_change_events WHERE false;
+
+  BEGIN
+    PERFORM 1 FROM users LIMIT 1;
+    RAISE EXCEPTION 'unexpected SELECT allowed on users for rf_network_worker';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    UPDATE stations SET row_hash = row_hash WHERE false;
+    RAISE EXCEPTION 'unexpected UPDATE allowed on stations for rf_network_worker';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+ROLLBACK;
+SQL
+}
+if run_psql_as rf_network_worker "$RF_NETWORK_WORKER_PASSWORD" -q -v ON_ERROR_STOP=1 \
+  <<<"$(network_worker_role_sql)" >/dev/null; then
+  echo "network worker role checks passed for rf_network_worker"
+else
+  echo "network worker role checks failed for rf_network_worker" >&2
   exit 1
 fi
 

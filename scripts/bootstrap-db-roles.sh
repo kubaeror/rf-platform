@@ -18,6 +18,8 @@ umask 077
 : "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
 : "${RF_MAINT_PASSWORD:?RF_MAINT_PASSWORD must be set}"
 : "${RF_BTS_MATCHER_PASSWORD:?RF_BTS_MATCHER_PASSWORD must be set}"
+: "${RF_WORKER_PASSWORD:?RF_WORKER_PASSWORD must be set}"
+: "${RF_NETWORK_WORKER_PASSWORD:?RF_NETWORK_WORKER_PASSWORD must be set}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
@@ -37,7 +39,7 @@ fi
 # as unexported shell variables. Exporting is not visible in argv.
 export RF_API_PASSWORD RF_INGESTOR_PASSWORD RF_LIVE_PASSWORD
 export RF_WATCHDOG_PASSWORD RF_BACKUP_PASSWORD RF_MAINT_PASSWORD
-export RF_BTS_MATCHER_PASSWORD
+export RF_BTS_MATCHER_PASSWORD RF_WORKER_PASSWORD RF_NETWORK_WORKER_PASSWORD
 
 # The owner connection is supplied through PG* environment variables, not as a
 # URL argument. The throwaway PostGIS client receives the same variable names,
@@ -64,6 +66,8 @@ psql_owner() {
       -e RF_BACKUP_PASSWORD \
       -e RF_MAINT_PASSWORD \
       -e RF_BTS_MATCHER_PASSWORD \
+      -e RF_WORKER_PASSWORD \
+      -e RF_NETWORK_WORKER_PASSWORD \
       postgis/postgis:18-3.7 psql -X "$@"
   fi
 }
@@ -80,6 +84,8 @@ PGUSER="$owner_USER" PGPASSWORD="$owner_PASSWORD" \
 \getenv backup_password RF_BACKUP_PASSWORD
 \getenv maint_password RF_MAINT_PASSWORD
 \getenv bts_matcher_password RF_BTS_MATCHER_PASSWORD
+\getenv worker_password RF_WORKER_PASSWORD
+\getenv network_worker_password RF_NETWORK_WORKER_PASSWORD
 
 -- Roles are cluster-wide, so create each one once and always converge its
 -- attributes and password. \gexec turns the generated CREATE ROLE rows into
@@ -119,6 +125,16 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_bts_matcher') \gexe
 ALTER ROLE rf_bts_matcher LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
     NOREPLICATION NOBYPASSRLS PASSWORD :'bts_matcher_password';
 
+SELECT format('CREATE ROLE %I LOGIN', 'rf_worker')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_worker') \gexec
+ALTER ROLE rf_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'worker_password';
+
+SELECT format('CREATE ROLE %I LOGIN', 'rf_network_worker')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rf_network_worker') \gexec
+ALTER ROLE rf_network_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOREPLICATION NOBYPASSRLS PASSWORD :'network_worker_password';
+
 -- A service role must not inherit privileges from any other role. Revoke every
 -- membership in both directions, including an owner membership that would
 -- otherwise bypass the whole matrix.
@@ -128,11 +144,11 @@ JOIN pg_roles granted ON granted.oid = am.roleid
 JOIN pg_roles member ON member.oid = am.member
 WHERE granted.rolname IN (
         'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
-        'rf_maint', 'rf_bts_matcher'
+        'rf_maint', 'rf_bts_matcher', 'rf_worker', 'rf_network_worker'
       )
    OR member.rolname IN (
         'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
-        'rf_maint', 'rf_bts_matcher'
+        'rf_maint', 'rf_bts_matcher', 'rf_worker', 'rf_network_worker'
       )
 \gexec
 
@@ -144,19 +160,20 @@ SELECT current_database() AS db_name \gset
 -- earlier manual grant may have left behind.
 REVOKE ALL ON DATABASE :"db_name" FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
-    rf_bts_matcher;
+    rf_bts_matcher, rf_worker, rf_network_worker;
 REVOKE ALL ON SCHEMA public FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
-    rf_bts_matcher;
+    rf_bts_matcher, rf_worker, rf_network_worker;
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
-    rf_bts_matcher;
+    rf_bts_matcher, rf_worker, rf_network_worker;
 
 -- Table and materialized-view privileges need a relation-by-relation revoke:
 -- ON ALL TABLES does not cover materialized views on every supported version.
 SELECT format(
     'REVOKE ALL ON TABLE public.%I FROM rf_api, rf_ingestor, rf_live, '
-    'rf_watchdog, rf_backup, rf_maint, rf_bts_matcher',
+    'rf_watchdog, rf_backup, rf_maint, rf_bts_matcher, rf_worker, '
+    'rf_network_worker',
     c.relname
 )
 FROM pg_class c
@@ -167,10 +184,10 @@ WHERE n.nspname = 'public'
 
 GRANT CONNECT ON DATABASE :"db_name" TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
-    rf_bts_matcher;
+    rf_bts_matcher, rf_worker, rf_network_worker;
 GRANT USAGE ON SCHEMA public TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint,
-    rf_bts_matcher;
+    rf_bts_matcher, rf_worker, rf_network_worker;
 
 -- No service role may create schema objects, and PUBLIC must not either.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
@@ -671,15 +688,167 @@ TO rf_bts_matcher;
 -- prune by the retained cursor, but never UPDATE an event.
 GRANT SELECT, INSERT, DELETE ON TABLE bts_site_events TO rf_bts_matcher;
 
--- Every service role except the BTS matcher may use every application
--- sequence. Identity/uuid defaults do not need a sequence; these support the
--- bigserial history and ingest tables. The matcher needs only the derived
--- member id, site-event id, and shared worker-run id sequences.
+-- rf_worker: shared runtime bookkeeping, manual RepeaterBook inbox, and only
+-- legacy worker-owned source tables. Keep in sync with migration
+-- 0065_worker_roles.sql.
+GRANT SELECT ON TABLE source_catalog, worker_catalog TO rf_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    fetch_budget,
+    source_freshness,
+    worker_heartbeats
+TO rf_worker;
+-- `http_cache::invalidate_request` and the UKE broadcast listing cleanup
+-- delete stale `fetch_cache` keys.
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE fetch_cache TO rf_worker;
+GRANT SELECT, UPDATE ON TABLE manual_imports TO rf_worker;
+GRANT INSERT ON TABLE worker_runs TO rf_worker;
+
+GRANT SELECT ON TABLE amateur_optouts TO rf_worker;
+GRANT INSERT, DELETE ON TABLE external_site_channels TO rf_worker;
+GRANT INSERT ON TABLE broadcast_transmitter_history TO rf_worker;
+
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    amateur_networks,
+    broadcast_multiplexes,
+    broadcast_networks,
+    broadcast_sites,
+    broadcast_transmitters,
+    cell_sites,
+    env_current,
+    env_stations,
+    external_airspaces,
+    external_equipment,
+    external_operators,
+    infra_atlas_probe,
+    lorawan_gateways,
+    satellite_transponders,
+    satellites,
+    space_weather_alerts,
+    space_weather_feed_state,
+    space_weather_grids,
+    space_weather_observations,
+    space_weather_scales
+TO rf_worker;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    amateur_nodes,
+    amateur_reflectors,
+    amateur_talkgroups,
+    broadband_sites,
+    callsign_directory,
+    external_airport_frequencies,
+    external_airports,
+    external_bathymetry_contours,
+    external_equipment_stations,
+    external_maritime_features,
+    external_navaids,
+    external_runways,
+    external_seabed_habitats,
+    external_sites,
+    numbering_plans
+TO rf_worker;
+
+-- rf_network_worker: shared runtime bookkeeping plus only the network tables
+-- written by the Wave 6/7 workers and the history snapshot.
+GRANT SELECT ON TABLE source_catalog, worker_catalog TO rf_network_worker;
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    fetch_budget,
+    fetch_cache,
+    source_freshness,
+    worker_heartbeats
+TO rf_network_worker;
+GRANT SELECT, INSERT ON TABLE worker_runs TO rf_network_worker;
+GRANT SELECT ON TABLE
+    geo_countries,
+    network_asns,
+    network_coverage_stats,
+    network_coverage_units,
+    network_performance_samples,
+    network_watchlist,
+    watchdogs
+TO rf_network_worker;
+GRANT SELECT, INSERT ON TABLE alert_events TO rf_network_worker;
+GRANT INSERT ON TABLE network_import_runs TO rf_network_worker;
+
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    network_cities,
+    network_city_external_refs,
+    network_country_bandwidth,
+    network_facilities,
+    network_facility_operators,
+    network_ixp_facilities,
+    network_ixp_members,
+    network_ixps,
+    network_landing_points,
+    network_network_metrics,
+    network_operators,
+    network_outage_events,
+    network_route_segments,
+    network_routes
+TO rf_network_worker;
+
+GRANT SELECT, INSERT, DELETE ON TABLE network_change_events TO rf_network_worker;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+    network_entity_snapshots,
+    network_route_landings,
+    network_trend_points
+TO rf_network_worker;
+
+-- Every service role except the BTS matcher, legacy worker, and network
+-- worker may use every application sequence. Identity/uuid defaults do not
+-- need a sequence; these support the bigserial history and ingest tables. The
+-- matcher needs only the derived member id, site-event id, and shared
+-- worker-run id sequences; the worker roles get only the sequences for the
+-- bigserial tables they insert into (grants below).
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO
     rf_api, rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint;
 GRANT USAGE ON SEQUENCE
     bts_site_members_id_seq, bts_site_events_id_seq, worker_runs_id_seq
 TO rf_bts_matcher;
+-- rf_worker/rf_network_worker receive USAGE only on the bigserial sequences
+-- for tables they insert into. No SELECT/UPDATE sequence grants and no other
+-- sequence privileges.
+GRANT USAGE ON SEQUENCE
+    amateur_nodes_id_seq,
+    amateur_reflectors_id_seq,
+    amateur_talkgroups_id_seq,
+    broadband_sites_id_seq,
+    broadcast_multiplexes_id_seq,
+    broadcast_networks_id_seq,
+    broadcast_sites_id_seq,
+    broadcast_transmitter_history_id_seq,
+    broadcast_transmitters_id_seq,
+    callsign_directory_id_seq,
+    cell_sites_id_seq,
+    external_bathymetry_contours_id_seq,
+    external_equipment_stations_id_seq,
+    external_seabed_habitats_id_seq,
+    external_site_channels_id_seq,
+    lorawan_gateways_id_seq,
+    numbering_plans_id_seq,
+    space_weather_alerts_id_seq,
+    space_weather_grids_id_seq,
+    space_weather_observations_id_seq,
+    space_weather_scales_id_seq,
+    worker_runs_id_seq
+TO rf_worker;
+GRANT USAGE ON SEQUENCE
+    network_change_events_id_seq,
+    network_cities_id_seq,
+    network_country_bandwidth_id_seq,
+    network_entity_snapshots_id_seq,
+    network_facilities_id_seq,
+    network_import_runs_id_seq,
+    network_ixps_id_seq,
+    network_landing_points_id_seq,
+    network_network_metrics_id_seq,
+    network_operators_id_seq,
+    network_outage_events_id_seq,
+    network_route_segments_id_seq,
+    network_routes_id_seq,
+    network_trend_points_id_seq,
+    worker_runs_id_seq
+TO rf_network_worker;
 -- 0052 admin audit log sequence is API-only: revoke the generic sequence
 -- grant from PUBLIC and every runtime role except rf_api (rf_backup keeps the
 -- generic dump sequence grant) so no other role can generate audit log IDs.
@@ -830,9 +999,10 @@ TO rf_api, rf_ingestor;
 -- watchdog write alert_events and need EXECUTE; PUBLIC and all other service
 -- roles stay denied so a temporary-table trigger cannot invoke it.
 REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO rf_api, rf_watchdog;
+GRANT EXECUTE ON FUNCTION public.notify_alert_event() TO
+    rf_api, rf_watchdog, rf_network_worker;
 REVOKE EXECUTE ON FUNCTION public.notify_alert_event() FROM
-    rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher;
+    rf_ingestor, rf_live, rf_backup, rf_maint, rf_bts_matcher, rf_worker;
 -- 0059 watchdog test alert queue: narrow SECURITY DEFINER helper so rf_api
 -- can insert the fixed TEST/TEST/PENDING alert while its alert_events table
 -- grant stays SELECT plus column-level UPDATE(read_at, dismissed_at). Only
@@ -846,7 +1016,8 @@ GRANT EXECUTE ON FUNCTION public.queue_watchdog_test_alert(
 REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
     uuid, uuid, text, text, text, text
 ) FROM
-    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher,
+    rf_worker, rf_network_worker;
 -- 0056 global search: rf_unaccent(text) is the IMMUTABLE expression-index
 -- wrapper around the pinned public.unaccent dictionary. Only its callers and
 -- the writers of the indexed tables may execute it (PostgreSQL evaluates
@@ -859,18 +1030,19 @@ REVOKE ALL ON FUNCTION public.queue_watchdog_test_alert(
 -- PUBLIC (and unrelated service roles) are denied EXECUTE below.
 REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.rf_unaccent(text) TO
-    rf_api, rf_ingestor, rf_bts_matcher;
+    rf_api, rf_ingestor, rf_bts_matcher, rf_worker, rf_network_worker;
 REVOKE ALL ON FUNCTION public.rf_unaccent(text) FROM
     rf_live, rf_watchdog, rf_backup, rf_maint;
 REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.unaccent(regdictionary, text) TO
-    rf_api, rf_ingestor, rf_bts_matcher;
+    rf_api, rf_ingestor, rf_bts_matcher, rf_worker, rf_network_worker;
 REVOKE ALL ON FUNCTION public.unaccent(regdictionary, text) FROM
     rf_live, rf_watchdog, rf_backup, rf_maint;
 REVOKE ALL ON FUNCTION public.similarity(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.similarity(text, text) TO rf_api;
 REVOKE ALL ON FUNCTION public.similarity(text, text) FROM
-    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher;
+    rf_ingestor, rf_live, rf_watchdog, rf_backup, rf_maint, rf_bts_matcher,
+    rf_worker, rf_network_worker;
 SQL
 
 echo "database roles bootstrapped"

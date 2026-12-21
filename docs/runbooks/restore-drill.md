@@ -66,7 +66,7 @@ after the drill.
 | `BACKUP_S3_BUCKET` | Bucket that holds the PostGIS dumps and SeaweedFS archives (for example `rf-backups`). |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Read-only credentials for the backup bucket during the drill. |
 | `RF_API_DATABASE_URL` | `rf_api` URL for the restored database, consumed by `role-smoke.sh`. |
-| `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`, `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD`, `RF_BTS_MATCHER_PASSWORD` | Staging-only role passwords for `bootstrap-db-roles.sh`. Never the production values. |
+| `RF_API_PASSWORD`, `RF_INGESTOR_PASSWORD`, `RF_LIVE_PASSWORD`, `RF_WATCHDOG_PASSWORD`, `RF_BACKUP_PASSWORD`, `RF_MAINT_PASSWORD`, `RF_BTS_MATCHER_PASSWORD`, `RF_WORKER_PASSWORD`, `RF_NETWORK_WORKER_PASSWORD` | Staging-only role passwords for `bootstrap-db-roles.sh`. Never the production values. |
 | `REDIS_URL` | Staging Redis used by `role-smoke.sh`. |
 | `API_SERVER_BIN` | Optional path to a built `api-server`; otherwise the smoke finds the workspace target. |
 | `SEAWEEDFS_DATA_DIR` | Scratch data directory for the extracted SeaweedFS archive. |
@@ -102,7 +102,7 @@ the restored data came from production.
       plus the restored database, and at least twice the SeaweedFS archive for
       the extraction.
 - [ ] The image and migrations match the dump. Migrations are forward-only;
-      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 62) and
+      the API binary reports `EXPECTED_SCHEMA_VERSION` (currently 65) and
       refuses readiness when the database is behind.
 - [ ] The restored PostgreSQL major version matches production (18). The
       schema checks assert exact `pg_get_expr` strings for generated columns
@@ -427,6 +427,8 @@ export RF_WATCHDOG_PASSWORD='<staging-rf_watchdog-password>'
 export RF_BACKUP_PASSWORD='<staging-rf_backup-password>'
 export RF_MAINT_PASSWORD='<staging-rf_maint-password>'
 export RF_BTS_MATCHER_PASSWORD='<staging-rf_bts_matcher-password>'
+export RF_WORKER_PASSWORD='<staging-rf_worker-password>'
+export RF_NETWORK_WORKER_PASSWORD='<staging-rf_network_worker-password>'
 
 ./scripts/bootstrap-db-roles.sh
 ./scripts/check-db-roles.sh
