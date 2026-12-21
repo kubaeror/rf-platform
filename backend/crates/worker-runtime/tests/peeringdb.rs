@@ -723,8 +723,10 @@ async fn peeringdb_disabled_gate_makes_no_http_or_writes(pool: PgPool) {
     let client = reqwest::Client::new();
     let stats = peeringdb::run_peeringdb(&pool, &client, &mock.base_url)
         .await
-        .expect("disabled gate returns default without network");
-    assert_eq!(stats, worker_runtime::RunStats::default());
+        .expect("disabled gate returns skipped without network");
+    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
     assert!(mock.requests().is_empty());
     let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM network_operators),
@@ -1365,7 +1367,9 @@ async fn peeringdb_budget_exhaustion_and_production_interval_skip_without_http_o
     let second = peeringdb::run_peeringdb(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(second, worker_runtime::RunStats::default());
+    assert!(second.skipped);
+    assert_eq!(second.seen, 0);
+    assert_eq!(second.changed, 0);
     assert_eq!(
         mock.requests().len(),
         9,
@@ -1389,7 +1393,9 @@ async fn peeringdb_budget_exhaustion_and_production_interval_skip_without_http_o
     let exhausted = peeringdb::run_peeringdb(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(exhausted, worker_runtime::RunStats::default());
+    assert!(exhausted.skipped);
+    assert_eq!(exhausted.seen, 0);
+    assert_eq!(exhausted.changed, 0);
     assert_eq!(mock.requests().len(), requests_before);
     let budget_used: i64 =
         sqlx::query_scalar("SELECT used_today FROM fetch_budget WHERE source_key = 'PEERINGDB'")
@@ -1536,9 +1542,9 @@ async fn peeringdb_from_dir_offline_imports_and_disabled_gate_blocks(pool: PgPoo
     let blocked = peeringdb::run_peeringdb(&pool, &client, "http://127.0.0.1:1")
         .await
         .unwrap();
-    assert_eq!(blocked, worker_runtime::RunStats::default());
+    assert!(blocked.skipped);
     let blocked_dir = peeringdb::run_peeringdb_from_dir(&pool, dir).await.unwrap();
-    assert_eq!(blocked_dir, worker_runtime::RunStats::default());
+    assert!(blocked_dir.skipped);
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM network_import_runs")
         .fetch_one(&pool)
         .await

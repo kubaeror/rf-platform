@@ -307,15 +307,22 @@ async fn exhausted_budget_skips_http_and_does_not_mark_success(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(heartbeat, "DEGRADED");
+    assert_eq!(heartbeat, "SKIPPED");
     assert!(success.is_none());
-    let run: String = sqlx::query_scalar(
-        "SELECT status FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
+    let last_error: Option<String> =
+        sqlx::query_scalar("SELECT last_error FROM worker_heartbeats WHERE worker = 'radioid'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(last_error.is_none(), "a budget skip is not an error");
+    let (run, run_error): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, error FROM worker_runs WHERE worker = 'radioid' ORDER BY id DESC LIMIT 1",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(run, "DEGRADED");
+    assert_eq!(run, "SKIPPED");
+    assert!(run_error.is_none(), "a budget skip records no run error");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

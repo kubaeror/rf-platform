@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0063_network_backbone.sql.
+-- 0064_worker_runtime_fixes.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -1071,8 +1071,9 @@ BEGIN
         WHERE conname = 'worker_heartbeats_status_chk'
           AND contype = 'c'
           AND pg_get_constraintdef(oid) LIKE '%UNKNOWN%'
+          AND pg_get_constraintdef(oid) LIKE '%SKIPPED%'
     ) THEN
-        RAISE EXCEPTION 'worker_heartbeats_status_chk must allow UNKNOWN';
+        RAISE EXCEPTION 'worker_heartbeats_status_chk must allow SKIPPED and UNKNOWN';
     END IF;
 END
 $$;
@@ -2614,7 +2615,7 @@ DECLARE
         'worker_catalog:worker_catalog_fetch_mode_chk:HTTP_JSON,HTTP_CSV,HTTP_XLSX,HTTP_ZIP,HTTP_POST,FILE,S3,MQTT,WEBSOCKET,TCP,SCRAPE,DATABASE,COMPUTE,MANUAL',
         'worker_catalog:worker_catalog_deployment_kind_chk:scheduled_task,service',
         'worker_catalog:worker_catalog_health_mode_chk:interval,stream',
-        'worker_runs:worker_runs_status_chk:RUNNING,OK,DEGRADED,FAILED',
+        'worker_runs:worker_runs_status_chk:RUNNING,OK,SKIPPED,DEGRADED,FAILED',
         'manual_imports:manual_imports_status_chk:UPLOADED,PARSING,SUCCEEDED,FAILED',
         'source_catalog:source_catalog_acquisition_mode_chk:AUTO_BULK,AUTO_KEY,SEMI_MANUAL,MANUAL_ONLY,DROP',
         'numbering_plans:numbering_plans_category_chk:PSTN,PLMN,MNC,NDSI,AUS,HESC,NDIN,NDS,ISPC,NSPC,VOIP,NRNP,M2M,ORVC'

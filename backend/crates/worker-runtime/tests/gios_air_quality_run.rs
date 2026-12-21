@@ -1006,7 +1006,7 @@ async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) 
         used_today, 1,
         "one run-level reservation covers the station list and index"
     );
-    assert_eq!(heartbeat, "DEGRADED");
+    assert_eq!(heartbeat, "SKIPPED");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

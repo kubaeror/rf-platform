@@ -584,6 +584,10 @@ async fn worker_disabled_pending_and_missing_token_make_zero_http_and_zero_write
     let mock = MockHttp::start(|_| MockReply::status("500 Internal Server Error")).await;
     let client = reqwest::Client::new();
     let token = "synthetic-radar-token-not-real";
+    let skipped = RunStats {
+        skipped: true,
+        ..RunStats::default()
+    };
 
     sqlx::query("UPDATE source_catalog SET enabled = false WHERE key = 'CLOUDFLARE_RADAR'")
         .execute(&pool)
@@ -591,8 +595,8 @@ async fn worker_disabled_pending_and_missing_token_make_zero_http_and_zero_write
         .unwrap();
     let stats = run_cloudflare_radar(&pool, &client, &mock.base_url, token)
         .await
-        .expect("disabled gate returns default");
-    assert_eq!(stats, RunStats::default());
+        .expect("disabled gate returns skipped");
+    assert_eq!(stats, skipped);
     assert!(mock.requests().is_empty());
     assert_eq!(count(&pool, "network_outage_events").await, 0);
     assert_eq!(count(&pool, "network_network_metrics").await, 0);
@@ -609,8 +613,8 @@ async fn worker_disabled_pending_and_missing_token_make_zero_http_and_zero_write
     .unwrap();
     let stats = run_cloudflare_radar(&pool, &client, &mock.base_url, token)
         .await
-        .expect("pending gate returns default");
-    assert_eq!(stats, RunStats::default());
+        .expect("pending gate returns skipped");
+    assert_eq!(stats, skipped);
     assert!(mock.requests().is_empty());
     assert!(!http_cache::source_gate_open(&pool, "IODA").await.unwrap());
     assert!(
@@ -628,8 +632,8 @@ async fn worker_disabled_pending_and_missing_token_make_zero_http_and_zero_write
     for empty in ["", "   \t\n"] {
         let stats = run_cloudflare_radar(&pool, &client, &mock.base_url, empty)
             .await
-            .expect("missing token returns default");
-        assert_eq!(stats, RunStats::default());
+            .expect("missing token returns skipped");
+        assert_eq!(stats, skipped);
     }
     assert!(mock.requests().is_empty());
     assert_eq!(count(&pool, "network_outage_events").await, 0);
@@ -1033,6 +1037,7 @@ async fn worker_304_and_unchanged_200_preserve_rows_and_refresh_freshness(pool: 
     })
     .await;
     configure_source(&pool, Some(&mock2.base_url), 3600, 12).await;
+    relax_budget(&pool).await;
     let stats = run_cloudflare_radar(&pool, &client, &mock2.base_url, token)
         .await
         .unwrap();
@@ -1724,7 +1729,12 @@ async fn worker_budget_exhaustion_backoff_and_304_without_prior_data(pool: PgPoo
     let stats = run_cloudflare_radar(&pool, &client, &mock.base_url, token)
         .await
         .unwrap();
-    assert_eq!(stats, RunStats::default());
+    assert!(
+        stats.skipped,
+        "exhausted budget must be reported as skipped"
+    );
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
     assert!(mock.requests().is_empty());
     assert_eq!(count(&pool, "network_outage_events").await, 0);
     assert_eq!(count(&pool, "network_network_metrics").await, 0);
@@ -1850,8 +1860,9 @@ async fn worker_run_once_with_token_records_heartbeat_and_worker_run(pool: PgPoo
     .unwrap();
     assert!(source_fresh.is_some());
 
-    // Missing worker token (env removed for this call) returns default without
-    // HTTP/writes; the original environment value is restored afterwards.
+    // Missing worker token (env removed for this call) records a SKIPPED run
+    // without HTTP/writes and preserves the previous success timestamp; the
+    // original environment value is restored afterwards.
     relax_budget(&pool).await;
     let requests_before = mock.requests().len();
     // SAFETY: see above.
@@ -1862,12 +1873,37 @@ async fn worker_run_once_with_token_records_heartbeat_and_worker_run(pool: PgPoo
     restore_token(&previous_token);
     assert_eq!(std::env::var(API_TOKEN_ENV).ok(), previous_token);
     let second = second_result.unwrap().unwrap();
-    assert_eq!(second, RunStats::default());
+    assert!(second.skipped);
+    assert_eq!(second.seen, 0);
+    assert_eq!(second.changed, 0);
     assert_eq!(mock.requests().len(), requests_before);
+    let (status, last_error, last_success): (String, Option<String>, Option<DateTime<Utc>>) =
+        sqlx::query_as(
+            "SELECT status, last_error, last_success_at FROM worker_heartbeats
+             WHERE worker = 'cloudflare-radar'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "SKIPPED");
+    assert!(last_error.is_none());
+    assert!(
+        last_success.is_some(),
+        "a skipped run must preserve the previous success timestamp"
+    );
     let runs_after: i64 =
         sqlx::query_scalar("SELECT count(*) FROM worker_runs WHERE worker = 'cloudflare-radar'")
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(runs_after, 2);
+    let (run_status, run_error): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, error FROM worker_runs
+         WHERE worker = 'cloudflare-radar' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run_status, "SKIPPED");
+    assert!(run_error.is_none());
 }

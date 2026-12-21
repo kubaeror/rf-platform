@@ -672,8 +672,10 @@ async fn worker_disabled_gate_makes_no_http_or_writes(pool: PgPool) {
     let client = reqwest::Client::new();
     let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
-        .expect("disabled gate returns default");
-    assert_eq!(stats, RunStats::default());
+        .expect("disabled gate returns skipped");
+    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
     assert!(mock.requests().is_empty());
     assert_eq!(count(&pool, "network_country_bandwidth").await, 0);
     assert_eq!(count(&pool, "network_import_runs").await, 0);
@@ -738,7 +740,9 @@ async fn worker_production_interval_reserves_budget_once_and_runs_both_indicator
     let second = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(second, RunStats::default());
+    assert!(second.skipped);
+    assert_eq!(second.seen, 0);
+    assert_eq!(second.changed, 0);
     assert_eq!(
         mock.requests().len(),
         2,
@@ -750,7 +754,7 @@ async fn worker_production_interval_reserves_budget_once_and_runs_both_indicator
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn worker_budget_exhausted_returns_default_and_zero_writes(pool: PgPool) {
+async fn worker_budget_exhausted_returns_skipped_and_zero_writes(pool: PgPool) {
     let mock = MockHttp::start(|request| {
         let (bndw, pc) = fixture_bodies();
         if indicator_from_request(request) == "IT.NET.BNDW" {
@@ -765,7 +769,9 @@ async fn worker_budget_exhausted_returns_default_and_zero_writes(pool: PgPool) {
     let stats = run_worldbank_bandwidth(&pool, &client, &mock.base_url)
         .await
         .unwrap();
-    assert_eq!(stats, RunStats::default());
+    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
     assert!(mock.requests().is_empty());
     assert_eq!(count(&pool, "network_country_bandwidth").await, 0);
     assert_eq!(count(&pool, "network_import_runs").await, 0);

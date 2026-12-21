@@ -251,7 +251,8 @@ pub const WORKER_KINDS: [&str; 6] = [
 ];
 
 /// Status labels accepted by `GET /api/v1/admin/workers?status=`.
-pub const WORKER_STATUSES: [&str; 5] = ["RUNNING", "OK", "DEGRADED", "FAILED", "UNKNOWN"];
+pub const WORKER_STATUSES: [&str; 6] =
+    ["RUNNING", "OK", "SKIPPED", "DEGRADED", "FAILED", "UNKNOWN"];
 
 /// The allowlisted sort fields for the admin worker list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1692,6 +1693,11 @@ mod tests {
             worker_health(None, 60, "FAILED", now),
             (None, Some(false)),
             "a failed first run is unhealthy"
+        );
+        assert_eq!(
+            worker_health(None, 60, "SKIPPED", now),
+            (None, None),
+            "a skipped first run is not a failure"
         );
         assert_eq!(worker_health(None, 60, "RUNNING", now), (None, None));
         assert_eq!(

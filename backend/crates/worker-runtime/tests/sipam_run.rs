@@ -1378,5 +1378,5 @@ async fn budget_is_reserved_once_per_run_and_blocks_the_next_hour(pool: PgPool) 
         "one run-level reservation covers 14 requests"
     );
     assert_eq!(limit, Some(30));
-    assert_eq!(heartbeat, "DEGRADED");
+    assert_eq!(heartbeat, "SKIPPED");
 }

@@ -616,7 +616,10 @@ pub async fn run_worldbank_bandwidth(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let now = Utc::now();
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
@@ -633,7 +636,10 @@ pub async fn run_worldbank_bandwidth(
                     source = SOURCE,
                     "World Bank budget exhausted; skipping fetch"
                 );
-                return Ok(RunStats::default());
+                return Ok(RunStats {
+                    skipped: true,
+                    ..RunStats::default()
+                });
             }
             budget_reserved = true;
         }

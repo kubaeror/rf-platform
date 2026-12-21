@@ -88,6 +88,7 @@ export const WORKER_KINDS = [
 export const WORKER_STATUSES = [
   'RUNNING',
   'OK',
+  'SKIPPED',
   'DEGRADED',
   'FAILED',
   'UNKNOWN',

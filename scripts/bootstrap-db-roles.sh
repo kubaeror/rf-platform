@@ -555,11 +555,13 @@ TO rf_ingestor;
 -- explicit. SELECT only; the SRID catalog is never written by a service role.
 GRANT SELECT ON TABLE city_centroids, city_centroid_unique, spatial_ref_sys TO rf_ingestor;
 
--- rf_live: live tables, heartbeats, the worker catalog (read-only), and
--- append-only run history. It needs no source_catalog access. External
--- worker-runtime sources (OSM, aviation, satellites, lorawan_gateways,
--- space_weather_*, env_*, broadcast_*) are owned by worker-runtime and
--- intentionally stay outside this list.
+-- rf_live: live tables, heartbeats, the worker catalog (read-only),
+-- append-only run history, and the fetch-runtime bookkeeping tables used by
+-- live repeater/mesh/WebSDR polling (budget, cache, freshness). It also reads
+-- source_catalog for budget/freshness initialization. External worker-runtime
+-- sources (OSM, aviation, satellites, lorawan_gateways, space_weather_*, env_*,
+-- broadcast_*) are owned by worker-runtime and intentionally stay outside this
+-- list.
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     live_repeaters,
     live_repeater_history,
@@ -574,8 +576,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     web_sdr_checks,
     worker_heartbeats
 TO rf_live;
-GRANT SELECT ON TABLE worker_catalog TO rf_live;
+GRANT SELECT ON TABLE worker_catalog, source_catalog TO rf_live;
 GRANT SELECT, INSERT, DELETE ON TABLE worker_runs TO rf_live;
+GRANT SELECT, INSERT, UPDATE ON TABLE
+    fetch_budget,
+    fetch_cache,
+    source_freshness
+TO rf_live;
 
 -- rf_watchdog: owns alert state and reads the history streams, current
 -- station rows it matches, and satellite TLEs for pass reminders. Runtime

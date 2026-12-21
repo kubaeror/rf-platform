@@ -1074,5 +1074,5 @@ async fn budget_is_reserved_once_and_blocks_a_second_run(pool: PgPool) {
     .unwrap();
     assert_eq!(used_today, 1, "one reservation covers the whole sync");
     assert_eq!(limit, Some(4));
-    assert_eq!(heartbeat, "DEGRADED");
+    assert_eq!(heartbeat, "SKIPPED");
 }

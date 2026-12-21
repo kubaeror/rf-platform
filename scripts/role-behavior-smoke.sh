@@ -3,6 +3,8 @@
 #   - rf_ingestor inserts a station/channel/source/network site and the
 #     SECURITY INVOKER triggers write the four derived history tables.
 #   - rf_backup, rf_live, and rf_watchdog cannot write those history tables.
+#   - rf_live can read source_catalog and write fetch_budget/fetch_cache/
+#     source_freshness (no DELETE), exercising its fetch-runtime grant path.
 #   - rf_backup can append one backup_runs status row but cannot UPDATE/DELETE/
 #     TRUNCATE it, and rf_backup can dump the public schema.
 #
@@ -209,6 +211,58 @@ for role in rf_backup rf_live rf_watchdog; do
     exit 1
   fi
 done
+
+# --- fetch cache/budget/freshness bookkeeping as rf_live -------------------
+live_fetch_sql() {
+  cat <<'SQL'
+BEGIN;
+DO $$
+DECLARE
+  rows_seen bigint;
+BEGIN
+  SELECT count(*) INTO rows_seen FROM source_catalog WHERE key = 'BRANDMEISTER';
+  IF rows_seen <> 1 THEN
+    RAISE EXCEPTION 'rf_live could not read source_catalog';
+  END IF;
+
+  INSERT INTO fetch_budget (source_key, daily_limit, window_started_at, min_interval_secs)
+  SELECT key, daily_budget, now(), COALESCE(refresh_interval_secs, 60)
+  FROM source_catalog
+  WHERE key = 'BRANDMEISTER'
+  ON CONFLICT (source_key) DO NOTHING;
+  UPDATE fetch_budget
+  SET next_allowed_at = now() + interval '1 second'
+  WHERE source_key = 'BRANDMEISTER';
+
+  INSERT INTO fetch_cache (source_key, request_key, fetched_at, status)
+  VALUES ('BRANDMEISTER', 'role-smoke', now(), 'OK')
+  ON CONFLICT (source_key, request_key) DO UPDATE SET status = 'OK';
+
+  INSERT INTO source_freshness (source_key, last_attempt_at, last_error)
+  SELECT 'BRANDMEISTER', now(), 'role-smoke'
+  FROM source_catalog
+  WHERE key = 'BRANDMEISTER'
+  ON CONFLICT (source_key) DO UPDATE SET last_error = 'role-smoke';
+
+  BEGIN
+    DELETE FROM fetch_cache
+    WHERE source_key = 'BRANDMEISTER' AND request_key = 'role-smoke';
+    RAISE EXCEPTION 'unexpected DELETE allowed on fetch_cache';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+ROLLBACK;
+SQL
+}
+if run_psql_as rf_live "$RF_LIVE_PASSWORD" -q -v ON_ERROR_STOP=1 \
+  <<<"$(live_fetch_sql)" >/dev/null; then
+  echo "fetch cache/budget/freshness checks passed for rf_live"
+else
+  echo "fetch cache/budget/freshness checks failed for rf_live" >&2
+  exit 1
+fi
 
 # --- append-only backup status row as rf_backup ----------------------------
 backup_status_sql() {

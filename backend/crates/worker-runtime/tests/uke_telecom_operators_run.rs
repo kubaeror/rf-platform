@@ -495,7 +495,7 @@ async fn exhausted_budget_skips_http_and_does_not_mark_success(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(heartbeat, "DEGRADED");
+    assert_eq!(heartbeat, "SKIPPED");
     assert!(success.is_none());
     let run: String = sqlx::query_scalar(
         "SELECT status FROM worker_runs
@@ -504,7 +504,7 @@ async fn exhausted_budget_skips_http_and_does_not_mark_success(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(run, "DEGRADED");
+    assert_eq!(run, "SKIPPED");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
