@@ -207,7 +207,8 @@ DECLARE
     network_worker_read_tables text[] := ARRAY[
         'source_catalog', 'worker_catalog', 'geo_countries', 'network_asns',
         'network_coverage_stats', 'network_coverage_units',
-        'network_performance_samples', 'network_watchlist', 'watchdogs'
+        'network_performance_samples', 'network_watchlist',
+        'spatial_ref_sys', 'watchdogs'
     ];
     network_worker_runtime_upsert_tables text[] := ARRAY[
         'fetch_budget', 'fetch_cache', 'source_freshness', 'worker_heartbeats'

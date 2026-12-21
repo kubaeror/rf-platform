@@ -349,6 +349,16 @@ BEGIN
   IF rf_unaccent('Żółć') IS NULL THEN
     RAISE EXCEPTION 'rf_network_worker could not execute rf_unaccent';
   END IF;
+  SELECT count(*) INTO rows_seen FROM spatial_ref_sys;
+  IF rows_seen = 0 THEN
+    RAISE EXCEPTION 'rf_network_worker could not read spatial_ref_sys';
+  END IF;
+  -- Geography ST_DWithin/ST_Distance resolve spheroids through spatial_ref_sys.
+  PERFORM ST_DWithin(
+    ST_SetSRID(ST_MakePoint(20.0, 52.0), 4326)::geography,
+    ST_SetSRID(ST_MakePoint(20.0, 52.0), 4326)::geography,
+    1000
+  );
 
   INSERT INTO fetch_cache (source_key, request_key, fetched_at, status)
   VALUES ('GEONAMES', 'role-smoke-rf-network-worker', now(), 'OK')
