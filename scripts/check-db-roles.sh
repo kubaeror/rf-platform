@@ -80,8 +80,14 @@ DECLARE
         'mesh_node_positions', 'mesh_node_optouts', 'mesh_source_state',
         'web_sdr_receivers', 'web_sdr_checks', 'worker_heartbeats'
     ];
-    live_read_tables text[] := ARRAY['worker_catalog'];
+    live_read_tables text[] := ARRAY['worker_catalog', 'source_catalog'];
     live_insert_delete_tables text[] := ARRAY['worker_runs'];
+    -- Live-worker fetch cache/budget/freshness bookkeeping. `rf_live` may
+    -- read source definitions (needed by INSERT..SELECT initialization) and
+    -- reserve/update budgets, cache outcomes, and freshness without DELETE.
+    live_fetch_tables text[] := ARRAY[
+        'fetch_budget', 'fetch_cache', 'source_freshness'
+    ];
     -- Worker-runtime-owned external source tables. These are never granted to
     -- rf_live; the explicit denial check below keeps that contract visible.
     worker_runtime_tables text[] := ARRAY[
@@ -530,13 +536,16 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- rf_live: live tables, heartbeats, and the worker catalog/run history.
+    -- rf_live: live tables, heartbeats, worker catalog/run history, and the
+    -- fetch cache/budget/freshness runtime state.
     IF NOT ('rf_live' = ANY (missing_roles)) THEN
         FOREACH relation_name IN ARRAY relation_names LOOP
             IF relation_name = ANY (live_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
             ELSIF relation_name = ANY (live_insert_delete_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+            ELSIF relation_name = ANY (live_fetch_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE'];
             ELSIF relation_name = ANY (live_read_tables) THEN
                 expected := ARRAY['SELECT'];
             ELSE

@@ -13,6 +13,10 @@ Migracja [`0021_fetch_runtime.sql`](../../backend/migrations/0021_fetch_runtime.
 tworzy trzy tabele runtime: `fetch_cache`, `fetch_budget` i
 `source_freshness`. **Nie dodajemy nowej migracji dla polityki cache HTTP** —
 Wave 6 (T13–T16) ponownie używa `0021_fetch_runtime.sql` i istniejących tabel.
+Migracja `0064_worker_runtime_fixes.sql` nie zmienia schematu cache: dodaje
+status `SKIPPED` dla przebiegów pominiętych budżetowo oraz granty `rf_live`
+do tych tabel (przebieg pominięty nie ustawia `last_error` i nie przesuwa
+`last_success_at`).
 `fetch_cache` jest wyłącznie cache'em **metadanych**:
 
 | Kolumna | Znaczenie |

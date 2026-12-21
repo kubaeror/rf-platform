@@ -228,13 +228,19 @@ pub async fn run_geonames(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let in_scope = load_in_scope_countries(pool).await?;
     let now = Utc::now();
     if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
         tracing::info!("GeoNames budget exhausted; skipping fetch");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let key = REQUEST_KEY;
     if http_cache::cache_backoff_active(pool, SOURCE, key, now).await? {
@@ -469,7 +475,10 @@ pub async fn run_geonames_with_cities(
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(Some(RunStats::default()));
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
     }
     if !policy.enabled {
         bail!("source GEONAMES is disabled");

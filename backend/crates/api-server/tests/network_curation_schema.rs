@@ -544,7 +544,10 @@ async fn curation_schema_is_owned_by_migration_0063_without_new_migration(pool: 
         .fetch_one(&pool)
         .await
         .expect("read schema version");
-    assert_eq!(version, 63);
+    assert!(
+        version >= 63,
+        "migration 0063 curation schema must be applied, got {version}"
+    );
     let migration_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM _sqlx_migrations WHERE description LIKE '%network_curation%'",
     )
@@ -553,6 +556,6 @@ async fn curation_schema_is_owned_by_migration_0063_without_new_migration(pool: 
     .expect("inspect migrations");
     assert_eq!(
         migration_count, 0,
-        "0063 owns curation schema; no new migration expected"
+        "0063 owns curation schema; no later migration may add curation DDL"
     );
 }

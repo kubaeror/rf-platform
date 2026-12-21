@@ -181,6 +181,9 @@ new C8a source category. The admin category filter returns the five C8a
 sources, not the UKE source key; keep the two namespaces distinct in runbooks.
 
 All share the worker image and the shared `DATABASE_URL`/`S3_*` environment.
+Intentional fetch-budget/gate skips record `SKIPPED` in
+`worker_heartbeats`/`worker_runs` with no `last_error` and leave
+`last_success_at` unchanged; they are neither failures nor degraded runs.
 The RadioID worker fetches the public CSV daily; the RepeaterBook worker polls
 the manual inbox every five minutes. The public UKE, OurAirports, CelesTrak,
 SatNOGS, NOAA SWPC, GIOŚ, RIPE Atlas, GeoNames, PeeringDB (official snapshot
@@ -227,7 +230,7 @@ image or CI.
 | `rf-osm-network-routes-worker` | `osm-network-routes` | 7 days (1 h retry) | Wave 7 OSM/Overpass Europe routes and cable landing stations into `network_routes*`/`network_landing_points` (ODbL 1.0, key-free, owner DB, shared `S3_*`, no public port/domain). Cache key `osm-network-routes:overpass:europe:{endpoint_alias}`, one `reserve_budget`/run, `RequestCap` 3, POST no conditional headers + content hash; allowlisted tags only, no contacts/people/raw. |
 | `rf-emodnet-ha-cables-worker` | `emodnet-ha-cables` | 7 days (1 h retry) | Wave 7 six EMODnet Human Activities WFS cable layers (CC BY 4.0, originator per layer, key-free, owner DB). `RequestCap` 360, keys `emodnet_ha_cables:{layer}:page:{start_index}`; all six layers fetched before one atomic commit; partial failure preserves prior rows/no prune/audit. |
 | `rf-worldbank-bandwidth-worker` | `worldbank-bandwidth` | 7 days (1 h retry) | Wave 7 World Bank Indicators API v2 `IT.NET.BNDW`/`IT.NET.BNDW.PC` (CC BY 4.0 ITU/World Bank, key-free, owner DB). Keys `worldbank:indicator:IT.NET.BNDW`/`.PC`, one `reserve_budget`/run, `RequestCap` 6; both indicators required; offline fallback `network-bandwidth-import`. |
-| `rf-cloudflare-radar-worker` | `cloudflare-radar` | Daily (1 h retry) | Wave 7 Cloudflare Radar outages/quality/timeseries (CC BY-NC 4.0, sample of Cloudflare network). **Secret `CLOUDFLARE_RADAR_API_TOKEN` set only in this Coolify app**; missing token ⇒ zero HTTP/writes. Keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, `RequestCap` 9, bearer via shared helper, never cached. |
+| `rf-cloudflare-radar-worker` | `cloudflare-radar` | Daily (1 h retry) | Wave 7 Cloudflare Radar outages/quality/timeseries (CC BY-NC 4.0, sample of Cloudflare network). **Secret `CLOUDFLARE_RADAR_API_TOKEN` set only in this Coolify app**; missing token ⇒ zero HTTP/writes and a `SKIPPED` heartbeat/run (not a success). Keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, `RequestCap` 9, bearer via shared helper, never cached. |
 | `rf-network-history-snapshot-worker` | `network-history-snapshot` | Daily | Wave 7 DB-only snapshots/diffs/trends/watchlist alerts (`source_key=NULL`, no HTTP/fetch_cache/budget, no `source_freshness`/`network_import_runs` writes). Retention `HISTORY_RETENTION_DAYS` default 730; alerts `NETWORK_CHANGE` via existing dispatcher; key-free. |
 | `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header, pads the 2026 13-column variant (omitted trailing `averageSignal`) only when its coordinates are usable, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. The worker reads the endpoint from its `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 25,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries). A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
 | `rf-lorawan-worker` | `lorawan-gateways` | 3 hours (gated) | **Do not deploy while the source is disabled/pending.** Packet Broker Mapper gateways within 500 km of central Poland, clipped to the national bbox; contacts are scrubbed and `EU_863_870` is inferred for rows in the bbox. The worker exits before any network request until `LORAWAN` is enabled and licence-approved after written permission from `ops@packetbroker.net`. Then deploy this app; the API/MVT return one feature per physical gateway (EUI when present, otherwise the registration key), never `raw` or contact fields. |
@@ -1869,7 +1872,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 63), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 64), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -2065,7 +2068,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0063`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0064`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -2768,8 +2771,9 @@ is `run`, which starts every enabled source and the maintenance loop.
 | `RUST_LOG` | `info` |
 
 Use the limited `rf_live` URL, never the `rf_owner` migration credentials. The
-live workers need DML access to the live tables and `worker_heartbeats`, but no
-schema ownership. Apart from `DATABASE_URL`, none of these variables is a
+live workers need DML access to the live tables and `worker_heartbeats`, plus
+`SELECT/INSERT/UPDATE` on `fetch_budget`/`fetch_cache`/`source_freshness` and
+`SELECT` on `source_catalog`, but no schema ownership. Apart from `DATABASE_URL`, none of these variables is a
 secret; keep `DATABASE_URL` in Coolify's secret store. The WebSDR receiver list
 is curated in the admin UI, not through environment variables.
 
@@ -3726,7 +3730,7 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 63). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 64). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
@@ -3736,7 +3740,7 @@ then the PostGIS and Redis resources, then confirm the migration job ran
 `0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
 `0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`,
 `0051_realtime_notify.sql`, `0052_admin_audit_log.sql`,
-`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, and `0063_network_backbone.sql` (schema 63).
+`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, `0063_network_backbone.sql` (schema 63), and `0064_worker_runtime_fixes.sql` (schema 64).
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell

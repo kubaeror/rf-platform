@@ -262,11 +262,7 @@ pub async fn run_once_at(
     let result = run_inner(pool, store, source, now).await;
 
     let (status, stats, error) = match &result {
-        Ok(Some(stats)) if stats.skipped => (
-            HeartbeatStatus::Degraded,
-            *stats,
-            Some("fetch skipped by source budget".to_string()),
-        ),
+        Ok(Some(stats)) if stats.skipped => (HeartbeatStatus::Skipped, *stats, None),
         Ok(Some(stats)) => (HeartbeatStatus::Ok, *stats, None),
         Ok(None) => (HeartbeatStatus::Ok, RunStats::default(), None),
         Err(error) => (

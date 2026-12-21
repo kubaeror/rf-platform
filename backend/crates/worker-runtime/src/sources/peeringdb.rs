@@ -1723,7 +1723,10 @@ async fn sync_batch(
 pub async fn run_peeringdb_with_batch(pool: &PgPool, batch: &SnapshotBatch) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let changed: HashSet<String> = SNAPSHOT_OBJECTS
         .iter()
@@ -1738,7 +1741,10 @@ pub async fn run_peeringdb_with_batch(pool: &PgPool, batch: &SnapshotBatch) -> R
 pub async fn run_peeringdb_from_dir(pool: &PgPool, snapshot_dir: &Path) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let read = |object: &str| -> Result<Vec<u8>> {
         let path = snapshot_dir.join(format!("{object}-0.json"));
@@ -1771,12 +1777,18 @@ pub async fn run_peeringdb(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let now = Utc::now();
     if !http_cache::reserve_run_budget(pool, SOURCE, now).await? {
         tracing::info!("PeeringDB budget exhausted; skipping fetch");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
     let mut batch = SnapshotBatch::default();
@@ -1955,7 +1967,10 @@ async fn parse_or_record<T: DeserializeOwned>(
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(Some(RunStats::default()));
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
     }
     if !policy.enabled {
         bail!("source PEERINGDB is disabled");

@@ -197,7 +197,8 @@ rf-platform/
     │   ├── 0060_network_source_gate.sql
     │   ├── 0061_network_cities.sql
     │   ├── 0062_network_facilities.sql
-    │   └── 0063_network_backbone.sql
+    │   ├── 0063_network_backbone.sql
+    │   └── 0064_worker_runtime_fixes.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1263,7 +1264,7 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `WATCHDOG_INGEST_STALE_SECS` | Maximum age of the newest successful ingest run before the watchdog alerts, default `3024000` (35 days). |
 | `WATCHDOG_INGEST_RUNNING_MAX_SECS` | Maximum time a `RUNNING` ingest is treated as in progress, default `86400` (24 hours); longer runs alert as stuck. |
 | `WATCHDOG_INGEST_SOURCES` | Comma-separated ingest sources monitored for staleness, default `RRL,RADIOLINK,PWP,BROADCAST_RADIO,BROADCAST_TV,AMATEUR,GSM,AIRPORT,REGISTRY,PKP` (the `Source::as_str()` values). Set `WATCHDOG_INGEST_SOURCES=none` to disable ingest staleness monitoring. |
-| `CLOUDFLARE_RADAR_API_TOKEN` | Secret Cloudflare Radar API token (bearer) for the Wave 7 `cloudflare-radar` worker; Coolify secret/env only, never committed or stored in the database/`fetch_cache`/logs. Missing/blank token ⇒ zero HTTP and zero writes. |
+| `CLOUDFLARE_RADAR_API_TOKEN` | Secret Cloudflare Radar API token (bearer) for the Wave 7 `cloudflare-radar` worker; Coolify secret/env only, never committed or stored in the database/`fetch_cache`/logs. Missing/blank token ⇒ zero HTTP, zero writes, and a `SKIPPED` heartbeat/run (not a success). |
 | `HISTORY_RETENTION_DAYS` | Network history retention in days for DB-only `network-history-snapshot`, default `730` (range `1`–`365000`; blank/unset = 730, invalid rejected). |
 
 Production values belong in Coolify environment variables, not in the
@@ -1273,8 +1274,13 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0063` (schema 63, `EXPECTED_SCHEMA_VERSION` 63).
-Migration `0063_network_backbone.sql` is the single consolidated Wave 7 network
+The current schema is migration `0064` (schema 64, `EXPECTED_SCHEMA_VERSION` 64).
+Migration `0064_worker_runtime_fixes.sql` adds the explicit `SKIPPED`
+worker heartbeat/run status for intentional budget/gate skips and grants
+`rf_live` the fetch-runtime bookkeeping tables (`SELECT` on `source_catalog`;
+`SELECT/INSERT/UPDATE` on `fetch_budget`, `fetch_cache`, and
+`source_freshness`; no `DELETE`). Migration `0063_network_backbone.sql` is the
+single consolidated Wave 7 network
 backbone migration: it adds 22 tables (`network_landing_points`,
 `network_routes`, `network_route_segments`, `network_route_landings`,
 `network_country_bandwidth`, `network_performance_samples`, `network_asns`,
@@ -2036,8 +2042,10 @@ with `WORKER_SOURCE`. It reads the source policy from `source_catalog` for every
 source. Auto-bulk sources enforce the fetch budget and conditional GET
 (`ETag`/`Last-Modified`); the `repeaterbook` source is the manual-inbox worker
 and does no HTTP fetch. Every source records `worker_heartbeats`,
-`worker_runs`, and `source_freshness`. External data never writes the
-regulatory `stations`/`network_sites` tables.
+`worker_runs`, and `source_freshness`. An intentional fetch-budget or gate
+skip is recorded as status `SKIPPED` with no `last_error` and does not advance
+`last_success_at`; it is not treated as a failed or degraded run. External data
+never writes the regulatory `stations`/`network_sites` tables.
 
 | `WORKER_SOURCE` | Source key | Cadence | Content |
 | --- | --- | --- | --- |
@@ -2070,7 +2078,7 @@ regulatory `stations`/`network_sites` tables.
 | `osm-network-routes` | `OSM` | 7 days (1 h retry) | Wave 7 routes/landing stations from one Europe-wide Overpass POST (`communication=line`, `telecom=cable_landing_station`); ODbL 1.0, UA `rf-platform-osm-network/0.1`, `RequestCap` 3, POST conditional-cache exception with key `osm-network-routes:overpass:europe:{endpoint_alias}` and body-hash skip; allowlisted tags only (no `contact:*`/phone/email/website/people/raw); unmatched landings only when an active gated city is within 5 km, segments snap airports/cities within 15 km; atomic rollback, soft-delete only `OSM`. |
 | `emodnet-ha-cables` | `EMODNET_HA` | 7 days (1 h retry) | Six EMODnet Human Activities WFS cable layers (`bshcontiscables` DE, `cicacables` ES, `shomcables` FR, `sigcables` FR, `maltacables` MT, `ukfibrecables` UK); CC BY 4.0 with originator per layer, UA `rf-platform-emodnet-cables/0.1`, `count=100`/`startIndex`, `RequestCap` 360, keys `emodnet_ha_cables:{layer}:page:{start_index}`; all six layers fetched before one atomic commit; partial failure preserves prior rows and skips audit/prune; allowlisted fields only, no contacts/notes/raw. |
 | `worldbank-bandwidth` | `WORLD_BANK_BANDWIDTH` | 7 days (1 h retry) | World Bank Indicators API v2 (`IT.NET.BNDW` Mbps and `IT.NET.BNDW.PC` bps/user, 2015–2026, CC BY 4.0 ITU/World Bank); UA, 45 s timeout, 16 MiB body cap, 3 attempts/backoff, keys `worldbank:indicator:IT.NET.BNDW`/`.PC`, one `reserve_budget`/run, `RequestCap` 6; 304/hash skip, mixed 304/200 preserves unchanged indicator, both indicators required, atomic rollback, audit `PERFORMANCE`; offline fallback `network-bandwidth-import`. |
-| `cloudflare-radar` | `CLOUDFLARE_RADAR` | Daily (1 h retry) | Cloudflare Radar `annotations/outages`, `quality/iqi/summary`, `http/timeseries` (7d, CC BY-NC 4.0, non-commercial sample of the Cloudflare network); token only from env `CLOUDFLARE_RADAR_API_TOKEN` (Coolify secret); missing token ⇒ zero HTTP; keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, one `reserve_budget`/run, `RequestCap` 9, conditional GET/304, bearer via shared `http_cache` helper, no token/body in `fetch_cache`/logs. |
+| `cloudflare-radar` | `CLOUDFLARE_RADAR` | Daily (1 h retry) | Cloudflare Radar `annotations/outages`, `quality/iqi/summary`, `http/timeseries` (7d, CC BY-NC 4.0, non-commercial sample of the Cloudflare network); token only from env `CLOUDFLARE_RADAR_API_TOKEN` (Coolify secret); missing token ⇒ zero HTTP, zero writes, and a `SKIPPED` heartbeat/run; keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, one `reserve_budget`/run, `RequestCap` 9, conditional GET/304, bearer via shared `http_cache` helper, no token/body in `fetch_cache`/logs. |
 | `network-history-snapshot` | — (DB-only, `source_key=NULL`) | Daily | Wave 7 history: snapshots/diffs (9 entity types), 13 trend metrics, watchlist alerts `NETWORK_CHANGE` via existing dispatcher, retention `HISTORY_RETENTION_DAYS` default 730; no HTTP/fetch_cache/budget, no `source_freshness` or `network_import_runs` writes, reports via `worker_heartbeats`/`worker_runs`; explicit allowlist exception. |
 | `bts-matcher` | `BTS_MATCH` | 1 hour | DB-only derived BTS canonical layer. Reads UKE `network_sites` (`site_category='BTS'`), active OpenCelliD `cell_sites`, the active admin `bts_operator_mnc_aliases` map, and the active admin `bts_match_overrides` review decisions, matches by operator/technology/distance, and rebuilds `bts_sites`/`bts_site_members` while maintaining `bts_site_aliases` in one transaction. A `MATCH` override pins a cell to a chosen UKE site (`match_method='manual_override'`); `LEAVE_CELL_ONLY` keeps it OpenCelliD-only; a missing target is skipped. Writes only the derived tables plus its own `worker_heartbeats`/`worker_runs`/`source_freshness`; never writes the raw UKE/OpenCelliD rows, the operator alias map, or the overrides. No HTTP, no `OPENCELLID_API_KEY`, no secrets. |
 | `opencellid` | `OPENCELLID` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`https://opencellid.org/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated) into `cell_sites`; at most two file downloads per day. The token comes only from `OPENCELLID_API_KEY`, and the real URL, token, and error URL are never logged or stored in `fetch_cache`/`raw`; conditional requests use the redacted key `opencellid:mcc:260`. The worker reads its endpoint from the `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. The production export is headerless and the 2026 export mixes 14-column rows with 13-column rows that omit the deprecated trailing `averageSignal`; the parser accepts an optional exact header, pads the 13-column variant only when its coordinates are usable, and filters to MCC 260. Coordinates are published estimates: values outside the Poland envelope keep `location=NULL` and are never mapped or derived. A run requires at least 25,000 valid rows and 50% of the current active count, batch-upserts in one transaction, marks absent cells `active=false` instead of deleting them, and keeps two years of retention. 401/429 gate the next attempt until the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries); a 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 with the exact attribution on every row; data stay in `cell_sites` and never write UKE/C11/C8a/C12a/C13a tables. The export covers only 18 months; about 1.6M logical cells exist all-time, an observed 2024 Poland export was about 96,348 rows, and the 2026-12-07 export had 107,795 rows; 38,274 were 14-column and the 13-column remainder is recovered by padding the omitted trailing `averageSignal`. |

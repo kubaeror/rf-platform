@@ -96,6 +96,7 @@ describe('labelOf', () => {
     ['ingestPhase', 'WRITE', 'Zapis'],
     ['workerStatus', 'RUNNING', 'W toku'],
     ['workerStatus', 'OK', 'Działa'],
+    ['workerStatus', 'SKIPPED', 'Pominięty'],
     ['workerStatus', 'DEGRADED', 'Ograniczony'],
     ['workerStatus', 'FAILED', 'Nieudany'],
     ['workerKind', 'LIVE_STREAM', 'Strumień na żywo'],

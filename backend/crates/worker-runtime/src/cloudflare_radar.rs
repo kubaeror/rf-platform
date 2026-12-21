@@ -1139,8 +1139,8 @@ async fn write_radar_snapshot(
 }
 
 /// Runs one Cloudflare Radar refresh. Gate denial, missing token, and budget
-/// denial return `Ok(RunStats::default())` with zero HTTP and zero domain
-/// writes. Any transport/HTTP/parse/processing failure records a redacted
+/// denial return a skipped `RunStats` with zero HTTP and zero domain writes.
+/// Any transport/HTTP/parse/processing failure records a redacted
 /// per-endpoint cache error and returns `Err` without partial domain writes
 /// or soft-deletes.
 pub async fn run_cloudflare_radar(
@@ -1151,7 +1151,10 @@ pub async fn run_cloudflare_radar(
 ) -> Result<RunStats> {
     if !http_cache::source_gate_open(pool, SOURCE).await? {
         tracing::info!(source = SOURCE, "source gate blocked");
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let token = token.trim();
     if token.is_empty() {
@@ -1159,7 +1162,10 @@ pub async fn run_cloudflare_radar(
             source = SOURCE,
             "Cloudflare Radar API token is not configured; skipping"
         );
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
     let now = Utc::now();
     for endpoint in RadarEndpoint::ALL {
@@ -1175,7 +1181,10 @@ pub async fn run_cloudflare_radar(
             source = SOURCE,
             "Cloudflare Radar budget exhausted; skipping fetch"
         );
-        return Ok(RunStats::default());
+        return Ok(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        });
     }
 
     let cap = http_cache::RequestCap::new(MAX_REQUESTS_PER_RUN);
@@ -1354,7 +1363,7 @@ pub async fn run_cloudflare_radar(
 
 /// Worker registration entry point. Reads the token from
 /// `CLOUDFLARE_RADAR_API_TOKEN`; a missing token is logged safely (source
-/// only) and returns an empty default run without HTTP.
+/// only) and returns a skipped run without HTTP.
 pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats>> {
     let base_url = policy
         .bulk_source_url
@@ -1369,7 +1378,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
                 source = SOURCE,
                 "Cloudflare Radar API token is not configured; skipping"
             );
-            return Ok(Some(RunStats::default()));
+            return Ok(Some(RunStats {
+                skipped: true,
+                ..RunStats::default()
+            }));
         }
     };
     if token.trim().is_empty() {
@@ -1377,7 +1389,10 @@ pub async fn run(pool: &PgPool, policy: &SourcePolicy) -> Result<Option<RunStats
             source = SOURCE,
             "Cloudflare Radar API token is not configured; skipping"
         );
-        return Ok(Some(RunStats::default()));
+        return Ok(Some(RunStats {
+            skipped: true,
+            ..RunStats::default()
+        }));
     }
     let client = http_cache::build_http_client(USER_AGENT_VALUE, CONNECT_TIMEOUT, REQUEST_TIMEOUT)
         .context("could not build the Cloudflare Radar HTTP client")?;

@@ -18,6 +18,7 @@ pub struct RunStats {
 pub enum HeartbeatStatus {
     Running,
     Ok,
+    Skipped,
     Degraded,
     Failed,
     Unknown,
@@ -28,6 +29,7 @@ impl HeartbeatStatus {
         match self {
             Self::Running => "RUNNING",
             Self::Ok => "OK",
+            Self::Skipped => "SKIPPED",
             Self::Degraded => "DEGRADED",
             Self::Failed => "FAILED",
             Self::Unknown => "UNKNOWN",

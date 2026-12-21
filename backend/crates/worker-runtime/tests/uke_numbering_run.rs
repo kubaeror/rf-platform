@@ -608,7 +608,7 @@ async fn numbering_all_not_modified_is_a_no_op(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn exhausted_budget_skips_all_http_and_degrades(pool: PgPool) {
+async fn exhausted_budget_skips_all_http_and_records_skipped(pool: PgPool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     set_source(&pool, &format!("http://{address}/pl"), 0).await;
@@ -637,8 +637,8 @@ async fn exhausted_budget_skips_all_http_and_degrades(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(heartbeat, "DEGRADED");
-    assert_eq!(run, "DEGRADED");
+    assert_eq!(heartbeat, "SKIPPED");
+    assert_eq!(run, "SKIPPED");
     assert_eq!(rows, 0);
 }
 

@@ -330,6 +330,7 @@ const ingestPhaseLabels = {
 const workerStatusLabels = {
   RUNNING: 'W toku',
   OK: 'Działa',
+  SKIPPED: 'Pominięty',
   DEGRADED: 'Ograniczony',
   FAILED: 'Nieudany',
   UNKNOWN: 'Nieznany',

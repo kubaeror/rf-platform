@@ -402,7 +402,9 @@ async fn geonames_gate_disabled_makes_no_http_or_writes(pool: PgPool) {
     let stats = geonames::run_geonames(&pool, &client, "http://127.0.0.1:1/unreachable.zip")
         .await
         .expect("disabled gate returns default without network error");
-    assert_eq!(stats, worker_runtime::RunStats::default());
+    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
     let cities: i64 = sqlx::query_scalar("SELECT count(*) FROM network_cities")
         .fetch_one(&pool)
         .await
@@ -564,7 +566,9 @@ async fn geonames_budget_exhaustion_skips_without_http_or_writes(pool: PgPool) {
     let stats = geonames::run_geonames(&pool, &client, &endpoint)
         .await
         .unwrap();
-    assert_eq!(stats, worker_runtime::RunStats::default());
+    assert!(stats.skipped);
+    assert_eq!(stats.seen, 0);
+    assert_eq!(stats.changed, 0);
     assert!(mock.requests().is_empty());
     let counts: (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM network_cities), (SELECT count(*) FROM fetch_cache)",
@@ -754,12 +758,23 @@ async fn geonames_production_interval_one_reservation_and_worker_run_recorded(po
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(second, worker_runtime::RunStats::default());
+    assert!(second.skipped);
+    assert_eq!(second.seen, 0);
+    assert_eq!(second.changed, 0);
     assert_eq!(
         mock.requests().len(),
         before,
         "interval/budget gate blocks HTTP"
     );
+    let (status, last_error): (String, Option<String>) = sqlx::query_as(
+        "SELECT status, last_error FROM worker_heartbeats
+         WHERE worker = 'geonames-cities-europe'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "SKIPPED");
+    assert!(last_error.is_none());
 }
 
 #[test]

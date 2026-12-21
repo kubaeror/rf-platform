@@ -2463,6 +2463,8 @@ async fn worker_list_derives_health_for_heartbeats_without_catalog(pool: PgPool)
               'connection refused', 7, 0),
              ('health-unknown-first', 'UNKNOWN', 120, now() - interval '1 minute',
               NULL, NULL, NULL, 0, 0),
+             ('health-skipped-first', 'SKIPPED', 60, now() - interval '1 minute',
+              now() - interval '30 seconds', NULL, NULL, 0, 0),
              ('health-stale', 'OK', 60, now() - interval '31 minutes',
               now() - interval '30 minutes', now() - interval '30 minutes', NULL, 10, 1),
              ('health-unknown', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, 0, 0),
@@ -2524,6 +2526,17 @@ async fn worker_list_derives_health_for_heartbeats_without_catalog(pool: PgPool)
     assert_eq!(unknown_first["status"], "UNKNOWN");
     assert_eq!(unknown_first["expected_interval_secs"], 120);
     assert_eq!(unknown_first["healthy"], Value::Null);
+
+    let skipped_first = worker(&body, "health-skipped-first");
+    assert_eq!(skipped_first["status"], "SKIPPED");
+    assert_eq!(skipped_first["expected_interval_secs"], 60);
+    assert!(skipped_first["last_success_at"].is_null());
+    assert!(skipped_first["last_error"].is_null());
+    assert_eq!(
+        skipped_first["healthy"],
+        Value::Null,
+        "a skipped first run is unknown, not unhealthy"
+    );
 
     let stale = worker(&body, "health-stale");
     assert_eq!(stale["healthy"], false, "a stale success is unhealthy");
@@ -2671,6 +2684,11 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=FAILED").await,
         vec!["legacy-worker"]
+    );
+    assert!(
+        list_names(&app, &jar, IP_FILTERS, "status=SKIPPED")
+            .await
+            .is_empty()
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "status=UNKNOWN").await,
