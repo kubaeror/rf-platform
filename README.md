@@ -199,7 +199,8 @@ rf-platform/
     │   ├── 0062_network_facilities.sql
     │   ├── 0063_network_backbone.sql
     │   ├── 0064_worker_runtime_fixes.sql
-    │   └── 0065_worker_roles.sql
+    │   ├── 0065_worker_roles.sql
+    │   └── 0066_network_worker_spatial_ref.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1279,8 +1280,11 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0065` (schema 65, `EXPECTED_SCHEMA_VERSION` 65).
-Migration `0065_worker_roles.sql` adds the least-privilege worker login roles
+The current schema is migration `0066` (schema 66, `EXPECTED_SCHEMA_VERSION` 66).
+Migration `0066_network_worker_spatial_ref.sql` grants `rf_network_worker`
+`SELECT` on the PostGIS `spatial_ref_sys` SRID catalog needed by
+`ST_DWithin`/`ST_Distance` on geography values (PeeringDB/OSM/EMODnet cable
+matching); `rf_worker` remains denied. Migration `0065_worker_roles.sql` adds the least-privilege worker login roles
 `rf_worker` and `rf_network_worker` as NOLOGIN skeletons plus their exact
 table/sequence/function grant matrix (bootstrap converges LOGIN/passwords):
 legacy `worker-runtime` apps use `rf_worker`; Wave 6/7 network apps use
@@ -1692,7 +1696,7 @@ other service role and PUBLIC are denied.
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, `bts_operator_mnc_aliases` and `bts_match_overrides` (SELECT only), and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `bts_site_aliases`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, `bts_operator_mnc_aliases`, `bts_match_overrides`, or `spatial_ref_sys`. |
 | `rf_worker` | Legacy `worker-runtime` apps (RepeaterBook, RadioID, UKE, amateur, aviation, satellite, maritime, space-weather, environment, RIPE Atlas, OpenCelliD). Reads catalogs, writes heartbeat/run/freshness/fetch bookkeeping and the RepeaterBook manual inbox, and has DML only on legacy worker-owned source tables. No API/user/watchdog/BTS/network/regulatory table access and no `TEMP`. |
-| `rf_network_worker` | Wave 6/7 network workers (`geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`). Reads catalogs/reference tables, writes fetch/heartbeat/run bookkeeping and only the network tables owned by those workers, appends `NETWORK_CHANGE` rows to `alert_events`, and may prune the history tables. No legacy/API/user/regulatory table access and no `TEMP`. |
+| `rf_network_worker` | Wave 6/7 network workers (`geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`). Reads catalogs/reference tables (`geo_countries`, `spatial_ref_sys` for geography distance functions), writes fetch/heartbeat/run bookkeeping and only the network tables owned by those workers, appends `NETWORK_CHANGE` rows to `alert_events`, and may prune the history tables. No legacy/API/user/regulatory table access and no `TEMP`. |
 
 Export the owner URL and nine role passwords, then bootstrap and assert the
 matrix:

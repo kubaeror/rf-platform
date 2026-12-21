@@ -758,6 +758,9 @@ GRANT SELECT, INSERT, UPDATE ON TABLE
     worker_heartbeats
 TO rf_network_worker;
 GRANT SELECT, INSERT ON TABLE worker_runs TO rf_network_worker;
+-- `spatial_ref_sys` is the PostGIS SRID catalog: ST_DWithin/ST_Distance on
+-- geography values (PeeringDB, OSM routes, EMODnet cable landings) resolve the
+-- spheroid definition through it as the calling role (migration 0066).
 GRANT SELECT ON TABLE
     geo_countries,
     network_asns,
@@ -765,6 +768,7 @@ GRANT SELECT ON TABLE
     network_coverage_units,
     network_performance_samples,
     network_watchlist,
+    spatial_ref_sys,
     watchdogs
 TO rf_network_worker;
 GRANT SELECT, INSERT ON TABLE alert_events TO rf_network_worker;
