@@ -31,12 +31,12 @@ primary`/comparison-only.
 ## Workery
 
 ```bash
-# OSM/Overpass (Europe routes + landing stations; ODbL; owner DB; no secrets)
-WORKER_SOURCE=osm-network-routes DATABASE_URL="$OWNER_DATABASE_URL" \
+# OSM/Overpass (Europe routes + landing stations; ODbL; rf_network_worker; no secrets)
+WORKER_SOURCE=osm-network-routes DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   worker-runtime run --once
 
 # EMODnet Human Activities WFS (six cable layers; CC BY 4.0 originator per layer)
-WORKER_SOURCE=emodnet-ha-cables DATABASE_URL="$OWNER_DATABASE_URL" \
+WORKER_SOURCE=emodnet-ha-cables DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   worker-runtime run --once
 ```
 

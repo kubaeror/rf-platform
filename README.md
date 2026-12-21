@@ -198,7 +198,8 @@ rf-platform/
     │   ├── 0061_network_cities.sql
     │   ├── 0062_network_facilities.sql
     │   ├── 0063_network_backbone.sql
-    │   └── 0064_worker_runtime_fixes.sql
+    │   ├── 0064_worker_runtime_fixes.sql
+    │   └── 0065_worker_roles.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1180,6 +1181,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `OWNER_DATABASE_URL` | Owner/migration connection string; used by migrations, `scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and `scripts/check-source-catalog.sh` (preferred over `DATABASE_URL`). |
 | `RF_API_DATABASE_URL` | `rf_api` connection string used by `scripts/role-smoke.sh`. |
 | `RF_MAINT_DATABASE_URL` | `rf_maint` connection string for `api-server admin backfill-state`. |
+| `RF_WORKER_DATABASE_URL` | `rf_worker` connection string for local legacy `worker-runtime` commands. |
+| `RF_NETWORK_WORKER_DATABASE_URL` | `rf_network_worker` connection string for local Wave 6/7 network worker commands. |
 | `BACKUP_DATABASE_URL` | `rf_backup` connection string for both automated backup jobs (`/etc/rf/backup-postgis.env` and `/etc/rf/backup-seaweedfs.env`) and their append-only `backup_runs` status inserts; the scripts refuse any other role for the dump. |
 | `BACKUP_S3_ENDPOINT` | S3-compatible endpoint for PostGIS and SeaweedFS backups (separate bucket/prefix from `rf-raw`). |
 | `BACKUP_S3_REGION` | S3 region for backups; falls back to `AWS_DEFAULT_REGION`. |
@@ -1204,6 +1207,8 @@ The frontend reads `frontend/.env` (see `frontend/.env.example`) for
 | `RF_BACKUP_PASSWORD` | Password assigned to `rf_backup`; never commit a production value. |
 | `RF_MAINT_PASSWORD` | Password assigned to `rf_maint`; never commit a production value. |
 | `RF_BTS_MATCHER_PASSWORD` | Password assigned to `rf_bts_matcher`; never commit a production value. |
+| `RF_WORKER_PASSWORD` | Password assigned to `rf_worker` (legacy `worker-runtime` apps); never commit a production value. |
+| `RF_NETWORK_WORKER_PASSWORD` | Password assigned to `rf_network_worker` (Wave 6/7 network apps); never commit a production value. |
 | `REDIS_URL` | Redis connection string for caching and readiness checks. |
 | `S3_ENDPOINT` | S3-compatible endpoint for raw snapshots and manual imports (SeaweedFS in local Compose and Coolify; any compatible provider). Required by the scheduled ingestor, the API manual-import store, and every `worker-runtime` process. |
 | `S3_REGION` | S3 region for the ingestor, API manual imports, and `worker-runtime`; SeaweedFS accepts `us-east-1`. |
@@ -1274,8 +1279,14 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0064` (schema 64, `EXPECTED_SCHEMA_VERSION` 64).
-Migration `0064_worker_runtime_fixes.sql` adds the explicit `SKIPPED`
+The current schema is migration `0065` (schema 65, `EXPECTED_SCHEMA_VERSION` 65).
+Migration `0065_worker_roles.sql` adds the least-privilege worker login roles
+`rf_worker` and `rf_network_worker` as NOLOGIN skeletons plus their exact
+table/sequence/function grant matrix (bootstrap converges LOGIN/passwords):
+legacy `worker-runtime` apps use `rf_worker`; Wave 6/7 network apps use
+`rf_network_worker`; neither can connect as `rf_owner` or touch unrelated
+API/personal/regulatory tables. Migration `0064_worker_runtime_fixes.sql` adds
+the explicit `SKIPPED`
 worker heartbeat/run status for intentional budget/gate skips and grants
 `rf_live` the fetch-runtime bookkeeping tables (`SELECT` on `source_catalog`;
 `SELECT/INSERT/UPDATE` on `fetch_budget`, `fetch_cache`, and
@@ -1643,11 +1654,11 @@ psql "$DATABASE_URL" -f scripts/check-schema.sql
 ### Database roles
 
 Migrations use the owner role. One-off maintenance jobs use `rf_maint` (or the
-owner role in a separate job); runtime processes normally do not connect as
-the owner. The owner/CLI connection is required by the Wave 6
-`network-ref-import` CLI and the `geonames-cities-europe`/`c13-peeringdb`
-workers because the `network_*` tables are `SELECT`-only for `rf_api`/
-`rf_backup` and denied to the other runtime roles. `scripts/bootstrap-db-roles.sh` creates the seven service roles and applies the
+owner role in a separate job); runtime processes never connect as the owner.
+The owner/CLI connection is reserved for offline reference/import CLIs
+(`network-ref-import` and the `network-*-import` tools); the network workers
+use `rf_network_worker`, which can write only the network tables those workers
+own. `scripts/bootstrap-db-roles.sh` creates the nine service roles and applies the
 least-privilege grants documented in
 [`deploy/db/README.md`](deploy/db/README.md). It is idempotent, converges role
 attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
@@ -1655,13 +1666,14 @@ and removes role memberships, uses `CREATE ROLE ... \gexec` and
 `ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run
 after every migration job so new tables are covered. `rf_ingestor` is the only
 service role with `TEMP`; every other role has it revoked, as does `PUBLIC`.
-`rf_api`, `rf_ingestor`, and `rf_bts_matcher` may execute the search wrapper
+`rf_api`, `rf_ingestor`, `rf_bts_matcher`, `rf_worker`, and
+`rf_network_worker` may execute the search wrapper
 `rf_unaccent(text)` and its underlying extension `unaccent(regdictionary,
-text)` (migration 0056; expression-index writes for stations and `bts_sites`
-need it), while `rf_api` alone may execute `similarity(text, text)` for
-ranking; `rf_live`, `rf_watchdog`, `rf_backup`, and `rf_maint` are denied all
-three functions, `rf_ingestor`/`rf_bts_matcher` are denied `similarity()`, and
-PUBLIC is denied all three. Migration 0059 revokes the default PUBLIC EXECUTE
+text)` (migration 0056/0065; expression-index writes for legacy worker tables
+and network name normalization need it), while `rf_api` alone may execute
+`similarity(text, text)` for ranking; `rf_live`, `rf_watchdog`, `rf_backup`,
+and `rf_maint` are denied all three functions, the other runtime roles are
+denied `similarity()`, and PUBLIC is denied all three. Migration 0059 revokes the default PUBLIC EXECUTE
 on `unaccent`/`similarity` and converges the role matrix with
 `scripts/bootstrap-db-roles.sh`. For migration 0057, `rf_backup` may append to
 `backup_runs` (`SELECT`/`INSERT` only, no `UPDATE`/`DELETE`/`TRUNCATE`) and use
@@ -1679,8 +1691,10 @@ other service role and PUBLIC are denied.
 | `rf_backup` | Read-only `pg_dump` + append-only `backup_runs` status job (`BACKUP_DATABASE_URL`). |
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, `bts_operator_mnc_aliases` and `bts_match_overrides` (SELECT only), and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `bts_site_aliases`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, `bts_operator_mnc_aliases`, `bts_match_overrides`, or `spatial_ref_sys`. |
+| `rf_worker` | Legacy `worker-runtime` apps (RepeaterBook, RadioID, UKE, amateur, aviation, satellite, maritime, space-weather, environment, RIPE Atlas, OpenCelliD). Reads catalogs, writes heartbeat/run/freshness/fetch bookkeeping and the RepeaterBook manual inbox, and has DML only on legacy worker-owned source tables. No API/user/watchdog/BTS/network/regulatory table access and no `TEMP`. |
+| `rf_network_worker` | Wave 6/7 network workers (`geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`). Reads catalogs/reference tables, writes fetch/heartbeat/run bookkeeping and only the network tables owned by those workers, appends `NETWORK_CHANGE` rows to `alert_events`, and may prune the history tables. No legacy/API/user/regulatory table access and no `TEMP`. |
 
-Export the owner URL and seven role passwords, then bootstrap and assert the
+Export the owner URL and nine role passwords, then bootstrap and assert the
 matrix:
 
 ```bash
@@ -2124,10 +2138,13 @@ WORKER_SOURCE=uke-numbering cargo run --manifest-path backend/Cargo.toml -p work
 ```
 
 In Coolify, deploy one Docker-image application per `WORKER_SOURCE` with the
-shared `DATABASE_URL`/`S3_*` environment (the network workers
-`geonames-cities-europe` and `c13-peeringdb` need the owner/CLI connection
-because the `network_*` tables are read-only to `rf_api`; no source API key or
-secret), `ports_exposes=8080` (unused), no
+shared `S3_*` environment and the role-appropriate `DATABASE_URL`: legacy
+workers use `rf_worker`; network workers (`geonames-cities-europe`,
+`c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`,
+`worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`) use
+`rf_network_worker`; `rf-bts-matcher` keeps `rf_bts_matcher`; live workers
+keep `rf_live`. No source API key or secret is needed for the key-free
+workers. Set `ports_exposes=8080` (unused), no
 domain or healthcheck, one replica, and restart always. Use the API's
 manual-import `S3_*` values; the worker apps share that bucket/credentials
 unless a dedicated worker credential is provisioned. `S3_*` values are runtime
@@ -2170,8 +2187,9 @@ API/frontend release; it is key-free and needs no source API secret. Deploy
 `rf-geonames-cities-europe-worker` (`WORKER_SOURCE=geonames-cities-europe`) and
 `rf-c13-peeringdb-worker` (`WORKER_SOURCE=c13-peeringdb`) after the Wave 6
 migration `0062` and API/frontend release: both are key-free (no source API
-secret), require the owner `DATABASE_URL` write access to `network_*`, and
-PeeringDB is used under its AUP (research/non-commercial, no bulk pass-on).
+secret), use the least-privilege `rf_network_worker` role for `network_*`
+writes, and PeeringDB is used under its AUP (research/non-commercial, no bulk
+pass-on).
 PeeringDB can also be imported offline with `PEERINGDB_SNAPSHOT_DIR` after a
 `peeringdb-py` export. Offline reference imports use the one-off
 `network-ref-import` CLI (`DATABASE_URL=<owner>`; no secrets in repo/CI); the
@@ -2297,12 +2315,14 @@ pojemność backbone.
 nie ruszają `network_sites`/`stations`/`external_sites`; bez sekretów):
 
 ```bash
-# GeoNames (owner/worker zapisuje, API czyta; bez sekretów)
-WORKER_SOURCE=geonames-cities-europe DATABASE_URL=<owner> \
+# GeoNames (worker zapisuje jako rf_network_worker, API czyta; bez sekretów)
+WORKER_SOURCE=geonames-cities-europe \
+  DATABASE_URL='postgres://rf_network_worker:<password>@<postgis-service>:5432/rf_platform' \
   worker-runtime run --once
 
 # PeeringDB (oficjalne snapshoty; opcjonalnie PEERINGDB_SNAPSHOT_DIR)
-WORKER_SOURCE=c13-peeringdb DATABASE_URL=<owner> \
+WORKER_SOURCE=c13-peeringdb \
+  DATABASE_URL='postgres://rf_network_worker:<password>@<postgis-service>:5432/rf_platform' \
   worker-runtime run --once
 
 # Offline CLI (owner; --dry-run waliduje bez zapisu, też dla pending/disabled)
@@ -2550,16 +2570,16 @@ Zwykły użytkownik dostaje 403/brak dostępu i nie wykonuje zapytań admina.
 `DATABASE_URL`):
 
 ```bash
-# OSM/Overpass routes + EMODnet HA cables (key-free, owner DB, shared S3_*)
-WORKER_SOURCE=osm-network-routes DATABASE_URL="$OWNER_DATABASE_URL" worker-runtime run --once
-WORKER_SOURCE=emodnet-ha-cables DATABASE_URL="$OWNER_DATABASE_URL" worker-runtime run --once
-# World Bank/ITU bandwidth (key-free, owner DB)
-WORKER_SOURCE=worldbank-bandwidth DATABASE_URL="$OWNER_DATABASE_URL" worker-runtime run --once
+# OSM/Overpass routes + EMODnet HA cables (key-free, rf_network_worker, shared S3_*)
+WORKER_SOURCE=osm-network-routes DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" worker-runtime run --once
+WORKER_SOURCE=emodnet-ha-cables DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" worker-runtime run --once
+# World Bank/ITU bandwidth (key-free, rf_network_worker)
+WORKER_SOURCE=worldbank-bandwidth DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" worker-runtime run --once
 # Cloudflare Radar (token ONLY env/Coolify; missing token = zero HTTP)
-WORKER_SOURCE=cloudflare-radar DATABASE_URL="$OWNER_DATABASE_URL" \
+WORKER_SOURCE=cloudflare-radar DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   CLOUDFLARE_RADAR_API_TOKEN="<secret>" worker-runtime run --once
 # DB-only history snapshots/diffs/trends/watchlist alerts (no HTTP/cache)
-WORKER_SOURCE=network-history-snapshot DATABASE_URL="$OWNER_DATABASE_URL" \
+WORKER_SOURCE=network-history-snapshot DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   HISTORY_RETENTION_DAYS=730 worker-runtime run --once
 
 # Offline CLI (owner; --dry-run validates without writes, also for pending/disabled)

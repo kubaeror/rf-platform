@@ -47,7 +47,7 @@ DO $$
 DECLARE
     service_roles text[] := ARRAY[
         'rf_api', 'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup',
-        'rf_maint', 'rf_bts_matcher'
+        'rf_maint', 'rf_bts_matcher', 'rf_worker', 'rf_network_worker'
     ];
     missing_roles text[] := ARRAY[]::text[];
     failures text[] := ARRAY[]::text[];
@@ -161,6 +161,79 @@ DECLARE
     ];
     -- Append-only history: INSERT and DELETE (retention) but never UPDATE.
     bts_matcher_append_tables text[] := ARRAY['bts_site_events'];
+    -- rf_worker: legacy shared worker-runtime role (migration 0065).
+    worker_read_tables text[] := ARRAY['source_catalog', 'worker_catalog'];
+    worker_runtime_upsert_tables text[] := ARRAY[
+        'fetch_budget', 'source_freshness', 'worker_heartbeats'
+    ];
+    worker_select_only_tables text[] := ARRAY['amateur_optouts'];
+    worker_insert_tables text[] := ARRAY[
+        'broadcast_transmitter_history', 'worker_runs'
+    ];
+    worker_insert_delete_tables text[] := ARRAY['external_site_channels'];
+    worker_dml_tables text[] := ARRAY[
+        'amateur_nodes', 'amateur_reflectors', 'amateur_talkgroups',
+        'broadband_sites', 'callsign_directory',
+        'external_airport_frequencies', 'external_airports',
+        'external_bathymetry_contours', 'external_equipment_stations',
+        'external_maritime_features', 'external_navaids', 'external_runways',
+        'external_seabed_habitats', 'external_sites', 'numbering_plans'
+    ];
+    worker_dml_no_delete_tables text[] := ARRAY[
+        'amateur_networks', 'broadcast_multiplexes', 'broadcast_networks',
+        'broadcast_sites', 'broadcast_transmitters', 'cell_sites',
+        'env_current', 'env_stations', 'external_airspaces',
+        'external_equipment', 'external_operators', 'infra_atlas_probe',
+        'lorawan_gateways', 'satellite_transponders', 'satellites',
+        'space_weather_alerts', 'space_weather_feed_state',
+        'space_weather_grids', 'space_weather_observations',
+        'space_weather_scales'
+    ];
+    worker_sequences text[] := ARRAY[
+        'amateur_nodes_id_seq', 'amateur_reflectors_id_seq',
+        'amateur_talkgroups_id_seq', 'broadband_sites_id_seq',
+        'broadcast_multiplexes_id_seq', 'broadcast_networks_id_seq',
+        'broadcast_sites_id_seq', 'broadcast_transmitter_history_id_seq',
+        'broadcast_transmitters_id_seq', 'callsign_directory_id_seq',
+        'cell_sites_id_seq', 'external_bathymetry_contours_id_seq',
+        'external_equipment_stations_id_seq',
+        'external_seabed_habitats_id_seq', 'external_site_channels_id_seq',
+        'lorawan_gateways_id_seq', 'numbering_plans_id_seq',
+        'space_weather_alerts_id_seq', 'space_weather_grids_id_seq',
+        'space_weather_observations_id_seq', 'space_weather_scales_id_seq',
+        'worker_runs_id_seq'
+    ];
+    -- rf_network_worker: Wave 6/7 network worker role (migration 0065).
+    network_worker_read_tables text[] := ARRAY[
+        'source_catalog', 'worker_catalog', 'geo_countries', 'network_asns',
+        'network_coverage_stats', 'network_coverage_units',
+        'network_performance_samples', 'network_watchlist', 'watchdogs'
+    ];
+    network_worker_runtime_upsert_tables text[] := ARRAY[
+        'fetch_budget', 'fetch_cache', 'source_freshness', 'worker_heartbeats'
+    ];
+    network_worker_dml_no_delete_tables text[] := ARRAY[
+        'network_cities', 'network_city_external_refs',
+        'network_country_bandwidth', 'network_facilities',
+        'network_facility_operators', 'network_ixp_facilities',
+        'network_ixp_members', 'network_ixps', 'network_landing_points',
+        'network_network_metrics', 'network_operators',
+        'network_outage_events', 'network_route_segments', 'network_routes'
+    ];
+    network_worker_full_dml_tables text[] := ARRAY[
+        'network_entity_snapshots', 'network_route_landings',
+        'network_trend_points'
+    ];
+    network_worker_sequences text[] := ARRAY[
+        'network_change_events_id_seq', 'network_cities_id_seq',
+        'network_country_bandwidth_id_seq',
+        'network_entity_snapshots_id_seq', 'network_facilities_id_seq',
+        'network_import_runs_id_seq', 'network_ixps_id_seq',
+        'network_landing_points_id_seq', 'network_network_metrics_id_seq',
+        'network_operators_id_seq', 'network_outage_events_id_seq',
+        'network_route_segments_id_seq', 'network_routes_id_seq',
+        'network_trend_points_id_seq', 'worker_runs_id_seq'
+    ];
     api_read_only_tables text[] := ARRAY[
         'bts_site_aliases', 'bts_site_events', 'backup_runs',
         'geo_countries', 'network_cities', 'network_city_external_refs',
@@ -380,9 +453,12 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- 0051 alert notify trigger: only the trusted alert writers (API and
-    -- watchdog) may execute it; every other service role stays denied.
-    FOREACH role_name IN ARRAY ARRAY['rf_api', 'rf_watchdog'] LOOP
+    -- 0051 alert notify trigger: the trusted alert writers (API, watchdog,
+    -- and network-history worker for NETWORK_CHANGE alerts) may execute it;
+    -- every other service role stays denied.
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_api', 'rf_watchdog', 'rf_network_worker'
+    ] LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         IF NOT has_function_privilege(
             role_name, 'public.notify_alert_event()', 'EXECUTE'
@@ -394,7 +470,8 @@ BEGIN
     END LOOP;
 
     FOREACH role_name IN ARRAY ARRAY[
-        'rf_ingestor', 'rf_live', 'rf_backup', 'rf_maint', 'rf_bts_matcher'
+        'rf_ingestor', 'rf_live', 'rf_backup', 'rf_maint', 'rf_bts_matcher',
+        'rf_worker'
     ] LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         IF has_function_privilege(
@@ -422,7 +499,7 @@ BEGIN
 
     FOREACH role_name IN ARRAY ARRAY[
         'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint',
-        'rf_bts_matcher'
+        'rf_bts_matcher', 'rf_worker', 'rf_network_worker'
     ] LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         IF has_function_privilege(
@@ -766,14 +843,156 @@ BEGIN
         END LOOP;
     END IF;
 
+    -- rf_worker: legacy shared worker-runtime role. It may write only its
+    -- runtime bookkeeping, manual import inbox, and legacy source tables; all
+    -- other relations (API, personal, regulatory, BTS, network) are denied.
+    IF NOT ('rf_worker' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY relation_names LOOP
+            IF relation_name = ANY (worker_read_tables)
+               OR relation_name = ANY (worker_select_only_tables) THEN
+                expected := ARRAY['SELECT'];
+            ELSIF relation_name = ANY (worker_runtime_upsert_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE'];
+            ELSIF relation_name = 'fetch_cache' THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = 'manual_imports' THEN
+                expected := ARRAY['SELECT', 'UPDATE'];
+            ELSIF relation_name = ANY (worker_insert_tables) THEN
+                expected := ARRAY['INSERT'];
+            ELSIF relation_name = ANY (worker_insert_delete_tables) THEN
+                expected := ARRAY['INSERT', 'DELETE'];
+            ELSIF relation_name = ANY (worker_dml_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = ANY (worker_dml_no_delete_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE'];
+            ELSE
+                expected := ARRAY[]::text[];
+            END IF;
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF privilege_name = ANY (expected) THEN
+                    IF NOT has_table_privilege(
+                        'rf_worker', format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            'rf_worker must have %s on %s',
+                            privilege_name, relation_name
+                        );
+                    END IF;
+                ELSE
+                    IF has_table_privilege(
+                        'rf_worker', format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            'rf_worker must not have %s on %s',
+                            privilege_name, relation_name
+                        );
+                    END IF;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
+    -- rf_network_worker: Wave 6/7 network worker role. It writes only the
+    -- network tables owned by those workers, their history tables, and the
+    -- append-only alert_events insert; legacy/API/personal tables are denied.
+    IF NOT ('rf_network_worker' = ANY (missing_roles)) THEN
+        FOREACH relation_name IN ARRAY relation_names LOOP
+            IF relation_name = ANY (network_worker_read_tables) THEN
+                expected := ARRAY['SELECT'];
+            ELSIF relation_name = ANY (network_worker_runtime_upsert_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE'];
+            ELSIF relation_name IN ('worker_runs', 'alert_events') THEN
+                expected := ARRAY['SELECT', 'INSERT'];
+            ELSIF relation_name = 'network_import_runs' THEN
+                expected := ARRAY['INSERT'];
+            ELSIF relation_name = 'network_change_events' THEN
+                expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+            ELSIF relation_name = ANY (network_worker_full_dml_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+            ELSIF relation_name = ANY (network_worker_dml_no_delete_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE'];
+            ELSE
+                expected := ARRAY[]::text[];
+            END IF;
+            FOREACH privilege_name IN ARRAY all_table_privileges LOOP
+                IF privilege_name = ANY (expected) THEN
+                    IF NOT has_table_privilege(
+                        'rf_network_worker', format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            'rf_network_worker must have %s on %s',
+                            privilege_name, relation_name
+                        );
+                    END IF;
+                ELSE
+                    IF has_table_privilege(
+                        'rf_network_worker', format('public.%I', relation_name),
+                        privilege_name
+                    ) THEN
+                        failures := failures || format(
+                            'rf_network_worker must not have %s on %s',
+                            privilege_name, relation_name
+                        );
+                    END IF;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END IF;
+
     -- Every service role gets USAGE and SELECT on every sequence, and no
-    -- sequence UPDATE privilege. The BTS matcher is the exception: it may use
-    -- only the derived member id and shared worker-run id sequences, and has
-    -- no other sequence privilege.
+    -- sequence UPDATE privilege. The BTS matcher, rf_worker, and
+    -- rf_network_worker are the exceptions: each may use only its explicitly
+    -- listed sequences (USAGE only), and has no other sequence privilege.
     FOREACH role_name IN ARRAY service_roles LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         FOREACH relation_name IN ARRAY sequence_names LOOP
-            -- 0057 backup_runs_id_seq and the 0061/0062/0063 network bigserial
+            IF role_name IN ('rf_worker', 'rf_network_worker') THEN
+                IF (role_name = 'rf_worker'
+                        AND relation_name = ANY (worker_sequences))
+                   OR (role_name = 'rf_network_worker'
+                        AND relation_name = ANY (network_worker_sequences)) THEN
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF privilege_name = 'USAGE' THEN
+                            IF NOT has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must have USAGE on sequence %s',
+                                    role_name, relation_name
+                                );
+                            END IF;
+                        ELSE
+                            IF has_sequence_privilege(
+                                role_name, format('public.%I', relation_name),
+                                privilege_name
+                            ) THEN
+                                failures := failures || format(
+                                    '%s must not have %s on sequence %s',
+                                    role_name, privilege_name, relation_name
+                                );
+                            END IF;
+                        END IF;
+                    END LOOP;
+                ELSE
+                    FOREACH privilege_name IN ARRAY all_sequence_privileges LOOP
+                        IF has_sequence_privilege(
+                            role_name, format('public.%I', relation_name),
+                            privilege_name
+                        ) THEN
+                            failures := failures || format(
+                                '%s must not have %s on sequence %s',
+                                role_name, privilege_name, relation_name
+                            );
+                        END IF;
+                    END LOOP;
+                END IF;
+                CONTINUE;
+            END IF;
+            -- 0057 backup_runs_id_seq and the 0062/0063 network bigserial
             -- sequences are rf_backup-only: USAGE/SELECT for pg_dump sequence
             -- state (and backup_runs INSERT), never UPDATE or any grant to
             -- the API or other service roles.
@@ -1637,7 +1856,10 @@ BEGIN
         failures := failures || 'PUBLIC must not EXECUTE similarity(text, text)'::text;
     END IF;
 
-    FOREACH role_name IN ARRAY ARRAY['rf_api', 'rf_ingestor', 'rf_bts_matcher'] LOOP
+    FOREACH role_name IN ARRAY ARRAY[
+        'rf_api', 'rf_ingestor', 'rf_bts_matcher', 'rf_worker',
+        'rf_network_worker'
+    ] LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         IF NOT has_function_privilege(
             role_name, 'public.rf_unaccent(text)', 'EXECUTE'
@@ -1665,7 +1887,7 @@ BEGIN
 
     FOREACH role_name IN ARRAY ARRAY[
         'rf_ingestor', 'rf_live', 'rf_watchdog', 'rf_backup', 'rf_maint',
-        'rf_bts_matcher'
+        'rf_bts_matcher', 'rf_worker', 'rf_network_worker'
     ] LOOP
         CONTINUE WHEN role_name = ANY (missing_roles);
         IF has_function_privilege(

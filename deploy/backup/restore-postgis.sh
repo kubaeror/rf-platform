@@ -59,7 +59,7 @@ export_pg_options restore
 [[ -n "$restore_HOST" && -n "$restore_DB" ]] || fail "RESTORE_DATABASE_URL must include a host and database"
 [[ -n "$restore_USER" && -n "$restore_PASSWORD" ]] || fail "RESTORE_DATABASE_URL must include a user and password"
 case "$restore_USER" in
-  rf_api | rf_ingestor | rf_live | rf_watchdog | rf_backup | rf_maint | rf_app)
+  rf_api | rf_ingestor | rf_live | rf_watchdog | rf_backup | rf_maint | rf_bts_matcher | rf_worker | rf_network_worker | rf_app)
     fail "RESTORE_DATABASE_URL must use an owner/DDL role, not $restore_USER"
     ;;
 esac
