@@ -22,10 +22,11 @@ domenowe Wave 7: [`network-routes.md`](network-routes.md),
 ## Bramka katalogu źródeł
 
 `scripts/check-source-catalog.sh` sprawdza katalog `source_catalog` i jest
-uruchamiany w CI w jobie `migrations` w kroku `Check source catalog gates`,
-po migracjach oraz bootstrapie ról. Skrypt preferuje `OWNER_DATABASE_URL`, a
-gdy go nie ma, używa `DATABASE_URL`; nie wypisuje adresu URL ani hasła i nie
-sprawdza wartości sekretów w środowisku. Korzysta z `parse_database_url` i
+uruchamiany w CI w jobie `migrations-schema` w kroku `Check source catalog
+gates`, po migracjach oraz bootstrapie ról. Skrypt preferuje
+`OWNER_DATABASE_URL`, a gdy go nie ma, używa `DATABASE_URL`; nie wypisuje
+adresu URL ani hasła i nie sprawdza wartości sekretów w środowisku. Korzysta
+z `parse_database_url` i
 `require_python3` z `scripts/lib-db.sh` oraz z `psql` z fallbackiem do
 kontenera PostGIS. Na czystej zmigrowanej bazie wypisuje `source catalog ok`
 i kończy się kodem 0; naruszenia zwracają czytelne linie z kluczem źródła i

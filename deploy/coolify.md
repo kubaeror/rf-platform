@@ -46,10 +46,11 @@ API/MVT/UI gating on `enabled = true` and `license_status = 'approved'`, tests,
 and deployment review. New sources start with `enabled = false` and
 `license_status = 'pending'`; never enable a pending source.
 
-The `migrations` CI job runs `./scripts/check-source-catalog.sh` in the
-`Check source catalog gates` step after migrations and role bootstrap, using
-`OWNER_DATABASE_URL` (the script prefers `OWNER_DATABASE_URL` and falls back to
-`DATABASE_URL`). Run it locally with `make check-source-catalog`. Store
+The `migrations-schema` CI job runs `./scripts/check-source-catalog.sh` in
+the `Check source catalog gates` step after migrations and role bootstrap,
+using `OWNER_DATABASE_URL` (the script prefers `OWNER_DATABASE_URL` and falls
+back to `DATABASE_URL`); the required `migrations` gate depends on it and all
+`db-tests` matrix legs. Run it locally with `make check-source-catalog`. Store
 `api_key_env` secrets only in the Coolify application environment, use a
 contactable user agent, and keep refresh intervals and daily budgets within
 the source's terms.

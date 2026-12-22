@@ -229,18 +229,23 @@ runner labels are required. The jobs are:
 | `test` | Rust formatting, clippy with `-D warnings`, workspace tests, build, `scripts/check-docs.sh`, the worker cache policy self-test + full scan (`scripts/tests/check-worker-cache-policy.sh`), and `scripts/backup-s3-verify-smoke.sh`. |
 | `frontend` | `npm ci`, lint (including jsx-a11y and colour rules), type-check, unit tests, production build, bundle budgets, and the fixture Playwright/axe suite (desktop, tablet, mobile, plus 360x800 and 1024x768 overflow projects, including `/network`). |
 | `lighthouse` | Fixture bundle built once with `VITE_FIXTURE_MODE=true`, Playwright Chromium, and Lighthouse CI performance/accessibility budgets for `/login`, `/map`, `/bts`, `/network`, and `/admin/network` in desktop and mobile profiles (three runs, median assertions). |
-| `migrations` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates with `scripts/tests/test-source-catalog.sh` and `scripts/tests/test-source-catalog-gate.sh`, and the ignored DB suites. |
+| `migrations-schema` | Migrations, schema and constraint checks, least-privilege role bootstrap and smokes, `scripts/check-source-catalog.sh` source catalog gates with `scripts/tests/test-source-catalog.sh` and `scripts/tests/test-source-catalog-gate.sh`. |
+| `db-tests` | Ignored DB suites in a parallel matrix with isolated PostGIS and Redis services: `api-server` split into two deterministic file shards, `worker-runtime`, and `uke-ingestor` + `live-workers` + `watchdog-bot`. |
+| `migrations` | Required aggregate gate that succeeds only after `migrations-schema` and every `db-tests` matrix leg pass; keeps the branch-protection check name stable. |
 | `docker` | Builds the API, frontend, ingestor, live workers, and watchdog images; asserts the API runs as uid 10001 and validates the frontend nginx configuration. |
 | `e2e` | PostGIS and Redis services, migrations, Playwright Chromium, and `make frontend-e2e`. |
 | `audit` | `(cd backend && cargo audit)` with the documented `rustls-webpki` and optional-SQLite ignores, plus `npm audit --omit=dev`. |
 | `dependency-review` | Reviews dependency changes on pull requests and fails on high-severity additions; advisory until promoted to the required set. |
 
-The `migrations` job runs `./scripts/check-source-catalog.sh` in the
+The `migrations-schema` job runs `./scripts/check-source-catalog.sh` in the
 `Check source catalog gates` step after migrations and role bootstrap, using
 `OWNER_DATABASE_URL`; the script prefers `OWNER_DATABASE_URL` and falls back to
 `DATABASE_URL`. It then runs `scripts/tests/test-source-catalog.sh` and
 `scripts/tests/test-source-catalog-gate.sh` (disposable schema clone, no
-catalog changes left behind). Follow the mandatory
+catalog changes left behind). The required `migrations` check is an aggregate
+gate over `migrations-schema` and all `db-tests` matrix legs, so no DB suite
+can fail while the branch-protection context still reports success. Follow
+the mandatory
 [source onboarding runbook](docs/runbooks/source-onboarding.md) before adding
 or enabling any source, and run the same gate locally with
 `make check-source-catalog`. For a network-layer source, follow the

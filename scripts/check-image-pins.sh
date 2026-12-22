@@ -31,7 +31,7 @@ require_count() {
 }
 
 require docker-compose.yml "$postgis_ref"
-require_count .github/workflows/ci.yml "$postgis_ref" 3
+require_count .github/workflows/ci.yml "$postgis_ref" 4
 require deploy/coolify.md "$postgis_ref"
 require deploy/backup/backup-postgis.sh "$postgis_ref"
 require deploy/backup/restore-postgis.sh "$postgis_ref"
