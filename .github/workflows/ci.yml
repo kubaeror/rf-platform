@@ -317,6 +317,7 @@ jobs:
           RF_BACKUP_PASSWORD: rf_backup_ci_password
           RF_WORKER_PASSWORD: rf_worker_ci_password
           RF_NETWORK_WORKER_PASSWORD: rf_network_worker_ci_password
+          RF_API_PASSWORD: rf_api_ci_password
 
       - name: Maintenance role backfill smoke in a scratch database
         run: ./scripts/backfill-role-smoke.sh

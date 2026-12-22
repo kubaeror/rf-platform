@@ -11,6 +11,8 @@
 #   - rf_network_worker can read catalogs/reference, upsert fetch_cache (no
 #     DELETE), touch network tables, execute rf_unaccent(), and is denied API/
 #     legacy tables.
+#   - rf_api reads worker-owned tables but cannot write them; it can only
+#     toggle catalogs.enabled and use partial mesh/admin DML.
 #   - rf_backup can append one backup_runs status row but cannot UPDATE/DELETE/
 #     TRUNCATE it, and rf_backup can dump the public schema.
 #
@@ -27,6 +29,7 @@ umask 077
 : "${RF_BACKUP_PASSWORD:?RF_BACKUP_PASSWORD must be set}"
 : "${RF_WORKER_PASSWORD:?RF_WORKER_PASSWORD must be set}"
 : "${RF_NETWORK_WORKER_PASSWORD:?RF_NETWORK_WORKER_PASSWORD must be set}"
+: "${RF_API_PASSWORD:?RF_API_PASSWORD must be set}"
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-db.sh
@@ -402,6 +405,109 @@ if run_psql_as rf_network_worker "$RF_NETWORK_WORKER_PASSWORD" -q -v ON_ERROR_ST
   echo "network worker role checks passed for rf_network_worker"
 else
   echo "network worker role checks failed for rf_network_worker" >&2
+  exit 1
+fi
+
+# --- API role: read workers, partial admin writes only --------------------
+api_role_sql() {
+  cat <<'SQL'
+BEGIN;
+DO $$
+BEGIN
+  PERFORM 1 FROM external_sites LIMIT 0;
+  PERFORM 1 FROM worker_runs LIMIT 0;
+  PERFORM 1 FROM live_repeaters LIMIT 0;
+  PERFORM 1 FROM bts_sites LIMIT 0;
+
+  -- Allowed partial/write paths (0067/0068).
+  UPDATE source_catalog SET enabled = enabled WHERE false;
+  UPDATE worker_catalog SET enabled = enabled WHERE false;
+  UPDATE mesh_node_optouts SET status = status WHERE false;
+  DELETE FROM live_mesh_nodes WHERE false;
+  DELETE FROM mesh_node_positions WHERE false;
+  UPDATE web_sdr_receivers SET name = name WHERE false;
+
+  -- Worker-owned tables are SELECT-only for the API (0067).
+  BEGIN
+    UPDATE external_sites SET name = name WHERE false;
+    RAISE EXCEPTION 'unexpected UPDATE allowed on external_sites for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO worker_runs DEFAULT VALUES;
+    RAISE EXCEPTION 'unexpected INSERT allowed on worker_runs for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM bts_sites WHERE false;
+    RAISE EXCEPTION 'unexpected DELETE allowed on bts_sites for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  -- Catalog writes are limited to UPDATE(enabled) (0068).
+  BEGIN
+    UPDATE source_catalog SET name = name WHERE false;
+    RAISE EXCEPTION 'unexpected UPDATE allowed on source_catalog.name for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM source_catalog WHERE false;
+    RAISE EXCEPTION 'unexpected DELETE allowed on source_catalog for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    UPDATE worker_catalog SET schedule = schedule WHERE false;
+    RAISE EXCEPTION 'unexpected UPDATE allowed on worker_catalog.schedule for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO worker_catalog DEFAULT VALUES;
+    RAISE EXCEPTION 'unexpected INSERT allowed on worker_catalog for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+
+  -- Mesh partial operations (0068): opt-outs have no DELETE; live rows are DELETE-only.
+  BEGIN
+    DELETE FROM mesh_node_optouts WHERE false;
+    RAISE EXCEPTION 'unexpected DELETE allowed on mesh_node_optouts for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    UPDATE live_mesh_nodes SET source = source WHERE false;
+    RAISE EXCEPTION 'unexpected UPDATE allowed on live_mesh_nodes for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO live_mesh_nodes DEFAULT VALUES;
+    RAISE EXCEPTION 'unexpected INSERT allowed on live_mesh_nodes for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO mesh_node_positions DEFAULT VALUES;
+    RAISE EXCEPTION 'unexpected INSERT allowed on mesh_node_positions for rf_api';
+  EXCEPTION
+    WHEN insufficient_privilege THEN NULL;
+  END;
+END
+$$;
+ROLLBACK;
+SQL
+}
+if run_psql_as rf_api "$RF_API_PASSWORD" -q -v ON_ERROR_STOP=1 \
+  <<<"$(api_role_sql)" >/dev/null; then
+  echo "API read/partial-write checks passed for rf_api"
+else
+  echo "API role checks failed for rf_api" >&2
   exit 1
 fi
 

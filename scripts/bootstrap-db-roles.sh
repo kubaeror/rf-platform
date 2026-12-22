@@ -651,6 +651,18 @@ GRANT SELECT ON TABLE
     sonde_positions,
     web_sdr_checks
 TO rf_api;
+-- 0068 partial API writes, audited against api-server:
+--   * catalogs: admin enable/disable only SET enabled;
+--   * live mesh rows: admin opt-out purge only DELETE;
+--   * mesh opt-outs: insert/reactivate/revoke only, never DELETE;
+--   * web_sdr_receivers keeps full admin CRUD from the generic DML grant above.
+REVOKE ALL ON TABLE source_catalog, worker_catalog FROM rf_api;
+GRANT SELECT ON TABLE source_catalog, worker_catalog TO rf_api;
+GRANT UPDATE (enabled) ON TABLE source_catalog, worker_catalog TO rf_api;
+REVOKE ALL ON TABLE live_mesh_nodes, mesh_node_positions FROM rf_api;
+GRANT SELECT, DELETE ON TABLE live_mesh_nodes, mesh_node_positions TO rf_api;
+REVOKE ALL ON TABLE mesh_node_optouts FROM rf_api;
+GRANT SELECT, INSERT, UPDATE ON TABLE mesh_node_optouts TO rf_api;
 -- PostGIS gives PUBLIC SELECT on its informational catalog views. They are
 -- not part of any service role's matrix; rf_api/rf_backup get their grants
 -- from the relation loops above.
