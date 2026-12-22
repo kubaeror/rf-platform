@@ -275,6 +275,15 @@ DECLARE
         'live_repeater_history', 'live_repeaters', 'live_sondes',
         'mesh_source_state', 'sonde_positions', 'web_sdr_checks'
     ];
+    -- 0068 partial API writes: catalogs only UPDATE(enabled), mesh history
+    -- rows are DELETE-only, opt-outs are INSERT/UPDATE without DELETE.
+    api_select_update_enabled_tables text[] := ARRAY[
+        'source_catalog', 'worker_catalog'
+    ];
+    api_select_delete_tables text[] := ARRAY[
+        'live_mesh_nodes', 'mesh_node_positions'
+    ];
+    api_select_insert_update_tables text[] := ARRAY['mesh_node_optouts'];
     -- 0052 append-only audit log: rf_api may SELECT and INSERT only, never
     -- UPDATE/DELETE/TRUNCATE.
     api_append_only_tables text[] := ARRAY['admin_audit_log'];
@@ -569,6 +578,14 @@ BEGIN
                 expected := ARRAY['SELECT', 'INSERT'];
             ELSIF relation_name = ANY (api_request_log_tables) THEN
                 expected := ARRAY['SELECT', 'INSERT', 'DELETE'];
+            ELSIF relation_name = ANY (api_select_update_enabled_tables) THEN
+                -- 0068: table-level SELECT only; column-level UPDATE on
+                -- enabled is asserted explicitly below.
+                expected := ARRAY['SELECT'];
+            ELSIF relation_name = ANY (api_select_delete_tables) THEN
+                expected := ARRAY['SELECT', 'DELETE'];
+            ELSIF relation_name = ANY (api_select_insert_update_tables) THEN
+                expected := ARRAY['SELECT', 'INSERT', 'UPDATE'];
             ELSIF relation_name = 'alert_events' THEN
                 -- 0054: table-level SELECT only; column-level UPDATE on
                 -- read_at/dismissed_at is asserted explicitly below.
@@ -596,6 +613,35 @@ BEGIN
                     END IF;
                 END IF;
             END LOOP;
+        END LOOP;
+
+        -- 0068: the catalogs only expose the enabled toggle to the API.
+        FOREACH relation_name IN ARRAY api_select_update_enabled_tables LOOP
+            IF NOT has_column_privilege(
+                'rf_api', format('public.%I', relation_name),
+                'enabled', 'UPDATE'
+            ) THEN
+                failures := failures || format(
+                    'rf_api must have UPDATE on %s.enabled', relation_name
+                );
+            END IF;
+            IF EXISTS (
+                SELECT 1
+                FROM pg_attribute
+                WHERE attrelid = to_regclass(format('public.%I', relation_name))
+                  AND attnum > 0
+                  AND NOT attisdropped
+                  AND attname <> 'enabled'
+                  AND has_column_privilege(
+                      'rf_api', format('public.%I', relation_name),
+                      attname, 'UPDATE'
+                  )
+            ) THEN
+                failures := failures || format(
+                    'rf_api must not have column-level UPDATE on other %s columns',
+                    relation_name
+                );
+            END IF;
         END LOOP;
     END IF;
 

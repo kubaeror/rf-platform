@@ -7,9 +7,14 @@ idempotent and must run after every migration job so grants cover new tables.
 The checker and bootstrap run as the owner; `check-db-roles.sh` also needs
 `OWNER_DATABASE_URL`.
 
-The current schema is migration `0067` (`EXPECTED_SCHEMA_VERSION` 67,
-schema 67).
-Migration `0067_api_worker_tables_read_only.sql` narrows `rf_api` to
+The current schema is migration `0068` (`EXPECTED_SCHEMA_VERSION` 68,
+schema 68).
+Migration `0068_api_partial_writes.sql` narrows the remaining partial API
+writes: `source_catalog`/`worker_catalog` to `SELECT` + column-level
+`UPDATE (enabled)`, `live_mesh_nodes`/`mesh_node_positions` to
+`SELECT`/`DELETE`, `mesh_node_optouts` to `SELECT`/`INSERT`/`UPDATE` (no
+`DELETE`), while `web_sdr_receivers` keeps full admin CRUD. Migration
+`0067_api_worker_tables_read_only.sql` narrows `rf_api` to
 `SELECT`-only on 52 worker-owned source/runtime tables the API reads but never
 writes (legacy source tables, runtime bookkeeping/fetch tables, BTS derived
 sites/members, and read-only live-worker tables). Migration
@@ -612,9 +617,10 @@ child environment, and psql uses scoped `PGPASSWORD`.
 `rf_ingestor` (station, channel, source, and network site, then asserts four
 history rows), proves `rf_backup`/`rf_live`/`rf_watchdog`/`rf_worker`/
 `rf_network_worker` cannot insert/update/delete/truncate history, exercises the
-new worker role paths, and runs `pg_dump --schema=public` as `rf_backup`. It
-requires `OWNER_DATABASE_URL` and the
-`RF_INGESTOR/LIVE/WATCHDOG/BACKUP/WORKER/NETWORK_WORKER_PASSWORD` variables.
+new worker and `rf_api` partial-write/read-only paths, and runs
+`pg_dump --schema=public` as `rf_backup`. It requires `OWNER_DATABASE_URL` and
+the `RF_API/INGESTOR/LIVE/WATCHDOG/BACKUP/WORKER/NETWORK_WORKER_PASSWORD`
+variables.
 
 `scripts/backfill-role-smoke.sh` creates a scratch database, migrates it with
 `sqlx migrate run`, bootstraps the roles there, runs
@@ -1098,5 +1104,11 @@ worker tables (`live_repeaters`, `live_repeater_history`, `live_sondes`,
 `source_catalog`/`worker_catalog` admin enable flags, admin BTS maps, network
 watchlist/curation rules, `web_sdr_receivers`, mesh opt-outs/deletes,
 watchdogs/alerts, personal tables, operational logs and feature flags.
-`scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`, and
-`check-schema.sql` assert the matrix.
+Migration `0068_api_partial_writes.sql` narrows those remaining partial writes:
+`source_catalog`/`worker_catalog` allow only `SELECT` + column-level
+`UPDATE (enabled)` (no `INSERT`, `DELETE`, or other-column `UPDATE`);
+`live_mesh_nodes`/`mesh_node_positions` allow only `SELECT`/`DELETE`;
+`mesh_node_optouts` allows `SELECT`/`INSERT`/`UPDATE` without `DELETE`;
+`web_sdr_receivers` keeps `SELECT`/`INSERT`/`UPDATE`/`DELETE` (no `TRUNCATE`).
+`scripts/bootstrap-db-roles.sh`, `scripts/check-db-roles.sh`,
+`scripts/role-behavior-smoke.sh`, and `check-schema.sql` assert the matrix.

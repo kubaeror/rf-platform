@@ -201,7 +201,8 @@ rf-platform/
     │   ├── 0064_worker_runtime_fixes.sql
     │   ├── 0065_worker_roles.sql
     │   ├── 0066_network_worker_spatial_ref.sql
-    │   └── 0067_api_worker_tables_read_only.sql
+    │   ├── 0067_api_worker_tables_read_only.sql
+    │   └── 0068_api_partial_writes.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1281,8 +1282,13 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0067` (schema 67, `EXPECTED_SCHEMA_VERSION` 67).
-Migration `0067_api_worker_tables_read_only.sql` narrows `rf_api` to
+The current schema is migration `0068` (schema 68, `EXPECTED_SCHEMA_VERSION` 68).
+Migration `0068_api_partial_writes.sql` narrows the remaining partial API
+writes: `source_catalog`/`worker_catalog` allow only `SELECT` plus column-level
+`UPDATE (enabled)`; `live_mesh_nodes`/`mesh_node_positions` are
+`SELECT`/`DELETE` only; `mesh_node_optouts` is `SELECT`/`INSERT`/`UPDATE` without
+`DELETE`; `web_sdr_receivers` keeps full admin CRUD. Migration
+`0067_api_worker_tables_read_only.sql` narrows `rf_api` to
 `SELECT`-only on worker-owned source/runtime tables where the API has no DML
 (legacy external/broadcast/amateur/satellite/maritime/space-weather/environment
 tables, worker runtime bookkeeping, BTS derived sites/members, and read-only
@@ -1671,8 +1677,10 @@ use `rf_network_worker`, which can write only the network tables those workers
 own. `scripts/bootstrap-db-roles.sh` creates the nine service roles and applies the
 least-privilege grants documented in
 [`deploy/db/README.md`](deploy/db/README.md). `rf_api` is read-only on
-worker-owned source/runtime tables (migration 0067) and keeps DML only on
-API-owned/admin-managed tables it actually writes. It is idempotent, converges role
+worker-owned source/runtime tables (migration 0067); catalog writes are limited
+to column-level `UPDATE (enabled)`, mesh admin tables to their audited partial
+operations, and full DML remains only where the API actually performs it
+(migration 0068). It is idempotent, converges role
 attributes (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`)
 and removes role memberships, uses `CREATE ROLE ... \gexec` and
 `ALTER ROLE ... PASSWORD :'var'`, runs in one transaction, and must be re-run
