@@ -79,6 +79,7 @@ async fn pending_and_inactive_rows_are_hidden_in_every_section(pool: PgPool) {
     );
     assert_eq!(by_source(&body, "MLAB_NDT")["records"], 2);
     assert_eq!(by_source(&body, "OOKLA_OPEN")["records"], 2);
+    assert_eq!(by_source(&body, "ITU_DATAHUB_BANDWIDTH")["records"], 4);
     let source_keys: Vec<&str> = body["by_source"]
         .as_array()
         .expect("by_source")
@@ -149,6 +150,7 @@ async fn disabling_one_source_zeroes_only_its_section_and_restores_on_enable(poo
 
     set_source_gate(&state.db, "PEERINGDB", true, "approved").await;
     set_source_gate(&state.db, "WORLD_BANK_BANDWIDTH", false, "approved").await;
+    set_source_gate(&state.db, "ITU_DATAHUB_BANDWIDTH", false, "approved").await;
     let no_bw = get_json(&app, BANDWIDTH, &jar, IP).await;
     assert_eq!(no_bw["gated"], false);
     assert_eq!(no_bw["declared_ixp_available"], true);
@@ -162,9 +164,18 @@ async fn disabling_one_source_zeroes_only_its_section_and_restores_on_enable(poo
         by_source(&no_bw, "WORLD_BANK_BANDWIDTH")["data_available"],
         false
     );
+    assert_eq!(
+        by_source(&no_bw, "ITU_DATAHUB_BANDWIDTH")["data_available"],
+        false
+    );
     assert_eq!(freshness(&no_bw, "WORLD_BANK_BANDWIDTH")["record_count"], 6);
+    assert_eq!(
+        freshness(&no_bw, "ITU_DATAHUB_BANDWIDTH")["record_count"],
+        4
+    );
 
     set_source_gate(&state.db, "WORLD_BANK_BANDWIDTH", true, "approved").await;
+    set_source_gate(&state.db, "ITU_DATAHUB_BANDWIDTH", true, "approved").await;
     set_source_gate(&state.db, "MLAB_NDT", false, "approved").await;
     let no_mlab = get_json(&app, BANDWIDTH, &jar, IP).await;
     assert_eq!(no_mlab["gated"], false);
@@ -232,13 +243,14 @@ async fn disabling_one_source_zeroes_only_its_section_and_restores_on_enable(poo
 
 #[sqlx::test(migrations = "../../migrations")]
 #[ignore]
-async fn gated_true_when_all_four_sources_disabled(pool: PgPool) {
+async fn gated_true_when_all_bandwidth_sources_disabled(pool: PgPool) {
     let (state, app, jar) = logged_in(&pool, IP, ADMIN_USERNAME, ADMIN_PASSWORD).await;
     let _fixtures = seed(&pool).await;
 
     for key in [
         "PEERINGDB",
         "WORLD_BANK_BANDWIDTH",
+        "ITU_DATAHUB_BANDWIDTH",
         "MLAB_NDT",
         "OOKLA_OPEN",
     ] {
@@ -257,6 +269,7 @@ async fn gated_true_when_all_four_sources_disabled(pool: PgPool) {
     for key in [
         "PEERINGDB",
         "WORLD_BANK_BANDWIDTH",
+        "ITU_DATAHUB_BANDWIDTH",
         "MLAB_NDT",
         "OOKLA_OPEN",
     ] {
@@ -265,7 +278,7 @@ async fn gated_true_when_all_four_sources_disabled(pool: PgPool) {
         assert_eq!(freshness(&gated, key)["enabled"], false, "{key}");
         assert_eq!(freshness(&gated, key)["data_available"], false, "{key}");
     }
-    assert_eq!(gated["freshness"].as_array().expect("freshness").len(), 4);
+    assert_eq!(gated["freshness"].as_array().expect("freshness").len(), 5);
 
     // A source selected explicitly while disabled stays gated with only that
     // source in by_source/freshness.
@@ -317,6 +330,7 @@ async fn bandwidth_sections_require_written_consent_evidence(pool: PgPool) {
     let keys = [
         "PEERINGDB",
         "WORLD_BANK_BANDWIDTH",
+        "ITU_DATAHUB_BANDWIDTH",
         "MLAB_NDT",
         "OOKLA_OPEN",
     ];

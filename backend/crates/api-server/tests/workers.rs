@@ -142,6 +142,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
         "ISOC_PULSE",
         "IT_AGCOM_COVERAGE",
         "ITU_BBMAPS",
+        "ITU_DATAHUB_BANDWIDTH",
         "ITU_SNS",
         "IX_F_IXPDB",
         "IXP_TRAFFIC_OPTIONAL",
@@ -904,7 +905,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             "service",
             "interval",
             75,
-            true,
+            false,
             true,
             false,
             Some(3650),
@@ -962,7 +963,7 @@ async fn worker_catalog_seed_is_present_and_reapplying_it_is_idempotent(pool: Pg
             .await
             .expect("priority");
 
-    assert_eq!(source_count, 115);
+    assert_eq!(source_count, 116);
     assert_eq!(worker_count, 45);
     assert_eq!(priority, 55, "ON CONFLICT DO NOTHING keeps local edits");
 }
@@ -1483,6 +1484,15 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             "pending",
             "UNKNOWN",
             false,
+        ),
+        (
+            "ITU_DATAHUB_BANDWIDTH",
+            "NETWORK_INFRA",
+            "FREE_NO_KEY",
+            true,
+            "approved",
+            "YEARLY",
+            true,
         ),
         (
             "ITU_SNS",
@@ -2020,7 +2030,7 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
     assert_eq!(
         rows.len(),
         expected.len(),
-        "one hundred fifteen source rows are seeded"
+        "one hundred sixteen source rows are seeded"
     );
     for (row, expected) in rows.iter().zip(expected) {
         assert_eq!(
@@ -2065,8 +2075,8 @@ async fn source_seed_metadata_is_complete_and_external_tables_start_empty(pool: 
             .await
             .expect("network infrastructure source count");
     assert_eq!(
-        network_infra, 66,
-        "PeeringDB plus the Wave 7 network infrastructure sources are seeded"
+        network_infra, 67,
+        "PeeringDB plus the Wave 7 network infrastructure and ITU DataHub sources are seeded"
     );
     let amateur: i64 =
         sqlx::query_scalar("SELECT count(*) FROM source_catalog WHERE category = 'AMATEUR'")
@@ -2748,6 +2758,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
             "gfw-fishing",
             "lorawan-gateways",
             "meshcore",
+            "worldbank-bandwidth",
             "efis-spectrum",
             "legacy-worker"
         ]
@@ -2756,7 +2767,7 @@ async fn worker_list_filters_and_rejects_invalid_values(pool: PgPool) {
         list_names(&app, &jar, IP_FILTERS, "enabled=true")
             .await
             .len(),
-        38
+        37
     );
     assert_eq!(
         list_names(&app, &jar, IP_FILTERS, "q=brand").await,

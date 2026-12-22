@@ -2,9 +2,10 @@
 //!
 //! The response keeps three independent sections: declared IXP port capacity
 //! (`PEERINGDB` member rows, self-reported), country bandwidth indicators
-//! (`WORLD_BANK_BANDWIDTH`, ITU/World Bank IT.NET.BNDW and IT.NET.BNDW.PC) and
-//! measured last-mile performance aggregates (`MLAB_NDT`/`OOKLA_OPEN`, only
-//! >=100-sample rows). Sections are never mixed, summed or gap-filled.
+//! (`WORLD_BANK_BANDWIDTH` archive and `ITU_DATAHUB_BANDWIDTH`, ITU/World Bank
+//! IT.NET.BNDW and IT.NET.BNDW.PC) and measured last-mile performance
+//! aggregates (`MLAB_NDT`/`OOKLA_OPEN`, only >=100-sample rows). Sections are
+//! never mixed, summed or gap-filled.
 //!
 //! Every section joins `source_catalog` with `enabled AND license_status =
 //! 'approved'` for both parents and relations; disabled/pending/rejected rows
@@ -26,9 +27,10 @@ use crate::models::{
 };
 
 /// Canonical order for `by_source` and `freshness` in this endpoint.
-const BANDWIDTH_SOURCES: [&str; 4] = [
+const BANDWIDTH_SOURCES: [&str; 5] = [
     "PEERINGDB",
     "WORLD_BANK_BANDWIDTH",
+    "ITU_DATAHUB_BANDWIDTH",
     "MLAB_NDT",
     "OOKLA_OPEN",
 ];
@@ -52,19 +54,37 @@ const AVAILABILITY_SQL: &str = r#"
             )
         ) AS declared_ixp_available,
         (
-            ($1::text IS NULL OR $1::text = 'WORLD_BANK_BANDWIDTH')
-            AND EXISTS (
-                SELECT 1 FROM source_catalog
-                WHERE key = 'WORLD_BANK_BANDWIDTH'
-                  AND enabled AND license_status = 'approved'
-                  AND (
-                      NOT consent_required
-                      OR (
-                          consent_reference IS NOT NULL
-                          AND btrim(consent_reference) <> ''
-                          AND consent_date IS NOT NULL
+            (
+                $1::text IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM source_catalog
+                    WHERE key IN ('WORLD_BANK_BANDWIDTH', 'ITU_DATAHUB_BANDWIDTH')
+                      AND enabled AND license_status = 'approved'
+                      AND (
+                          NOT consent_required
+                          OR (
+                              consent_reference IS NOT NULL
+                              AND btrim(consent_reference) <> ''
+                              AND consent_date IS NOT NULL
+                          )
                       )
-                  )
+                )
+            )
+            OR (
+                $1::text IN ('WORLD_BANK_BANDWIDTH', 'ITU_DATAHUB_BANDWIDTH')
+                AND EXISTS (
+                    SELECT 1 FROM source_catalog
+                    WHERE key = $1::text
+                      AND enabled AND license_status = 'approved'
+                      AND (
+                          NOT consent_required
+                          OR (
+                              consent_reference IS NOT NULL
+                              AND btrim(consent_reference) <> ''
+                              AND consent_date IS NOT NULL
+                          )
+                      )
+                )
             )
         ) AS country_bandwidth_available,
         (
@@ -183,17 +203,22 @@ const COUNTRY_BANDWIDTH_SQL: &str = r#"
         JOIN source_catalog sc ON sc.key = cb.source_key
          AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
         WHERE cb.active
-          AND cb.source_key = 'WORLD_BANK_BANDWIDTH'
+          AND cb.source_key IN ('WORLD_BANK_BANDWIDTH', 'ITU_DATAHUB_BANDWIDTH')
           AND ($1::text IS NULL OR cb.country_code::text = $1)
           AND ($2::smallint IS NULL OR cb.year = $2::smallint)
-          AND ($3::text IS NULL OR $3::text = 'WORLD_BANK_BANDWIDTH')
+          AND ($3::text IS NULL OR $3::text = cb.source_key)
     ),
     ranked AS (
         SELECT f.*,
                CASE WHEN $2::smallint IS NULL THEN
                    row_number() OVER (
                        PARTITION BY f.country_code, f.indicator
-                       ORDER BY f.year DESC
+                       ORDER BY f.year DESC,
+                                CASE f.source_key
+                                    WHEN 'ITU_DATAHUB_BANDWIDTH' THEN 0
+                                    ELSE 1
+                                END,
+                                f.source_key
                    )
                ELSE 1 END AS row_rank
         FROM filtered f
@@ -284,6 +309,13 @@ fn source_record_counts_sql() -> String {
         ) AS world_bank_records,
         (
             SELECT count(*)::bigint
+            FROM network_country_bandwidth cb
+            JOIN source_catalog sc ON sc.key = cb.source_key
+             AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
+            WHERE cb.active AND cb.source_key = 'ITU_DATAHUB_BANDWIDTH'
+        ) AS itu_datahub_records,
+        (
+            SELECT count(*)::bigint
             FROM network_performance_samples p
             JOIN source_catalog sc ON sc.key = p.source_key
              AND sc.enabled AND sc.license_status = 'approved' AND (NOT sc.consent_required OR (sc.consent_reference IS NOT NULL AND btrim(sc.consent_reference) <> '' AND sc.consent_date IS NOT NULL))
@@ -322,6 +354,7 @@ struct DeclaredTotalsRow {
 struct SourceRecordCountsRow {
     peeringdb_records: i64,
     world_bank_records: i64,
+    itu_datahub_records: i64,
     mlab_records: i64,
     ookla_records: i64,
 }
@@ -411,6 +444,7 @@ pub async fn load_bandwidth_analytics(
     let records: HashMap<&'static str, i64> = HashMap::from([
         ("PEERINGDB", record_counts.peeringdb_records),
         ("WORLD_BANK_BANDWIDTH", record_counts.world_bank_records),
+        ("ITU_DATAHUB_BANDWIDTH", record_counts.itu_datahub_records),
         ("MLAB_NDT", record_counts.mlab_records),
         ("OOKLA_OPEN", record_counts.ookla_records),
     ]);

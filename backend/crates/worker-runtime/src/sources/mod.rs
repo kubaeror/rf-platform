@@ -12,6 +12,7 @@ pub mod emodnet_habitats;
 pub mod geonames;
 pub mod gios_air_quality;
 pub mod http_cache;
+pub mod itu_datahub_bandwidth;
 pub mod lorawan;
 pub mod m17;
 pub mod noaa_swpc;

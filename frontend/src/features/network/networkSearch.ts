@@ -51,6 +51,7 @@ export type CrossBorderFilter = 'true' | 'false'
 export type BandwidthSourceFilter =
   | 'PEERINGDB'
   | 'WORLD_BANK_BANDWIDTH'
+  | 'ITU_DATAHUB_BANDWIDTH'
   | 'MLAB_NDT'
   | 'OOKLA_OPEN'
 export type NetworkKindFilter = 'FIXED' | 'MOBILE' | 'ALL'
@@ -282,6 +283,7 @@ export const CROSS_BORDER_VALUES = ['true', 'false'] as const
 export const BANDWIDTH_SOURCES = [
   'PEERINGDB',
   'WORLD_BANK_BANDWIDTH',
+  'ITU_DATAHUB_BANDWIDTH',
   'MLAB_NDT',
   'OOKLA_OPEN',
 ] as const satisfies readonly BandwidthSourceFilter[]

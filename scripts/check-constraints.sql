@@ -3394,8 +3394,8 @@ BEGIN
     RAISE EXCEPTION 'OPENCELLID must remain approved+enabled without duplicate seed';
   END IF;
   IF (SELECT count(*) FROM source_catalog
-      WHERE category = 'NETWORK_INFRA' AND key NOT LIKE 'TEST_%') <> 66 THEN
-    RAISE EXCEPTION '0063 NETWORK_INFRA source seed count is not 66';
+      WHERE category = 'NETWORK_INFRA' AND key NOT LIKE 'TEST_%') <> 67 THEN
+    RAISE EXCEPTION '0063/0069 NETWORK_INFRA source seed count is not 67';
   END IF;
   IF EXISTS (
       SELECT 1 FROM source_catalog

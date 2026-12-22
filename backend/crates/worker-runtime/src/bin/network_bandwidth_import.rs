@@ -7,14 +7,24 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use worker_runtime::network_refs::ImportSummary;
-use worker_runtime::sources::worldbank_bandwidth::{
-    WorldBankExportFormat, import_worldbank_export, parse_worldbank_export_csv,
-    parse_worldbank_export_json,
+use worker_runtime::sources::itu_datahub_bandwidth::{
+    SOURCE as ITU_SOURCE, import_itu_datahub_export, parse_itu_datahub_csv,
 };
+use worker_runtime::sources::worldbank_bandwidth::{
+    SOURCE as WORLD_BANK_SOURCE, WorldBankExportFormat, import_worldbank_export,
+    parse_worldbank_export_csv, parse_worldbank_export_json,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ImportFormat {
+    Csv,
+    Json,
+    ItuCsv,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -26,7 +36,7 @@ struct Cli {
     #[arg(long)]
     source: String,
     #[arg(long, value_enum)]
-    format: WorldBankExportFormat,
+    format: ImportFormat,
     #[arg(long)]
     file: PathBuf,
     #[arg(long)]
@@ -81,35 +91,63 @@ async fn connect(database_url: &str) -> Result<PgPool> {
 }
 
 async fn run(cli: Cli) -> Result<ImportSummary> {
-    if !cli
-        .source
-        .trim()
-        .eq_ignore_ascii_case("WORLD_BANK_BANDWIDTH")
-    {
-        bail!("unsupported bandwidth source");
-    }
+    let source = cli.source.trim().to_ascii_uppercase();
     let bytes = read_file(&cli.file)?;
-    if cli.dry_run {
-        if let Ok(database_url) = std::env::var("DATABASE_URL")
-            && !database_url.trim().is_empty()
-        {
+    match source.as_str() {
+        WORLD_BANK_SOURCE => {
+            let format = match cli.format {
+                ImportFormat::Csv => WorldBankExportFormat::Csv,
+                ImportFormat::Json => WorldBankExportFormat::Json,
+                ImportFormat::ItuCsv => {
+                    bail!("WORLD_BANK_BANDWIDTH supports only --format csv|json")
+                }
+            };
+            if cli.dry_run {
+                if let Ok(database_url) = std::env::var("DATABASE_URL")
+                    && !database_url.trim().is_empty()
+                {
+                    let pool = connect(&database_url).await?;
+                    return import_worldbank_export(&pool, format, &bytes, true).await;
+                }
+                // DB-free dry run: validate/parse the export and report parsed rows.
+                let points = match format {
+                    WorldBankExportFormat::Csv => parse_worldbank_export_csv(&bytes)?,
+                    WorldBankExportFormat::Json => parse_worldbank_export_json(&bytes)?,
+                };
+                return Ok(ImportSummary {
+                    accepted: points.len(),
+                    ..Default::default()
+                });
+            }
+            let database_url = std::env::var("DATABASE_URL")
+                .context("DATABASE_URL must be set for network-bandwidth-import")?;
             let pool = connect(&database_url).await?;
-            return import_worldbank_export(&pool, cli.format, &bytes, true).await;
+            import_worldbank_export(&pool, format, &bytes, false).await
         }
-        // DB-free dry run: validate/parse the export and report parsed rows.
-        let points = match cli.format {
-            WorldBankExportFormat::Csv => parse_worldbank_export_csv(&bytes)?,
-            WorldBankExportFormat::Json => parse_worldbank_export_json(&bytes)?,
-        };
-        return Ok(ImportSummary {
-            accepted: points.len(),
-            ..Default::default()
-        });
+        ITU_SOURCE => {
+            if cli.format != ImportFormat::ItuCsv {
+                bail!("ITU_DATAHUB_BANDWIDTH supports only --format itu-csv")
+            }
+            if cli.dry_run {
+                if let Ok(database_url) = std::env::var("DATABASE_URL")
+                    && !database_url.trim().is_empty()
+                {
+                    let pool = connect(&database_url).await?;
+                    return import_itu_datahub_export(&pool, &bytes, true).await;
+                }
+                let points = parse_itu_datahub_csv(&bytes)?;
+                return Ok(ImportSummary {
+                    accepted: points.len(),
+                    ..Default::default()
+                });
+            }
+            let database_url = std::env::var("DATABASE_URL")
+                .context("DATABASE_URL must be set for network-bandwidth-import")?;
+            let pool = connect(&database_url).await?;
+            import_itu_datahub_export(&pool, &bytes, false).await
+        }
+        _ => bail!("unsupported bandwidth source"),
     }
-    let database_url = std::env::var("DATABASE_URL")
-        .context("DATABASE_URL must be set for network-bandwidth-import")?;
-    let pool = connect(&database_url).await?;
-    import_worldbank_export(&pool, cli.format, &bytes, false).await
 }
 
 #[cfg(test)]
@@ -136,7 +174,7 @@ mod tests {
         ])
         .expect("valid cli");
         assert_eq!(cli.source, "WORLD_BANK_BANDWIDTH");
-        assert_eq!(cli.format, WorldBankExportFormat::Csv);
+        assert_eq!(cli.format, ImportFormat::Csv);
         assert_eq!(cli.file, PathBuf::from("/tmp/offline_bandwidth.csv"));
         assert!(!cli.dry_run);
     }
@@ -154,7 +192,25 @@ mod tests {
             "--dry-run",
         ])
         .expect("valid optional cli");
-        assert_eq!(cli.format, WorldBankExportFormat::Json);
+        assert_eq!(cli.format, ImportFormat::Json);
+        assert!(cli.dry_run);
+    }
+
+    #[test]
+    fn cli_parses_itu_datahub_csv_export() {
+        let cli = Cli::try_parse_from([
+            "network-bandwidth-import",
+            "--source",
+            "ITU_DATAHUB_BANDWIDTH",
+            "--format",
+            "itu-csv",
+            "--file",
+            "/tmp/itu.csv",
+            "--dry-run",
+        ])
+        .expect("valid ITU cli");
+        assert_eq!(cli.source, "ITU_DATAHUB_BANDWIDTH");
+        assert_eq!(cli.format, ImportFormat::ItuCsv);
         assert!(cli.dry_run);
     }
 

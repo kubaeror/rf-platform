@@ -30,6 +30,7 @@ describe('aboutSections', () => {
       'WRI Global Power Plant Database v1.3.0 (2021) · CC BY 4.0',
       'Global Solar Atlas 2.0 / Global Wind Atlas 4.0 · CC BY 4.0',
       'World Bank Open Data / ITU · CC BY 4.0',
+      'ITU DataHub · CC BY-NC-SA 3.0 IGO',
       'M-Lab NDT · CC0 1.0',
       'Ookla Open Data · CC BY-NC-SA 4.0',
       'EMODnet Human Activities · CC BY 4.0',

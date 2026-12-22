@@ -1,7 +1,7 @@
 \set ON_ERROR_STOP on
 
 -- Schema checks for migrations 0001_extensions.sql through
--- 0068_api_partial_writes.sql.
+-- 0069_itu_datahub_and_archive_bandwidth.sql.
 -- Exits non-zero (ON_ERROR_STOP) as soon as an expected extension, table,
 -- column, geography/geometry type, named constraint, index, trigger, or
 -- function is missing.
@@ -8775,8 +8775,8 @@ BEGIN
         RAISE EXCEPTION 'the BTS_MATCH source_freshness seed is missing';
     END IF;
 
-    IF (SELECT count(*) FROM source_catalog) <> 115 THEN
-        RAISE EXCEPTION 'expected 115 source_catalog rows (54 plus 61 W7 seeds), found %',
+    IF (SELECT count(*) FROM source_catalog) <> 116 THEN
+        RAISE EXCEPTION 'expected 116 source_catalog rows (54 plus 62 W7/archive seeds), found %',
             (SELECT count(*) FROM source_catalog);
     END IF;
 
@@ -12600,7 +12600,7 @@ BEGIN
         'PCH_IXP_DIRECTORY', 'OONI', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE',
         'WRI_POWER_PLANTS', 'CLOUDFLARE_RADAR', 'ROUTEVIEWS', 'ARCEP_COVERAGE',
         'OFCOM_CONNECTED_NATIONS', 'WRI_AQUEDUCT', 'GLOBAL_SOLAR_ATLAS',
-        'GLOBAL_WIND_ATLAS'
+        'GLOBAL_WIND_ATLAS', 'ITU_DATAHUB_BANDWIDTH'
     ]::text[] LOOP
         IF NOT EXISTS (
             SELECT 1 FROM source_catalog
@@ -12728,8 +12728,8 @@ BEGIN
         RAISE EXCEPTION 'restored source seeds must carry full licence/attribution/terms/privacy metadata';
     END IF;
 
-    IF (SELECT count(*) FROM source_catalog WHERE category = 'NETWORK_INFRA') <> 66 THEN
-        RAISE EXCEPTION 'migration 0063 NETWORK_INFRA source catalog must contain 66 rows';
+    IF (SELECT count(*) FROM source_catalog WHERE category = 'NETWORK_INFRA') <> 67 THEN
+        RAISE EXCEPTION 'migration 0063 NETWORK_INFRA source catalog must contain 67 rows';
     END IF;
 
     IF EXISTS (
@@ -12799,7 +12799,7 @@ BEGIN
           AND worker_kind = 'FETCH_SYNC' AND fetch_mode = 'HTTP_JSON'
           AND deployment_kind = 'service' AND health_mode = 'interval'
           AND endpoint = 'https://api.worldbank.org/v2'
-          AND schedule = '604800s' AND priority = 75 AND enabled
+          AND schedule = '604800s' AND priority = 75 AND NOT enabled
           AND needs_network AND NOT needs_secrets
           AND secret_env_prefix IS NULL AND retention_days = 3650
     ) OR NOT EXISTS (
@@ -12845,9 +12845,10 @@ BEGIN
             'TELEGEOGRAPHY','INFRAPEDIA','DATACENTER_MAP','SUBMARINE_NETWORKS',
             'ITU_BBMAPS','IX_F_IXPDB','BAXTEL','CLOUDSCENE','DATACENTERS_COM',
             'FIBERLOCATOR','LIGHTSOURCE','VETRO_FIBERMAP','CAIDA_AS_RANK',
-            'CAIDA_ITDK','CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC'
+            'CAIDA_ITDK','CLOUD_CDN_POPS','ITU_SNS','FACILITY_ENERGY_PUBLIC',
+            'ITU_DATAHUB_BANDWIDTH'
         ])
-    ) <> 62 THEN
+    ) <> 63 THEN
         RAISE EXCEPTION 'W7 source_freshness seeds are incomplete';
     END IF;
 

@@ -170,6 +170,52 @@ pub async fn seed(pool: &PgPool) -> Fixture {
         true,
     )
     .await;
+    // Older ITU DataHub rows for the same countries; latest default remains
+    // World Bank 2024, while source=ITU_DATAHUB_BANDWIDTH selects these.
+    insert_bandwidth(
+        pool,
+        "ITU_DATAHUB_BANDWIDTH",
+        "PL",
+        2022,
+        "IT.NET.BNDW",
+        900.0,
+        "Mbps",
+        true,
+    )
+    .await;
+    insert_bandwidth(
+        pool,
+        "ITU_DATAHUB_BANDWIDTH",
+        "PL",
+        2022,
+        "IT.NET.BNDW.PC",
+        0.9,
+        "bps_per_user",
+        true,
+    )
+    .await;
+    insert_bandwidth(
+        pool,
+        "ITU_DATAHUB_BANDWIDTH",
+        "DE",
+        2022,
+        "IT.NET.BNDW",
+        450.0,
+        "Mbps",
+        true,
+    )
+    .await;
+    insert_bandwidth(
+        pool,
+        "ITU_DATAHUB_BANDWIDTH",
+        "DE",
+        2022,
+        "IT.NET.BNDW.PC",
+        0.45,
+        "bps_per_user",
+        true,
+    )
+    .await;
     // Hidden rows: pending source and an inactive World Bank row.
     insert_bandwidth(
         pool,

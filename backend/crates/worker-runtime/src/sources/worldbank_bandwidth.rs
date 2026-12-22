@@ -88,7 +88,7 @@ fn parse_year_str(raw: &str) -> Option<i16> {
     trimmed.parse::<i16>().ok()
 }
 
-fn validate_iso3(raw: &str) -> Option<String> {
+pub(crate) fn validate_iso3(raw: &str) -> Option<String> {
     let value = raw.trim().to_ascii_uppercase();
     (value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())).then_some(value)
 }
@@ -309,7 +309,7 @@ pub fn parse_worldbank_export_json(bytes: &[u8]) -> Result<Vec<WorldBankPoint>> 
     rows.iter().map(parse_export_json_row).collect()
 }
 
-fn validate_points(points: &[WorldBankPoint]) -> Result<()> {
+pub(crate) fn validate_points(points: &[WorldBankPoint]) -> Result<()> {
     for point in points {
         if unit_for_indicator(&point.indicator).is_none() {
             bail!("invalid World Bank indicator");
@@ -327,7 +327,7 @@ fn validate_points(points: &[WorldBankPoint]) -> Result<()> {
     Ok(())
 }
 
-async fn load_in_scope_iso3(conn: &mut PgConnection) -> Result<HashMap<String, String>> {
+pub(crate) async fn load_in_scope_iso3(conn: &mut PgConnection) -> Result<HashMap<String, String>> {
     let scope_rows: Vec<(String, String)> =
         sqlx::query_as("SELECT code::text, iso3 FROM geo_countries WHERE in_scope")
             .fetch_all(&mut *conn)
@@ -338,7 +338,7 @@ async fn load_in_scope_iso3(conn: &mut PgConnection) -> Result<HashMap<String, S
         .collect())
 }
 
-fn map_points_to_scope(
+pub(crate) fn map_points_to_scope(
     points: &[WorldBankPoint],
     scope: &HashMap<String, String>,
 ) -> BTreeMap<(String, i16, String), (f64, &'static str)> {
@@ -359,8 +359,31 @@ fn map_points_to_scope(
     mapped
 }
 
-async fn sync_worldbank_points(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_worldbank_points(
     pool: &PgPool,
+    points: &[WorldBankPoint],
+    file_sha256: Option<&str>,
+    changed_indicators: &[&str],
+) -> Result<RunStats> {
+    sync_country_bandwidth_points(
+        pool,
+        SOURCE,
+        DATASET_NAME,
+        DATE_RANGE,
+        points,
+        file_sha256,
+        changed_indicators,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_country_bandwidth_points(
+    pool: &PgPool,
+    source_key: &str,
+    dataset_name: &str,
+    dataset_version: &str,
     points: &[WorldBankPoint],
     file_sha256: Option<&str>,
     changed_indicators: &[&str],
@@ -400,7 +423,7 @@ async fn sync_worldbank_points(
              )
          ) + interval '1 microsecond'",
     )
-    .bind(SOURCE)
+    .bind(source_key)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -418,7 +441,7 @@ async fn sync_worldbank_points(
                  active = true,
                  updated_at = now()",
         )
-        .bind(SOURCE)
+        .bind(source_key)
         .bind(country_code)
         .bind(*year)
         .bind(indicator)
@@ -441,7 +464,7 @@ async fn sync_worldbank_points(
            AND fetched_at < $2
            AND indicator = ANY($3::text[])",
     )
-    .bind(SOURCE)
+    .bind(source_key)
     .bind(run_started_at)
     .bind(&indicator_filter)
     .execute(&mut *tx)
@@ -454,7 +477,7 @@ async fn sync_worldbank_points(
             "SELECT count(*) FROM network_country_bandwidth
              WHERE source_key = $1 AND indicator = $2 AND active",
         )
-        .bind(SOURCE)
+        .bind(source_key)
         .bind(indicator)
         .fetch_one(&mut *tx)
         .await?;
@@ -467,9 +490,9 @@ async fn sync_worldbank_points(
               file_sha256, record_counts, status, started_at, finished_at)
          VALUES ($1, 'PERFORMANCE', $2, $3, $4, $5, 'SUCCEEDED', $6, $6)",
     )
-    .bind(SOURCE)
-    .bind(DATASET_NAME)
-    .bind(DATE_RANGE)
+    .bind(source_key)
+    .bind(dataset_name)
+    .bind(dataset_version)
     .bind(file_sha256)
     .bind(Value::Object(counts))
     .bind(run_started_at)
@@ -506,9 +529,31 @@ pub async fn import_worldbank_export(
             ..Default::default()
         });
     }
+    if !http_cache::source_gate_open(pool, SOURCE).await? {
+        bail!("source gate blocked: {SOURCE}");
+    }
+    let min_year = points
+        .iter()
+        .map(|point| point.year)
+        .min()
+        .ok_or_else(|| anyhow!("World Bank export has no points"))?;
+    let max_year = points
+        .iter()
+        .map(|point| point.year)
+        .max()
+        .ok_or_else(|| anyhow!("World Bank export has no points"))?;
+    let dataset_version = format!("{min_year}:{max_year}");
     let file_sha256 = http_cache::sha256_hex(bytes);
-    let stats =
-        run_worldbank_bandwidth_with_points(pool, &points, Some(file_sha256.as_str())).await?;
+    let stats = sync_country_bandwidth_points(
+        pool,
+        SOURCE,
+        DATASET_NAME,
+        &dataset_version,
+        &points,
+        Some(file_sha256.as_str()),
+        &INDICATORS,
+    )
+    .await?;
     Ok(ImportSummary {
         accepted: usize::try_from(stats.changed.max(0)).unwrap_or(0),
         ..Default::default()

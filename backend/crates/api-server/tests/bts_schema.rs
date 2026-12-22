@@ -397,7 +397,7 @@ async fn schema_version_is_current(pool: PgPool) {
         "migration 0063 must be applied, got {applied:?}"
     );
     assert_eq!(
-        EXPECTED_SCHEMA_VERSION, 68,
+        EXPECTED_SCHEMA_VERSION, 69,
         "the binary must require the latest schema migration"
     );
 }
