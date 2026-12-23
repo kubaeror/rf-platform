@@ -250,7 +250,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(39)
+    await expect(sourceRows).toHaveCount(40)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -269,6 +269,7 @@ test.describe('network cities and infrastructure', () => {
       'EMODNET_HA',
       'WIKIDATA',
       'WORLD_BANK_BANDWIDTH',
+      'ITU_DATAHUB_BANDWIDTH',
       'MLAB_NDT',
       'OOKLA_OPEN',
     ]) {
@@ -1332,7 +1333,7 @@ test.describe('network outages and traffic tab', () => {
         data_available: boolean
       }>
     }
-    expect(sourceBody.sources).toHaveLength(39)
+    expect(sourceBody.sources).toHaveLength(40)
     expect(
       sourceBody.sources.filter((source) =>
         ['ARCEP_COVERAGE', 'OFCOM_CONNECTED_NATIONS', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE'].includes(source.key),
@@ -1594,7 +1595,7 @@ test.describe('network outages and traffic tab', () => {
       .poll(() => searchParam(page, 'tab'))
       .toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(39)
+    await expect(sourceRows).toHaveCount(40)
     await expect(
       sourceRows.filter({ hasText: 'PCH_IXP_DIRECTORY' }),
     ).toContainText('Aktywne')
@@ -1872,7 +1873,7 @@ test.describe('network country coverage tab', () => {
     await page.getByRole('tab', { name: 'Źródła', exact: true }).click()
     await expect.poll(() => searchParam(page, 'tab')).toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(39)
+    await expect(sourceRows).toHaveCount(40)
     const agcomRow = sourceRows.filter({ hasText: 'IT_AGCOM_COVERAGE' })
     await expect(agcomRow).toContainText('Wyłączone')
     await expect(agcomRow).toContainText('Brak danych')
