@@ -895,11 +895,11 @@ test.describe('network cities and infrastructure', () => {
     const declaredNote =
       'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
     const countryNote =
-      'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
+      'Międzynarodowa przepustowość internetowa kraju (ITU DataHub / archiwum World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
     const measuredNote =
       'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.'
     const attributionNote =
-      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
+      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU DataHub (CC BY-NC-SA 3.0 IGO) i archiwum World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
     await expect(page.getByText(declaredNote, { exact: true })).toBeVisible()
     await expect(page.getByText(countryNote, { exact: true })).toBeVisible()
     await expect(page.getByText(measuredNote, { exact: true })).toBeVisible()
@@ -915,6 +915,9 @@ test.describe('network cities and infrastructure', () => {
       'href',
       'https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets',
     )
+    await expect(
+      page.getByRole('link', { name: 'Warunki użycia: ITU DataHub' }),
+    ).toHaveAttribute('href', 'https://datahub.itu.int/about/')
     await expect(
       page.getByRole('link', { name: 'Warunki użycia: M-Lab NDT' }),
     ).toHaveAttribute('href', 'https://www.measurementlab.net/data/ndt/')
