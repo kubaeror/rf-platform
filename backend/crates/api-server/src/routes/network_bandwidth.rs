@@ -23,7 +23,8 @@ use super::network_routes::{parse_country, reject_as_of};
 const MIN_YEAR: i16 = 2000;
 const MAX_YEAR: i16 = 2100;
 const NETWORK_KIND_VALUES: &str = "FIXED, MOBILE, ALL";
-const SOURCE_VALUES: &str = "PEERINGDB, WORLD_BANK_BANDWIDTH, MLAB_NDT, OOKLA_OPEN";
+const SOURCE_VALUES: &str =
+    "PEERINGDB, WORLD_BANK_BANDWIDTH, ITU_DATAHUB_BANDWIDTH, MLAB_NDT, OOKLA_OPEN";
 
 pub fn router() -> Router<AppState> {
     Router::new().route(
@@ -51,6 +52,7 @@ fn parse_source(value: Option<String>) -> Result<Option<String>, ApiError> {
         Some(value) => match value.to_ascii_uppercase().as_str() {
             "PEERINGDB" => Ok(Some("PEERINGDB".to_string())),
             "WORLD_BANK_BANDWIDTH" => Ok(Some("WORLD_BANK_BANDWIDTH".to_string())),
+            "ITU_DATAHUB_BANDWIDTH" => Ok(Some("ITU_DATAHUB_BANDWIDTH".to_string())),
             "MLAB_NDT" => Ok(Some("MLAB_NDT".to_string())),
             "OOKLA_OPEN" => Ok(Some("OOKLA_OPEN".to_string())),
             _ => Err(ApiError::bad_request(format!(

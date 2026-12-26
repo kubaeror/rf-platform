@@ -5147,6 +5147,7 @@ async function handleApi(request, response, url) {
     const bandwidthSources = [
       'PEERINGDB',
       'WORLD_BANK_BANDWIDTH',
+      'ITU_DATAHUB_BANDWIDTH',
       'MLAB_NDT',
       'OOKLA_OPEN',
     ]
@@ -5155,7 +5156,7 @@ async function handleApi(request, response, url) {
         response,
         400,
         'bad_request',
-        'source must be one of PEERINGDB, WORLD_BANK_BANDWIDTH, MLAB_NDT, OOKLA_OPEN',
+        'source must be one of PEERINGDB, WORLD_BANK_BANDWIDTH, ITU_DATAHUB_BANDWIDTH, MLAB_NDT, OOKLA_OPEN',
       )
       return
     }
@@ -5200,7 +5201,9 @@ async function handleApi(request, response, url) {
     )
     const countryAvailable = Boolean(
       base.country_bandwidth_available &&
-        (source === null || source === 'WORLD_BANK_BANDWIDTH'),
+        (source === null ||
+          source === 'WORLD_BANK_BANDWIDTH' ||
+          source === 'ITU_DATAHUB_BANDWIDTH'),
     )
     const measuredAvailable = Boolean(
       base.measured_available &&

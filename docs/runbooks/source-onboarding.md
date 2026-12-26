@@ -91,7 +91,7 @@ selekcjonować ani serializować `consent_reference`.
   (warunki niekomercyjne Eurostat/GISCO, zaakceptowane 2026-12-18,
   `approved`/`enabled`, widoczna atrybucja EuroGeographics), Wave 7 otwarte
   źródła (`OSM`, `EMODNET_HA`, `WIKIDATA`, `WORLD_BANK_BANDWIDTH`, `MLAB_NDT`,
-  `OOKLA_OPEN`, `HELCOM_CABLES`, `PCH_IXP_DIRECTORY`, `OONI`,
+  `OOKLA_OPEN`, `ITU_DATAHUB_BANDWIDTH`, `HELCOM_CABLES`, `PCH_IXP_DIRECTORY`, `OONI`,
   `RTR_BROADBAND_ATLAS`, `ANACOM_COVERAGE`, `WRI_POWER_PLANTS`,
   `ROUTEVIEWS`, `CLOUDFLARE_RADAR`, `ARCEP_COVERAGE`,
   `OFCOM_CONNECTED_NATIONS`, `WRI_AQUEDUCT`, `GLOBAL_SOLAR_ATLAS`,
@@ -112,7 +112,8 @@ selekcjonować ani serializować `consent_reference`.
 - **Wave 7 — nowe kategorie/statusy/licencje.** `source_catalog` ma nowe
   źródła `NETWORK_INFRA` z licencjami **CC BY-NC 4.0** (`CLOUDFLARE_RADAR`),
   **CC BY-NC-SA 3.0/4.0** (`PCH_IXP_DIRECTORY` — dane API 3.0/strona 4.0,
-  `OONI`, `OOKLA_OPEN`), **CC BY 3.0 AT** (`RTR_BROADBAND_ATLAS`, nie
+  `OONI`, `OOKLA_OPEN`, `ITU_DATAHUB_BANDWIDTH` — ITU DataHub 3.0 IGO,
+  wyłącznie niekomercyjnie/badawczo), **CC BY 3.0 AT** (`RTR_BROADBAND_ATLAS`, nie
   cc-by-sa/4.0), **CC BY 4.0** (`ANACOM_COVERAGE`, `WRI_*`, `GLOBAL_*_ATLAS`,
   `ROUTEVIEWS`, `WORLD_BANK_BANDWIDTH`, `MLAB_NDT` CC0, `HELCOM_CABLES`
   CC-BY), **Licence Ouverte** (`ARCEP_COVERAGE`, `EDF_DC_BENCHMARKS`),
@@ -130,7 +131,7 @@ selekcjonować ani serializować `consent_reference`.
   przywróconych, nie scrapinguj i nie omijaj ToS/rejestracji; statusy i
   outreach: [`network-source-outreach.md`](network-source-outreach.md).
 - **Nowe workery/CLI Wave 7:** `osm-network-routes`, `emodnet-ha-cables`,
-  `worldbank-bandwidth`, `cloudflare-radar` (token tylko env/Coolify
+  `cloudflare-radar` (token tylko env/Coolify
   `CLOUDFLARE_RADAR_API_TOKEN`; brak tokena = zero HTTP), DB-only
   `network-history-snapshot` (bez HTTP/cache, `HISTORY_RETENTION_DAYS` 730)
   oraz offline CLI `network-route-import`, `network-bandwidth-import`,
@@ -244,9 +245,8 @@ selekcjonować ani serializować `consent_reference`.
       `scripts/tests/check-worker-cache-policy.sh` (`--self-test` i pełny
       skan). Bez nowej migracji cache — reuse `0021_fetch_runtime.sql`.
       Dotyczy to też workerów Wave 7 (`osm-network-routes`,
-      `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`);
-      offline CLI (`network-*`) i DB-only `network-history-snapshot` to jawne
-      wyjątki allowlisty. Dla nowych źródeł sieciowych używaj wspólnego
+      `emodnet-ha-cables`, `cloudflare-radar`); offline CLI (`network-*`) i
+      DB-only `network-history-snapshot` to jawne wyjątki allowlisty. Dla nowych źródeł sieciowych używaj wspólnego
       gate'u `network_sources` (kolejność: Missing → Pending → Disabled →
       Pending consent → Approved) zamiast własnej kopii.
 - [ ] Dodaj migrację schematu, seed `source_catalog` (`enabled = false`,

@@ -103,6 +103,7 @@ async fn bandwidth_requires_auth_rejects_as_of_and_validates_filters(pool: PgPoo
         if uri.contains("source") {
             assert!(message.contains("PEERINGDB"), "{message}");
             assert!(message.contains("WORLD_BANK_BANDWIDTH"), "{message}");
+            assert!(message.contains("ITU_DATAHUB_BANDWIDTH"), "{message}");
             assert!(message.contains("MLAB_NDT"), "{message}");
             assert!(message.contains("OOKLA_OPEN"), "{message}");
         }
@@ -226,6 +227,7 @@ async fn bandwidth_sections_totals_ordering_and_limit(pool: PgPool) {
         vec![
             "PEERINGDB",
             "WORLD_BANK_BANDWIDTH",
+            "ITU_DATAHUB_BANDWIDTH",
             "MLAB_NDT",
             "OOKLA_OPEN"
         ]
@@ -233,6 +235,7 @@ async fn bandwidth_sections_totals_ordering_and_limit(pool: PgPool) {
     assert_eq!(freshness_keys, source_keys);
     assert_eq!(by_source(&body, "PEERINGDB")["records"], 1);
     assert_eq!(by_source(&body, "WORLD_BANK_BANDWIDTH")["records"], 6);
+    assert_eq!(by_source(&body, "ITU_DATAHUB_BANDWIDTH")["records"], 4);
     assert_eq!(by_source(&body, "MLAB_NDT")["records"], 2);
     assert_eq!(by_source(&body, "OOKLA_OPEN")["records"], 2);
     for key in source_keys {
@@ -240,6 +243,7 @@ async fn bandwidth_sections_totals_ordering_and_limit(pool: PgPool) {
         assert_eq!(freshness(&body, key)["data_available"], true, "{key}");
     }
     assert_eq!(freshness(&body, "WORLD_BANK_BANDWIDTH")["record_count"], 6);
+    assert_eq!(freshness(&body, "ITU_DATAHUB_BANDWIDTH")["record_count"], 4);
     assert_eq!(freshness(&body, "MLAB_NDT")["record_count"], 2);
     assert_eq!(freshness(&body, "OOKLA_OPEN")["record_count"], 2);
 
@@ -407,6 +411,36 @@ async fn bandwidth_filters_and_source_narrowing(pool: PgPool) {
     );
     assert_eq!(by_source(&world_bank, "WORLD_BANK_BANDWIDTH")["records"], 6);
 
+    let itu = get_json(
+        &app,
+        &format!("{BANDWIDTH}?source=itu_datahub_bandwidth"),
+        &jar,
+        IP,
+    )
+    .await;
+    assert_eq!(itu["gated"], false);
+    assert_eq!(itu["declared_ixp_available"], false);
+    assert_eq!(itu["country_bandwidth_available"], true);
+    assert_eq!(itu["measured_available"], false);
+    let itu_bw = itu["country_bandwidth"].as_array().expect("bw");
+    assert_eq!(itu_bw.len(), 4);
+    assert!(itu_bw.iter().all(|row| row["year"] == 2022));
+    assert!(
+        itu_bw
+            .iter()
+            .all(|row| row["source_key"] == "ITU_DATAHUB_BANDWIDTH")
+    );
+    assert_eq!(
+        itu["by_source"]
+            .as_array()
+            .expect("by_source")
+            .iter()
+            .map(|row| row["source_key"].as_str().expect("key"))
+            .collect::<Vec<_>>(),
+        vec!["ITU_DATAHUB_BANDWIDTH"]
+    );
+    assert_eq!(by_source(&itu, "ITU_DATAHUB_BANDWIDTH")["records"], 4);
+
     let mlab = get_json(&app, &format!("{BANDWIDTH}?source=MLAB_NDT"), &jar, IP).await;
     assert_eq!(mlab["gated"], false);
     assert_eq!(mlab["declared_ixp_available"], false);
@@ -466,6 +500,7 @@ async fn bandwidth_filters_and_source_narrowing(pool: PgPool) {
     assert_no_forbidden_keys(&sources);
     for (key, expected) in [
         ("WORLD_BANK_BANDWIDTH", 6),
+        ("ITU_DATAHUB_BANDWIDTH", 4),
         ("MLAB_NDT", 2),
         ("OOKLA_OPEN", 2),
     ] {

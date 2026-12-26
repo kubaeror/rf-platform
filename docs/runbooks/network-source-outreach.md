@@ -34,7 +34,7 @@ W migracji `0063` dodano **39 nowych seedów** `NETWORK_INFRA`
   `CLOUD_CDN_POPS`, `ITU_SNS`, `FACILITY_ENERGY_PUBLIC`.
 
 Poza 39 przywróconymi seedami migracja `0063` dodaje **16 nowych
-`approved+enabled`** źródeł (`WORLD_BANK_BANDWIDTH`, `MLAB_NDT`, `OOKLA_OPEN`,
+`approved+enabled`** źródeł (`WORLD_BANK_BANDWIDTH`, `ITU_DATAHUB_BANDWIDTH`, `MLAB_NDT`, `OOKLA_OPEN`,
 `HELCOM_CABLES`, `PCH_IXP_DIRECTORY`, `OONI`, `RTR_BROADBAND_ATLAS`,
 `ANACOM_COVERAGE`, `WRI_POWER_PLANTS`, `CLOUDFLARE_RADAR`, `ROUTEVIEWS`,
 `ARCEP_COVERAGE`, `OFCOM_CONNECTED_NATIONS`, `WRI_AQUEDUCT`,
@@ -163,7 +163,9 @@ runbookach domenowych: `OSM` (ODbL, `osm-network-routes`), `EMODNET_HA` (CC BY
 4.0, `emodnet-ha-cables`), `WIKIDATA` (CC0), `WORLD_BANK_BANDWIDTH` (CC BY
 4.0, `worldbank-bandwidth`), `MLAB_NDT`/`OOKLA_OPEN` (CC0 1.0 / CC BY-NC-SA
 4.0, offline CLI), `HELCOM_CABLES` (CC-BY, Baltic), `PCH_IXP_DIRECTORY` (CC
-BY-NC-SA 3.0 dane / 4.0 strona, offline CLI), **`OONI`** (CC BY-NC-SA 4.0,
+BY-NC-SA 3.0 dane / 4.0 strona, offline CLI), **`ITU_DATAHUB_BANDWIDTH`**
+(CC BY-NC-SA 3.0 IGO, ITU DataHub serie 242/451, niekomercyjnie/badawczo,
+offline CLI; worker `worldbank-bandwidth` wycofany w 0069), **`OONI`** (CC BY-NC-SA 4.0,
 zagregowany `ANOMALY_INDEX`, `network-ooni-import`), `RTR_BROADBAND_ATLAS`
 (CC BY 3.0 AT), `ANACOM_COVERAGE` (CC BY 4.0), `WRI_POWER_PLANTS` (CC BY 4.0,
 v1.3.0 2021), `ROUTEVIEWS` (CC BY 4.0, `network-routing-import`),

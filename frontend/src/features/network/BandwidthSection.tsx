@@ -361,7 +361,9 @@ export function BandwidthSection() {
   )
   const countryAvailable = Boolean(
     data?.country_bandwidth_available &&
-      (sourceScope === null || sourceScope === 'WORLD_BANK_BANDWIDTH'),
+      (sourceScope === null ||
+        sourceScope === 'WORLD_BANK_BANDWIDTH' ||
+        sourceScope === 'ITU_DATAHUB_BANDWIDTH'),
   )
   const measuredAvailable = Boolean(
     data?.measured_available &&

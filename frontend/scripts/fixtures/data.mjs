@@ -3857,6 +3857,23 @@ export const networkSources = [
     data_available: true,
   },
   {
+    key: 'ITU_DATAHUB_BANDWIDTH',
+    name: 'ITU DataHub bandwidth indicators',
+    category: 'NETWORK_INFRA',
+    license: 'CC BY-NC-SA 3.0 IGO (ITU DataHub; non-commercial research, attribution and share-alike)',
+    attribution:
+      'International Telecommunication Union, ITU DataHub, https://datahub.itu.int/ (CC BY-NC-SA 3.0 IGO)',
+    terms_url: 'https://datahub.itu.int/about/',
+    enabled: true,
+    license_status: 'approved',
+    consent_required: false,
+    data_freshness: 'YEARLY',
+    last_success_at: '2026-12-01T03:00:00Z',
+    stale: false,
+    record_count: 0,
+    data_available: true,
+  },
+  {
     key: 'MLAB_NDT',
     name: 'M-Lab NDT',
     category: 'NETWORK_INFRA',
@@ -5204,12 +5221,14 @@ export const networkBandwidthAnalytics = {
   by_source: [
     { source_key: 'PEERINGDB', records: 1, data_available: true },
     { source_key: 'WORLD_BANK_BANDWIDTH', records: 2, data_available: true },
+    { source_key: 'ITU_DATAHUB_BANDWIDTH', records: 0, data_available: true },
     { source_key: 'MLAB_NDT', records: 1, data_available: true },
     { source_key: 'OOKLA_OPEN', records: 1, data_available: true },
   ],
   freshness: [
     networkSourceByKey('PEERINGDB'),
     networkSourceByKey('WORLD_BANK_BANDWIDTH'),
+    networkSourceByKey('ITU_DATAHUB_BANDWIDTH'),
     networkSourceByKey('MLAB_NDT'),
     networkSourceByKey('OOKLA_OPEN'),
   ],

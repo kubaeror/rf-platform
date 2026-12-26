@@ -271,7 +271,7 @@ describe('Wave 7 network route and bandwidth helpers', () => {
       'Warstwa łączności działa w zakresie niekomercyjnym/badawczym; źródła restrykcyjne nie są używane w rdzeniu, a przywrócone źródła badawcze pozostają pending/disabled lub approved+disabled bez danych w repo.',
     )
     expect(BANDWIDTH_ATTRIBUTION).toBe(
-      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)',
+      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU DataHub (CC BY-NC-SA 3.0 IGO) i archiwum World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)',
     )
     expect(DECLARED_IXP_METRIC_NOTE).toBe(
       'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.',
@@ -281,7 +281,7 @@ describe('Wave 7 network route and bandwidth helpers', () => {
     expect(NETWORK_FILTER_SCOPE_NOTE).toContain('operatora')
     expect(NETWORK_FILTER_SCOPE_NOTE).toContain('IXP')
     expect(COUNTRY_BANDWIDTH_METRIC_NOTE).toBe(
-      'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.',
+      'Międzynarodowa przepustowość internetowa kraju (ITU DataHub / archiwum World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.',
     )
     expect(MEASURED_PERF_METRIC_NOTE).toBe(
       'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.',
@@ -754,10 +754,11 @@ describe('Wave 7 country coverage constants and helpers', () => {
       'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.',
     )
     expect(HISTORY_ATTRIBUTION).toBe(
-      'Źródła historii: PeeringDB (AUP, użycie badawcze/niekomercyjne), RouteViews (CC BY 4.0), World Bank/ITU (CC BY 4.0), ARCEP (Licence Ouverte), Ofcom (OGL v3.0) — tylko zatwierdzone źródła.',
+      'Źródła historii: PeeringDB (AUP, użycie badawcze/niekomercyjne), RouteViews (CC BY 4.0), ITU DataHub (CC BY-NC-SA 3.0 IGO), World Bank Open Data / ITU (CC BY 4.0), ARCEP (Licence Ouverte), Ofcom (OGL v3.0) — tylko zatwierdzone źródła.',
     )
     expect(HISTORY_ATTRIBUTION).toContain('PeeringDB')
     expect(HISTORY_ATTRIBUTION).toContain('RouteViews')
+    expect(HISTORY_ATTRIBUTION).toContain('ITU DataHub')
     expect(HISTORY_ATTRIBUTION).toContain('World Bank')
     expect(HISTORY_ATTRIBUTION).toContain('ARCEP')
     expect(HISTORY_ATTRIBUTION).toContain('Ofcom')
@@ -1121,6 +1122,7 @@ describe('Wave 7 bandwidth source keys', () => {
   it('labels the finalized PCH IXP Directory source key without unknown fallback', () => {
     expect(BANDWIDTH_SOURCE_LABELS.PCH_IXP_DIRECTORY).toBe('PCH IXP Directory')
     expect(bandwidthSourceLabel('PCH_IXP_DIRECTORY')).toBe('PCH IXP Directory')
+    expect(bandwidthSourceLabel('ITU_DATAHUB_BANDWIDTH')).toBe('ITU DataHub')
     expect(bandwidthSourceLabel('PEERINGDB')).toBe('PeeringDB')
     expect(bandwidthSourceLabel('PCH_IXP_DIRECTORY')).not.toContain('Nieznana')
   })

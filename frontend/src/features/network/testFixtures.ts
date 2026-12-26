@@ -151,6 +151,16 @@ export const WORLD_BANK_SOURCE = makeNetworkSource({
   record_count: 80,
 })
 
+export const ITU_DATAHUB_SOURCE = makeNetworkSource({
+  key: 'ITU_DATAHUB_BANDWIDTH',
+  name: 'ITU DataHub bandwidth indicators',
+  license: 'CC BY-NC-SA 3.0 IGO',
+  attribution: 'International Telecommunication Union, ITU DataHub, https://datahub.itu.int/ (CC BY-NC-SA 3.0 IGO)',
+  terms_url: 'https://datahub.itu.int/about/',
+  data_freshness: 'YEARLY',
+  record_count: 120,
+})
+
 export const MLAB_SOURCE = makeNetworkSource({
   key: 'MLAB_NDT',
   name: 'M-Lab NDT',
@@ -779,12 +789,14 @@ export function makeBandwidthAnalytics(
     by_source: [
       { source_key: 'PEERINGDB', records: 2, data_available: true },
       { source_key: 'WORLD_BANK_BANDWIDTH', records: 80, data_available: true },
+      { source_key: 'ITU_DATAHUB_BANDWIDTH', records: 120, data_available: true },
       { source_key: 'MLAB_NDT', records: 50, data_available: true },
       { source_key: 'OOKLA_OPEN', records: 30, data_available: true },
     ],
     freshness: [
       PEERINGDB_SOURCE,
       WORLD_BANK_SOURCE,
+      ITU_DATAHUB_SOURCE,
       MLAB_SOURCE,
       OOKLA_SOURCE,
     ],

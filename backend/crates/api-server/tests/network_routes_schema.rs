@@ -128,6 +128,7 @@ const APPROVED_ENABLED_W7: &[&str] = &[
     "EMODNET_HA",
     "WIKIDATA",
     "WORLD_BANK_BANDWIDTH",
+    "ITU_DATAHUB_BANDWIDTH",
     "MLAB_NDT",
     "OOKLA_OPEN",
     "HELCOM_CABLES",
@@ -518,8 +519,8 @@ async fn source_seeds_cover_open_pending_and_restored_research_catalogs(pool: Pg
             .await
             .expect("count NETWORK_INFRA sources");
     assert_eq!(
-        all_network, 66,
-        "NETWORK_INFRA source catalog must match migration 0063"
+        all_network, 67,
+        "NETWORK_INFRA source catalog must match migrations 0063/0069"
     );
 
     let invalid_approved: i64 = sqlx::query_scalar(
@@ -592,8 +593,19 @@ async fn source_metadata_freshness_and_existing_updates_match_contract(pool: PgP
             "YEARLY",
             true,
             false,
-            3600,
-            24,
+            31536000,
+            1,
+            31536000,
+            "HIGH",
+        ),
+        (
+            "ITU_DATAHUB_BANDWIDTH",
+            "approved",
+            "YEARLY",
+            true,
+            false,
+            31536000,
+            1,
             31536000,
             "HIGH",
         ),
@@ -936,6 +948,7 @@ async fn source_metadata_freshness_and_existing_updates_match_contract(pool: PgP
         ("WIKIDATA", "WEEKLY"),
         ("OPEN_FIBRE_DATA", "UNKNOWN"),
         ("WORLD_BANK_BANDWIDTH", "YEARLY"),
+        ("ITU_DATAHUB_BANDWIDTH", "YEARLY"),
         ("MLAB_NDT", "WEEKLY"),
         ("OOKLA_OPEN", "QUARTERLY"),
         ("HELCOM_CABLES", "YEARLY"),
@@ -1107,7 +1120,7 @@ async fn worker_catalog_seeds_match_contract(pool: PgPool) {
     assert_eq!(wb.8.as_deref(), Some("https://api.worldbank.org/v2"));
     assert_eq!(wb.9, "604800s");
     assert_eq!(wb.10, 75);
-    assert!(wb.11 && wb.12 && !wb.13);
+    assert!(!wb.11 && wb.12 && !wb.13);
     assert_eq!(wb.15, Some(3650));
 
     let radar = by_worker("cloudflare-radar");
@@ -1144,7 +1157,7 @@ async fn worker_catalog_seeds_match_contract(pool: PgPool) {
         .chain(RESTORED_PENDING_DISABLED.iter())
         .chain(RESTORED_PENDING_CONSENT.iter())
         .chain(PENDING_W7.iter())
-        .chain(["MLAB_NDT", "OOKLA_OPEN"].iter())
+        .chain(["MLAB_NDT", "OOKLA_OPEN", "ITU_DATAHUB_BANDWIDTH"].iter())
     {
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM worker_catalog WHERE source_key = $1")

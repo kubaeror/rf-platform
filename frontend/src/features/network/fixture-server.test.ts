@@ -245,7 +245,7 @@ describe('fixture server logical routing endpoints', () => {
     const response = await fixtureGet(port, '/api/infra/v1/network/sources')
     expect(response.status).toBe(200)
     const sources = response.body.sources as Array<Record<string, unknown>>
-    expect(sources).toHaveLength(39)
+    expect(sources).toHaveLength(40)
     for (const [key, recordCount] of [
       ['ARCEP_COVERAGE', 11],
       ['OFCOM_CONNECTED_NATIONS', 6],
@@ -307,6 +307,17 @@ describe('fixture server logical routing endpoints', () => {
         license_status: 'approved',
         data_available: true,
         record_count: 1,
+      }),
+    )
+    expect(
+      sources.find((source) => source.key === 'ITU_DATAHUB_BANDWIDTH'),
+    ).toEqual(
+      expect.objectContaining({
+        enabled: true,
+        license_status: 'approved',
+        consent_required: false,
+        terms_url: 'https://datahub.itu.int/about/',
+        data_available: true,
       }),
     )
     expect(

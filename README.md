@@ -76,7 +76,7 @@ rf-platform/
 │       ├── worker-http-cache.md # HTTP cache, budget, redaction and exception policy
 │       ├── network-data.md # Europe network sources, import, gates, attribution and RODO
 │       ├── network-routes.md # routes, submarine cables, landing points and HELCOM/OFDS import
-│       ├── network-bandwidth.md # PeeringDB, World Bank/ITU, M-Lab, Ookla and throughput
+│       ├── network-bandwidth.md # PeeringDB, ITU DataHub/World Bank archive, M-Lab, Ookla and throughput
 │       ├── network-routing.md # logical BGP/ASN layer and RouteViews offline import
 │       ├── network-outages.md # Cloudflare Radar, OONI, PCH IXP traffic and outages
 │       ├── network-coverage.md # country coverage packs FR/UK/AT/PT and import
@@ -202,7 +202,8 @@ rf-platform/
     │   ├── 0065_worker_roles.sql
     │   ├── 0066_network_worker_spatial_ref.sql
     │   ├── 0067_api_worker_tables_read_only.sql
-    │   └── 0068_api_partial_writes.sql
+    │   ├── 0068_api_partial_writes.sql
+    │   └── 0069_itu_datahub_and_archive_bandwidth.sql
     └── crates/
         ├── api-server/     # Axum HTTP process
         ├── blob-store/     # manual-import S3 object store
@@ -1287,8 +1288,15 @@ repository. See [`deploy/coolify.md`](deploy/coolify.md).
 
 The schema is applied by the numbered migrations in `backend/migrations/` and
 asserted by `scripts/check-schema.sql` and `scripts/check-constraints.sql`.
-The current schema is migration `0068` (schema 68, `EXPECTED_SCHEMA_VERSION` 68).
-Migration `0068_api_partial_writes.sql` narrows the remaining partial API
+The current schema is migration `0069` (schema 69, `EXPECTED_SCHEMA_VERSION` 69).
+Migration `0069_itu_datahub_and_archive_bandwidth.sql` adds the approved
+`ITU_DATAHUB_BANDWIDTH` source (ITU DataHub series 242/451, CC BY-NC-SA 3.0
+IGO, offline CLI only), retires the legacy live `worldbank-bandwidth` worker
+(`worker_catalog.enabled=false`, API v2 now returns only stale Africa
+Development Indicators without usable ISO3 codes), and keeps
+`WORLD_BANK_BANDWIDTH` as an offline archival source (World Bank DataBank WDI
+Database Archives 2000–2008, CC BY 4.0). Migration
+`0068_api_partial_writes.sql` narrows the remaining partial API
 writes: `source_catalog`/`worker_catalog` allow only `SELECT` plus column-level
 `UPDATE (enabled)`; `live_mesh_nodes`/`mesh_node_positions` are
 `SELECT`/`DELETE` only; `mesh_node_optouts` is `SELECT`/`INSERT`/`UPDATE` without
@@ -1335,8 +1343,9 @@ extensions (`network_import_runs.import_kind`, `alert_events.entity_type`,
 (12 `approved+disabled`, 27 `pending+disabled` — 10 false/17 true) all
 `enabled=false` with no data/workers/imports; `OPENCELLID` stays the single
 0039 approved+enabled cellular context row. `worker_catalog` adds only
-`osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`,
-`cloudflare-radar`, and `network-history-snapshot`. All 22 tables are
+`osm-network-routes`, `emodnet-ha-cables`, `cloudflare-radar`, and
+`network-history-snapshot`; `worldbank-bandwidth` stays in the catalog but is
+disabled by migration 0069 (offline archive import only). All 22 tables are
 owner/CLI/worker-written; no contact/raw/IP/address/postcode/raster-cell
 columns exist. Full details:
 [`deploy/db/README.md`](deploy/db/README.md#network-backbone-routes-routing-outages-coverage-context-history-and-curation-migration-0063)
@@ -1717,7 +1726,7 @@ other service role and PUBLIC are denied.
 | `rf_maint` | `api-server admin backfill-state` and state-history truncation. |
 | `rf_bts_matcher` | DB-only derived `bts-matcher` worker. Reads the raw UKE/OpenCelliD inputs, catalogs, `bts_operator_mnc_aliases` and `bts_match_overrides` (SELECT only), and the PostGIS `spatial_ref_sys` SRID catalog (required by `ST_Transform`/`ST_ClusterDBSCAN`); writes only `bts_sites`, `bts_site_members`, `bts_site_aliases`, `worker_heartbeats`, `worker_runs`, and `source_freshness`. No DML on `network_sites`, `cell_sites`, `bts_operator_mnc_aliases`, `bts_match_overrides`, or `spatial_ref_sys`. |
 | `rf_worker` | Legacy `worker-runtime` apps (RepeaterBook, RadioID, UKE, amateur, aviation, satellite, maritime, space-weather, environment, RIPE Atlas, OpenCelliD). Reads catalogs, writes heartbeat/run/freshness/fetch bookkeeping and the RepeaterBook manual inbox, and has DML only on legacy worker-owned source tables. No API/user/watchdog/BTS/network/regulatory table access and no `TEMP`. |
-| `rf_network_worker` | Wave 6/7 network workers (`geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`). Reads catalogs/reference tables (`geo_countries`, `spatial_ref_sys` for geography distance functions), writes fetch/heartbeat/run bookkeeping and only the network tables owned by those workers, appends `NETWORK_CHANGE` rows to `alert_events`, and may prune the history tables. No legacy/API/user/regulatory table access and no `TEMP`. |
+| `rf_network_worker` | Wave 6/7 network workers (`geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `cloudflare-radar`, `network-history-snapshot`); legacy `worldbank-bandwidth` worker is retired/disabled (offline archive import only). Reads catalogs/reference tables (`geo_countries`, `spatial_ref_sys` for geography distance functions), writes fetch/heartbeat/run bookkeeping and only the network tables owned by those workers, appends `NETWORK_CHANGE` rows to `alert_events`, and may prune the history tables. No legacy/API/user/regulatory table access and no `TEMP`. |
 
 Export the owner URL and nine role passwords, then bootstrap and assert the
 matrix:
@@ -2116,7 +2125,8 @@ never writes the regulatory `stations`/`network_sites` tables.
 | `c13-peeringdb` | `PEERINGDB` | Daily snapshot | Nine official daily snapshots `https://public.peeringdb.com/{fac,ix,org,net,carrier,netfac,netixlan,carrierfac,ixfac}-0.json` (no API key; AUP research/non-commercial, no bulk pass-on) into `network_operators`/`network_facilities`/`network_ixps` and relations, filtered to Europe; allowlisted fields only, no contacts/addresses/IP/raw; offline fallback `PEERINGDB_SNAPSHOT_DIR` (files from `peeringdb-py`); atomic full snapshot with `verify_snapshot_fail_atomic`; cache keys `peeringdb:{object}:0`, one `reserve_budget`/run, `RequestCap` 27. |
 | `osm-network-routes` | `OSM` | 7 days (1 h retry) | Wave 7 routes/landing stations from one Europe-wide Overpass POST (`communication=line`, `telecom=cable_landing_station`); ODbL 1.0, UA `rf-platform-osm-network/0.1`, `RequestCap` 3, POST conditional-cache exception with key `osm-network-routes:overpass:europe:{endpoint_alias}` and body-hash skip; allowlisted tags only (no `contact:*`/phone/email/website/people/raw); unmatched landings only when an active gated city is within 5 km, segments snap airports/cities within 15 km; atomic rollback, soft-delete only `OSM`. |
 | `emodnet-ha-cables` | `EMODNET_HA` | 7 days (1 h retry) | Six EMODnet Human Activities WFS cable layers (`bshcontiscables` DE, `cicacables` ES, `shomcables` FR, `sigcables` FR, `maltacables` MT, `ukfibrecables` UK); CC BY 4.0 with originator per layer, UA `rf-platform-emodnet-cables/0.1`, `count=100`/`startIndex`, `RequestCap` 360, keys `emodnet_ha_cables:{layer}:page:{start_index}`; all six layers fetched before one atomic commit; partial failure preserves prior rows and skips audit/prune; allowlisted fields only, no contacts/notes/raw. |
-| `worldbank-bandwidth` | `WORLD_BANK_BANDWIDTH` | 7 days (1 h retry) | World Bank Indicators API v2 (`IT.NET.BNDW` Mbps and `IT.NET.BNDW.PC` bps/user, 2015–2026, CC BY 4.0 ITU/World Bank); UA, 45 s timeout, 16 MiB body cap, 3 attempts/backoff, keys `worldbank:indicator:IT.NET.BNDW`/`.PC`, one `reserve_budget`/run, `RequestCap` 6; 304/hash skip, mixed 304/200 preserves unchanged indicator, both indicators required, atomic rollback, audit `PERFORMANCE`; offline fallback `network-bandwidth-import`. |
+| `worldbank-bandwidth` | `WORLD_BANK_BANDWIDTH` | retired (offline archive only) | Legacy World Bank Indicators API v2 worker retired by migration 0069: API v2 currently returns only Africa Development Indicators 1960–2012 with empty `countryiso3code`, zero in-scope rows. Historical 2000–2008 data (World Bank DataBank WDI Database Archives, CC BY 4.0) is imported only through offline `network-bandwidth-import`; the app must not run a live poll. |
+| `itu-datahub-bandwidth` | `ITU_DATAHUB_BANDWIDTH` | manual/yearly offline | No worker app: import official ITU DataHub CSV (`codesid=242`; series 242 `International bandwidth usage, in Mbit/s` → `IT.NET.BNDW`/`Mbps`, and 451 per inhabitant → `IT.NET.BNDW.PC`/`bps_per_user`, years 2000–2025, 45 in-scope countries, CC BY-NC-SA 3.0 IGO) with `network-bandwidth-import --source ITU_DATAHUB_BANDWIDTH --format itu-csv --file <export.csv> --dry-run`, then without `--dry-run`. |
 | `cloudflare-radar` | `CLOUDFLARE_RADAR` | Daily (1 h retry) | Cloudflare Radar `annotations/outages`, `quality/iqi/summary`, `http/timeseries` (7d, CC BY-NC 4.0, non-commercial sample of the Cloudflare network); token only from env `CLOUDFLARE_RADAR_API_TOKEN` (Coolify secret); missing token ⇒ zero HTTP, zero writes, and a `SKIPPED` heartbeat/run; keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, one `reserve_budget`/run, `RequestCap` 9, conditional GET/304, bearer via shared `http_cache` helper, no token/body in `fetch_cache`/logs. |
 | `network-history-snapshot` | — (DB-only, `source_key=NULL`) | Daily | Wave 7 history: snapshots/diffs (9 entity types), 13 trend metrics, watchlist alerts `NETWORK_CHANGE` via existing dispatcher, retention `HISTORY_RETENTION_DAYS` default 730; no HTTP/fetch_cache/budget, no `source_freshness` or `network_import_runs` writes, reports via `worker_heartbeats`/`worker_runs`; explicit allowlist exception. |
 | `bts-matcher` | `BTS_MATCH` | 1 hour | DB-only derived BTS canonical layer. Reads UKE `network_sites` (`site_category='BTS'`), active OpenCelliD `cell_sites`, the active admin `bts_operator_mnc_aliases` map, and the active admin `bts_match_overrides` review decisions, matches by operator/technology/distance, and rebuilds `bts_sites`/`bts_site_members` while maintaining `bts_site_aliases` in one transaction. A `MATCH` override pins a cell to a chosen UKE site (`match_method='manual_override'`); `LEAVE_CELL_ONLY` keeps it OpenCelliD-only; a missing target is skipped. Writes only the derived tables plus its own `worker_heartbeats`/`worker_runs`/`source_freshness`; never writes the raw UKE/OpenCelliD rows, the operator alias map, or the overrides. No HTTP, no `OPENCELLID_API_KEY`, no secrets. |
@@ -2166,7 +2176,7 @@ In Coolify, deploy one Docker-image application per `WORKER_SOURCE` with the
 shared `S3_*` environment and the role-appropriate `DATABASE_URL`: legacy
 workers use `rf_worker`; network workers (`geonames-cities-europe`,
 `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`,
-`worldbank-bandwidth`, `cloudflare-radar`, `network-history-snapshot`) use
+`cloudflare-radar`, `network-history-snapshot`) use
 `rf_network_worker`; `rf-bts-matcher` keeps `rf_bts_matcher`; live workers
 keep `rf_live`. No source API key or secret is needed for the key-free
 workers. Set `ports_exposes=8080` (unused), no
@@ -2467,7 +2477,7 @@ supported for history data; use from and to` i wymagają jawnego `from`/`to`
 | `GET` | `/api/infra/v1/network/landings` | Punkty lądowania; `scope=EUROPE` (domyślnie)/`EXTERNAL`/`ALL`; `external_country` tylko EXTERNAL/ALL, `city_id` tylko EUROPE; filtry `country`, `status`, `source`, `bbox`, `q`; `scope`, `external_country_code/name`, `location_precision`, `lat/lon` wyłącznie z `location` (null gdy brak). |
 | `GET` | `/api/infra/v1/network/cities/{id}/connectivity` | Bezpośrednie aktywne gated segmenty miasta/landingów (limit 200, `is_approximate`, sort `route_name,route_id,segment_id`); `404` dla miasta brakującego/nieaktywnego/zgated. |
 | `GET` | `/api/v1/analytics/network/backbone` | Analityka backbone (`country`, `route_type`, `status`): `totals`, `known_length_km` (null gdy brak), `by_country` (top 50), `by_status`, `by_type`, `top_owners` (top 20), `by_source`, `freshness`; `gated=true` gdy żadne źródło backbone nie jest approved+enabled (zbiór z `source_key` tras/landingów/segmentów/relacji + scaffoldowe `OSM`/`EMODNET_HA`/`WIKIDATA`/`OPEN_FIBRE_DATA`); brak pól capacity/latency i bez sumowania niepełnej pojemności. |
-| `GET` | `/api/v1/analytics/network/bandwidth` | Trzy niezależne sekcje (`country`, `city_id`, `source`, `network_kind`, `year`, `limit` 1–200): deklarowana pojemność IXP (PeeringDB), krajowa przepustowość ITU/World Bank (`IT.NET.BNDW` Mbps, `IT.NET.BNDW.PC` bps/user, najnowszy rok), zmierzona wydajność M-Lab/Ookla (`sample_count >= 100`). Flagi `*_available`, `by_source`, `freshness`; brak mieszania/sumowania/uzupełniania; `source` zawęża tylko swoją sekcję. |
+| `GET` | `/api/v1/analytics/network/bandwidth` | Trzy niezależne sekcje (`country`, `city_id`, `source`, `network_kind`, `year`, `limit` 1–200): deklarowana pojemność IXP (PeeringDB), krajowa przepustowość ITU DataHub / archiwum World Bank (`IT.NET.BNDW` Mbps, `IT.NET.BNDW.PC` bps/użytkownika, najnowszy rok; przy remisie roku preferowany ITU DataHub), zmierzona wydajność M-Lab/Ookla (`sample_count >= 100`). Flagi `*_available`, `by_source`, `freshness`; brak mieszania/sumowania/uzupełniania; `source` zawęża tylko swoją sekcję. |
 | `GET` | `/api/infra/v1/network/asns` | Logiczne ASN (`country`, `q`, `has_ixp`, `has_prefix`, `relationship`, `limit`, `offset`): `id,asn,name,country_code,operator_id,operator_name,ixp_count,city_count,prefix_count_v4/v6,prefix_count_invalid_rpki,sources,observed_at` + `logical_notice`. |
 | `GET` | `/api/infra/v1/network/asns/{asn}` | Szczegół ASN: max 100 prefiksów, max 100 krawędzi (bez `as_path`), max 50 obecności IXP (`ix_name,city_name,country_code,location_precision`), `logical_notice`; 400 zły ASN, 404 brak/pending/inactive. |
 | `GET` | `/api/infra/v1/network/prefixes` | Prefiksy (`prefix` CIDR/adres kanoniczowany, `origin_asn`, `country`, `rpki_status`, `limit`, `offset`): `prefix,af,origin_asn,origin_name,country_code,rpki_status,observed_at,source_key`; `rpki_status` domyślnie `UNKNOWN` (brak aktywnego RPKI). |
@@ -2598,8 +2608,12 @@ Zwykły użytkownik dostaje 403/brak dostępu i nie wykonuje zapytań admina.
 # OSM/Overpass routes + EMODnet HA cables (key-free, rf_network_worker, shared S3_*)
 WORKER_SOURCE=osm-network-routes DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" worker-runtime run --once
 WORKER_SOURCE=emodnet-ha-cables DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" worker-runtime run --once
-# World Bank/ITU bandwidth (key-free, rf_network_worker)
-WORKER_SOURCE=worldbank-bandwidth DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" worker-runtime run --once
+# Historical World Bank archive 2000-2008 (offline only; live API retired)
+network-bandwidth-import --source WORLD_BANK_BANDWIDTH --format csv \
+  --file worldbank_archive_2000-2008.csv --dry-run
+# ITU DataHub current/complete series (official export, CC BY-NC-SA 3.0 IGO)
+network-bandwidth-import --source ITU_DATAHUB_BANDWIDTH --format itu-csv \
+  --file itu_datahub_codesid_242.csv --dry-run
 # Cloudflare Radar (token ONLY env/Coolify; missing token = zero HTTP)
 WORKER_SOURCE=cloudflare-radar DATABASE_URL="$RF_NETWORK_WORKER_DATABASE_URL" \
   CLOUDFLARE_RADAR_API_TOKEN="<secret>" worker-runtime run --once
@@ -2612,6 +2626,8 @@ network-route-import --source OSM --format json|geojson|csv-dir \
   --file <path> --dataset-name <name> [--dataset-version <v>] [--dry-run]
 network-bandwidth-import --source WORLD_BANK_BANDWIDTH --format csv|json \
   --file <worldbank.csv> [--dry-run]
+network-bandwidth-import --source ITU_DATAHUB_BANDWIDTH --format itu-csv \
+  --file <itu_datahub_codesid_242.csv> [--dry-run]
 network-performance-import --source MLAB_NDT|OOKLA_OPEN --format csv|json \
   --file <agg.csv|json> --dataset-name <name> [--dry-run]
 network-routing-import --source ROUTEVIEWS|RIPE_RIS|RIPESTAT --format csv|json \
@@ -2629,10 +2645,10 @@ network-facility-context-import --kind energy|water-risk|solar|wind|grid|power-p
 ```
 
 Wszystkie workery HTTP (w tym `osm-network-routes` POST z jawnym wyjątkiem
-cache i `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`) używają
+cache i `emodnet-ha-cables`, `cloudflare-radar`) używają
 `fetch-runtime`/`http_cache`: stabilne zredagowane `request_key`, conditional
 GET/304 (poza POST OSM) lub hash skip, jedno `reserve_budget`/run + jawny
-`RequestCap` (`OSM` 3, `EMODNET_HA` 360, `WORLD_BANK_BANDWIDTH` 6,
+`RequestCap` (`OSM` 3, `EMODNET_HA` 360, `WORLD_BANK_BANDWIDTH` 6 legacy,
 `CLOUDFLARE_RADAR` 9), `record_success`/`record_not_modified`/`record_error`
 na każdej ścieżce, brak body/sekretów/tokenów w `fetch_cache`/logach/błędach,
 `fetch_cache.expires_at` nieużywane. Offline CLI i DB-only
@@ -2656,7 +2672,8 @@ UI/eksportach; pełne warunki i linki w tabeli poniżej oraz w runbookach:
 | `EMODNET_HA` (kable + istniejące warstwy morskie) | **CC BY 4.0** — `This data was downloaded from the EMODnet Portal (https://emodnet.ec.europa.eu/en/). Data originator per layer (EMODnet Human Activities).`; weryfikacja metadanych per warstwa. |
 | `WIKIDATA` | **CC0 1.0** — `Wikidata (https://www.wikidata.org/)`; tylko metadane, bez osób/kontaktów. |
 | `HELCOM_CABLES` | **CC-BY** — `HELCOM HOLAS 3 Dataset (2023) — Submarine cables HOLAS 3, HELCOM MADS`; `https://helcom.fi/baltic-sea-trends/data/data-policy/`; wyłącznie Baltic Sea 2016–2021, rekord `9026b43c-7da8-4a8f-8854-4a4dba50fb12`, offline CLI. |
-| `WORLD_BANK_BANDWIDTH` | **CC BY 4.0** — `International Telecommunication Union (ITU) via World Bank Open Data (CC BY 4.0)`; `https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets`. |
+| `WORLD_BANK_BANDWIDTH` | **CC BY 4.0** — `International Telecommunication Union (ITU) via World Bank Open Data (CC BY 4.0)`; `https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets`; offline archive 2000–2008 only. |
+| `ITU_DATAHUB_BANDWIDTH` | **CC BY-NC-SA 3.0 IGO** — `International Telecommunication Union, ITU DataHub, https://datahub.itu.int/`; wyłącznie niekomercyjnie/badawczo z atrybucją i share-alike dla bazy pochodnej; offline import CSV. |
 | `MLAB_NDT` | **CC0 1.0** — `The M-Lab NDT (Network Diagnostic Tool) Dataset, https://measurementlab.net/data/ndt/`; offline BigQuery eksport (M-Lab Discuss/projekt), minimum 100 próbek. |
 | `OOKLA_OPEN` | **CC BY-NC-SA 4.0** — `Speedtest by Ookla Global Fixed and Mobile Network Performance Map Tiles (CC BY-NC-SA 4.0)`; tylko niekomercyjnie z atrybucją i share-alike; offline S3/DuckDB/ogr2ogr, min. 100 testów, bez geometrii kafelków. |
 | `ROUTEVIEWS` | **CC BY 4.0** — `RouteViews (University of Oregon)`; `https://www.routeviews.org/routeviews/`; offline MRT→CSV/JSON przez bgpdump/bgpkit, bez parsera MRT w runtime. |
@@ -2706,7 +2723,7 @@ audytuje fixture `/login`, `/map`, `/bts`, `/network` i `/admin/network`
 (admin cookie z `lhci-auth.cjs`). Szczegóły: [`frontend/README.md`](frontend/README.md).
 
 **Wdrożenie i testy.** Coolify: worker-apps `osm-network-routes`,
-`emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar` (sekret
+`emodnet-ha-cables`, `cloudflare-radar` (sekret
 `CLOUDFLARE_RADAR_API_TOKEN` tylko env/Coolify; brak tokena = zero HTTP) i
 `network-history-snapshot` (DB-only) po migracji `0063`, bootstrapie ról i
 API/frontendzie; brak aplikacji dla `OPEN_FIBRE_DATA`, M-Lab/Ookla, źródeł

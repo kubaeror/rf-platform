@@ -195,7 +195,7 @@ przepisywane przez reguły kuracyjne.
   zakresie jest poprawny; dokładny okres 730 dni (`2 lata`) jest akceptowany.
   Nieprawidłowe wartości trafiają do `invalidKeys` i są kanonikalizowane.
 - UI: nagłówek „Historia i trendy”, widoczna stała nota historii, atrybucja
-  źródeł (tylko zatwierdzone: PeeringDB, RouteViews, World Bank/ITU, ARCEP,
+  źródeł (tylko zatwierdzone: PeeringDB, RouteViews, ITU DataHub, archiwum World Bank, ARCEP,
   Ofcom), kontrolki zakresu + własne daty z polską walidacją, filtry
   metryki/encji/klucza, **max 5 wykresów** (deterministycznie; przy >5
   widoczna nota „5 z N”), czysty SVG bez biblioteki chartów (`role="img"`,

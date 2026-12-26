@@ -435,7 +435,8 @@ Powiązane runbooki Wave 7:
 - [`network-routes.md`](network-routes.md) — OSM/EMODnet/HELCOM/Wikidata/OFDS,
   `network-route-import`, geometria przybliżona, external landings.
 - [`network-bandwidth.md`](network-bandwidth.md) — PeeringDB declared,
-  `WORLD_BANK_BANDWIDTH`/`worldbank-bandwidth`, M-Lab/Ookla offline,
+  `ITU_DATAHUB_BANDWIDTH` / `WORLD_BANK_BANDWIDTH` (archiwum 2000–2008,
+  worker `worldbank-bandwidth` wycofany), M-Lab/Ookla offline,
   `network-bandwidth-import`/`network-performance-import`.
 - [`network-routing.md`](network-routing.md) — RouteViews offline
   `network-routing-import`, logika BGP, źródła warunkowe RIPE/RPKI/CAIDA.
@@ -463,7 +464,7 @@ Powiązane runbooki Wave 7:
   przywróconych źródeł, outreach i procedura włączenia.
 - [`deploy/coolify.md`](../../deploy/coolify.md) — wdrożenie workerów
   `geonames-cities-europe`, `c13-peeringdb`, Wave 7 (`osm-network-routes`,
-  `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`,
+  `emodnet-ha-cables`, `cloudflare-radar`,
   `network-history-snapshot`) oraz jednorazowe CLI.
 - [`deploy/db/README.md`](../../deploy/db/README.md) — migracje 0060–0063,
   granty read-only i role.

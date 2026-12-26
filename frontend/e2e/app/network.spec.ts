@@ -250,7 +250,7 @@ test.describe('network cities and infrastructure', () => {
       page.getByRole('heading', { level: 2, name: 'Źródła danych', exact: true }),
     ).toBeVisible()
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(39)
+    await expect(sourceRows).toHaveCount(40)
     const peeringRow = sourceRows.filter({ hasText: 'PEERINGDB' })
     await expect(peeringRow).toContainText('Aktywne')
     await expect(peeringRow).toContainText(
@@ -269,6 +269,7 @@ test.describe('network cities and infrastructure', () => {
       'EMODNET_HA',
       'WIKIDATA',
       'WORLD_BANK_BANDWIDTH',
+      'ITU_DATAHUB_BANDWIDTH',
       'MLAB_NDT',
       'OOKLA_OPEN',
     ]) {
@@ -895,11 +896,11 @@ test.describe('network cities and infrastructure', () => {
     const declaredNote =
       'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
     const countryNote =
-      'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
+      'Międzynarodowa przepustowość internetowa kraju (ITU DataHub / archiwum World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
     const measuredNote =
       'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.'
     const attributionNote =
-      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
+      'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU DataHub (CC BY-NC-SA 3.0 IGO) i archiwum World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
     await expect(page.getByText(declaredNote, { exact: true })).toBeVisible()
     await expect(page.getByText(countryNote, { exact: true })).toBeVisible()
     await expect(page.getByText(measuredNote, { exact: true })).toBeVisible()
@@ -915,6 +916,9 @@ test.describe('network cities and infrastructure', () => {
       'href',
       'https://www.worldbank.org/en/about/legal/terms-of-use-for-datasets',
     )
+    await expect(
+      page.getByRole('link', { name: 'Warunki użycia: ITU DataHub' }),
+    ).toHaveAttribute('href', 'https://datahub.itu.int/about/')
     await expect(
       page.getByRole('link', { name: 'Warunki użycia: M-Lab NDT' }),
     ).toHaveAttribute('href', 'https://www.measurementlab.net/data/ndt/')
@@ -1329,7 +1333,7 @@ test.describe('network outages and traffic tab', () => {
         data_available: boolean
       }>
     }
-    expect(sourceBody.sources).toHaveLength(39)
+    expect(sourceBody.sources).toHaveLength(40)
     expect(
       sourceBody.sources.filter((source) =>
         ['ARCEP_COVERAGE', 'OFCOM_CONNECTED_NATIONS', 'RTR_BROADBAND_ATLAS', 'ANACOM_COVERAGE'].includes(source.key),
@@ -1591,7 +1595,7 @@ test.describe('network outages and traffic tab', () => {
       .poll(() => searchParam(page, 'tab'))
       .toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(39)
+    await expect(sourceRows).toHaveCount(40)
     await expect(
       sourceRows.filter({ hasText: 'PCH_IXP_DIRECTORY' }),
     ).toContainText('Aktywne')
@@ -1869,7 +1873,7 @@ test.describe('network country coverage tab', () => {
     await page.getByRole('tab', { name: 'Źródła', exact: true }).click()
     await expect.poll(() => searchParam(page, 'tab')).toBe('sources')
     const sourceRows = page.getByTestId('network-source-row')
-    await expect(sourceRows).toHaveCount(39)
+    await expect(sourceRows).toHaveCount(40)
     const agcomRow = sourceRows.filter({ hasText: 'IT_AGCOM_COVERAGE' })
     await expect(agcomRow).toContainText('Wyłączone')
     await expect(agcomRow).toContainText('Brak danych')

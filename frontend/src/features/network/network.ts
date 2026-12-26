@@ -288,7 +288,8 @@ export const NETWORK_KIND_LABELS = {
 export const BANDWIDTH_SOURCE_LABELS = {
   PEERINGDB: 'PeeringDB',
   PCH_IXP_DIRECTORY: 'PCH IXP Directory',
-  WORLD_BANK_BANDWIDTH: 'World Bank (ITU)',
+  WORLD_BANK_BANDWIDTH: 'World Bank (archiwum ITU)',
+  ITU_DATAHUB_BANDWIDTH: 'ITU DataHub',
   MLAB_NDT: 'M-Lab NDT',
   OOKLA_OPEN: 'Speedtest by Ookla',
 } as const
@@ -311,7 +312,7 @@ export const NETWORK_ROUTING_NONCOMMERCIAL_NOTE =
   'Warstwa łączności działa w zakresie niekomercyjnym/badawczym; źródła restrykcyjne nie są używane w rdzeniu, a przywrócone źródła badawcze pozostają pending/disabled lub approved+disabled bez danych w repo.'
 
 export const BANDWIDTH_ATTRIBUTION =
-  'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU via World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
+  'Deklarowana pojemność IXP: PeeringDB (AUP, self-reported) · Międzynarodowa przepustowość: ITU DataHub (CC BY-NC-SA 3.0 IGO) i archiwum World Bank Open Data (CC BY 4.0) · Zmierzona przepustowość: The M-Lab NDT Dataset (CC0 1.0), Speedtest by Ookla (CC BY-NC-SA 4.0)'
 
 export const DECLARED_IXP_METRIC_NOTE =
   'Deklarowana pojemność portów IXP (PeeringDB / PCH IXP Directory, samodzielnie zgłaszana) — nie jest zmierzonym ruchem ani pojemnością tras backbone.'
@@ -329,7 +330,7 @@ export const NETWORK_FILTER_SCOPE_NOTE =
   'Filtry klasy ruchu i operatora dotyczą list miast, obiektów i IXP — ten widok nie zawiera osobnej sekcji/lista operatorów.'
 
 export const COUNTRY_BANDWIDTH_METRIC_NOTE =
-  'Międzynarodowa przepustowość internetowa kraju (ITU/World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
+  'Międzynarodowa przepustowość internetowa kraju (ITU DataHub / archiwum World Bank) — roczna, krajowa, deklarowana/używana pojemność łączy międzynarodowych; nie jest pomiarem last-mile ani pojedynczej trasy.'
 
 export const MEASURED_PERF_METRIC_NOTE =
   'Zmierzona przepustowość i opóźnienie (M-Lab/Ookla) — pomiar last-mile/ISP w okresie, nie pojemność tras backbone; metodologie i okresy różnią się między źródłami.'
@@ -1083,7 +1084,7 @@ export function formatFacilityValue(
 // ---------------------------------------------------------------------------
 
 export const HISTORY_ATTRIBUTION =
-  'Źródła historii: PeeringDB (AUP, użycie badawcze/niekomercyjne), RouteViews (CC BY 4.0), World Bank/ITU (CC BY 4.0), ARCEP (Licence Ouverte), Ofcom (OGL v3.0) — tylko zatwierdzone źródła.'
+  'Źródła historii: PeeringDB (AUP, użycie badawcze/niekomercyjne), RouteViews (CC BY 4.0), ITU DataHub (CC BY-NC-SA 3.0 IGO), World Bank Open Data / ITU (CC BY 4.0), ARCEP (Licence Ouverte), Ofcom (OGL v3.0) — tylko zatwierdzone źródła.'
 
 export const HISTORY_NOTICE =
   'Historia to snapshoty zagregowanych danych źródłowych — brak danych nie oznacza braku zmian; bieżące widoki pozostają current-only.'

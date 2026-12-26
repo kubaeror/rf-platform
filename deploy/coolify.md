@@ -163,7 +163,7 @@ Convert each of `rf-migrate`, `rf-api`, `rf-frontend`, `rf-live-workers`,
 | `rf-frontend` | `ghcr.io/kubaeror/rf-platform/frontend` | Default entrypoint; port `80`; healthcheck `/`. |
 | `rf-live-workers` | `ghcr.io/kubaeror/rf-platform/live-workers` | Default `run`; no port or domain. |
 | `rf-watchdog` | `ghcr.io/kubaeror/rf-platform/watchdog` | Default `run`; no port or domain. |
-| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, `lorawan-gateways`, `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, and `network-history-snapshot`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), any restored Wave 7 research source (seeded disabled in migration `0063`), any `pending`/`approved+disabled` source (including `OPEN_FIBRE_DATA`, `IODA` and other research candidates), any offline-CLI-only source with no worker app (`MLAB_NDT`/`OOKLA_OPEN` are `approved+enabled` in `0063` but have no Coolify app, only `network-performance-import`), or a DVRef app while its licence is pending. `rf-opencellid-worker` and `rf-cloudflare-radar-worker` are the Phase C/Wave 7 workers with source API secrets: each reads its token (`OPENCELLID_API_KEY`, `CLOUDFLARE_RADAR_API_TOKEN`) from its own app environment and never from CI, the repository, an image layer, or a log line. The legacy workers use the least-privilege `rf_worker` role; the network workers `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, and `network-history-snapshot` use `rf_network_worker` (the `rf_worker`/`rf_network_worker` matrix is migration 0065). The network workers need **no source API key or secret**; `rf-bts-matcher` keeps `rf_bts_matcher`, and `rf-bts-matcher`/`rf-network-history-snapshot-worker` are DB-only: no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
+| `worker-runtime` | `ghcr.io/kubaeror/rf-platform/worker-runtime` | Shared image; one app per source with `WORKER_SOURCE=repeaterbook`, `radioid`, `uke-hotspots`, `uke-telecom-operators`, `uke-unlicensed-equipment`, `uke-siib-broadband`, `uke-numbering`, `uke-dab`, `uke-dvb`, `pzk-repeaters`, `brandmeister-talkgroups`, `allstar-nodes`, `m17-reflectors`, `osm-overpass`, `ourairports`, `celestrak`, `satnogs`, `noaa-swpc`, `gios-air-quality`, `sipam-maritime`, `emodnet-bathymetry`, `emodnet-seabed-habitats`, `emodnet-human-activities`, `c13-atlas`, `opencellid`, `bts-matcher`, `lorawan-gateways`, `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `cloudflare-radar`, and `network-history-snapshot`. Do not deploy an OpenAIP app while its licence is pending, a LoRaWAN app while `LORAWAN` is disabled/pending, an EFIS/GFW app at all (both C12a spectrum/fishing sources are disabled/pending and have no worker code), any restored Wave 7 research source (seeded disabled in migration `0063`), any `pending`/`approved+disabled` source (including `OPEN_FIBRE_DATA`, `IODA` and other research candidates), any offline-CLI-only source with no worker app (`MLAB_NDT`/`OOKLA_OPEN` are `approved+enabled` in `0063` but have no Coolify app, only `network-performance-import`), or a DVRef app while its licence is pending. `rf-opencellid-worker` and `rf-cloudflare-radar-worker` are the Phase C/Wave 7 workers with source API secrets: each reads its token (`OPENCELLID_API_KEY`, `CLOUDFLARE_RADAR_API_TOKEN`) from its own app environment and never from CI, the repository, an image layer, or a log line. The legacy workers use the least-privilege `rf_worker` role; the network workers `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`, `emodnet-ha-cables`, `cloudflare-radar`, and `network-history-snapshot` use `rf_network_worker` (the `rf_worker`/`rf_network_worker` matrix is migration 0065). The network workers need **no source API key or secret**; `rf-bts-matcher` keeps `rf_bts_matcher`, and `rf-bts-matcher`/`rf-network-history-snapshot-worker` are DB-only: no network key and no `OPENCELLID_API_KEY`. Set `ports_exposes=8080` (unused) because Coolify rejects an empty compose port range; no domain, healthcheck, or extra replica. |
 | `rf-ingestor` | `ghcr.io/kubaeror/rf-platform/ingestor` | Image only; no port; run by the host timer. |
 | `rf-backup` | `ghcr.io/kubaeror/rf-platform/backup` | Image only; no port; run by the host timers. |
 
@@ -196,7 +196,7 @@ is token-gated, and only `rf-opencellid-worker` reads `OPENCELLID_API_KEY`.
 The worker endpoint comes from its `worker_catalog` row; the source-catalog
 `bulk_source_url` is only a test/ops override. The network workers
 `geonames-cities-europe`, `c13-peeringdb`, `osm-network-routes`,
-`emodnet-ha-cables`, `worldbank-bandwidth`, `cloudflare-radar`, and
+`emodnet-ha-cables`, `cloudflare-radar`, and
 `network-history-snapshot` use the least-privilege `rf_network_worker`
 `DATABASE_URL` (same PostGIS service); legacy workers use `rf_worker`; the
 owner URL is reserved for offline import CLIs and migrations. They still need
@@ -234,7 +234,7 @@ image or CI.
 | `rf-c13-atlas-worker` | `c13-atlas` | Daily (1 h retry) | RIPE Atlas Poland probe directory (`/api/v2/probes/?country_code=PL&page_size=500`) fetched as two 500-row pages into `infra_atlas_probe`; 831 probes in the 2026-12-06 snapshot (285 connected, 45 disconnected, 398 abandoned, 80 written off, 23 never connected; 14 connected anchors). Validates `count`/`results` and every positive `id`, rejects more than 1,000 rows, requires at least 500 rows and half of the current catalog, aborts without partial writes on a short/empty/schema-drift response, and retries 429/5xx three times. Coordinates are approximate/obfuscated (`precision='obfuscated'`); null geometry stays NULL and is never mapped. Absent probes are marked `active=false`, never deleted. Owner `description`/address text is never stored. RIPE Atlas Service Terms v3.5: research/non-commercial use, attribution `RIPE Atlas, RIPE NCC`; commercial use requires prior RIPE NCC permission. Probes only, never measurements/results. Never writes UKE/C11/C8a/C12a tables. PeeringDB has its own Wave 6 `c13-peeringdb` worker and `/network` surface (see the Wave 6 network layer runbook above). |
 | `rf-osm-network-routes-worker` | `osm-network-routes` | 7 days (1 h retry) | Wave 7 OSM/Overpass Europe routes and cable landing stations into `network_routes*`/`network_landing_points` (ODbL 1.0, key-free, `rf_network_worker`, shared `S3_*`, no public port/domain). Cache key `osm-network-routes:overpass:europe:{endpoint_alias}`, one `reserve_budget`/run, `RequestCap` 3, POST no conditional headers + content hash; allowlisted tags only, no contacts/people/raw. |
 | `rf-emodnet-ha-cables-worker` | `emodnet-ha-cables` | 7 days (1 h retry) | Wave 7 six EMODnet Human Activities WFS cable layers (CC BY 4.0, originator per layer, key-free, `rf_network_worker`). `RequestCap` 360, keys `emodnet_ha_cables:{layer}:page:{start_index}`; all six layers fetched before one atomic commit; partial failure preserves prior rows/no prune/audit. |
-| `rf-worldbank-bandwidth-worker` | `worldbank-bandwidth` | 7 days (1 h retry) | Wave 7 World Bank Indicators API v2 `IT.NET.BNDW`/`IT.NET.BNDW.PC` (CC BY 4.0 ITU/World Bank, key-free, `rf_network_worker`). Keys `worldbank:indicator:IT.NET.BNDW`/`.PC`, one `reserve_budget`/run, `RequestCap` 6; both indicators required; offline fallback `network-bandwidth-import`. |
+| `rf-worldbank-bandwidth-worker` | `worldbank-bandwidth` | retired (migration 0069) | **Do not run/deploy a live poll.** API v2 returns only stale Africa Development Indicators with empty `countryiso3code`; the worker catalog row is disabled and historical 2000–2008 data (DataBank WDI Database Archives, CC BY 4.0) is imported only by offline `network-bandwidth-import`. Remove/stop any existing app. The separate offline-only `ITU_DATAHUB_BANDWIDTH` source (CC BY-NC-SA 3.0 IGO, official DataHub CSV, no worker app) is imported with `network-bandwidth-import --source ITU_DATAHUB_BANDWIDTH --format itu-csv`. |
 | `rf-cloudflare-radar-worker` | `cloudflare-radar` | Daily (1 h retry) | Wave 7 Cloudflare Radar outages/quality/timeseries (CC BY-NC 4.0, sample of Cloudflare network). **Secret `CLOUDFLARE_RADAR_API_TOKEN` set only in this Coolify app**; missing token ⇒ zero HTTP/writes and a `SKIPPED` heartbeat/run (not a success). Keys `cloudflare_radar:{outages,quality_iqi,http_timeseries}`, `RequestCap` 9, bearer via shared helper, never cached. |
 | `rf-network-history-snapshot-worker` | `network-history-snapshot` | Daily | Wave 7 DB-only snapshots/diffs/trends/watchlist alerts (`source_key=NULL`, no HTTP/fetch_cache/budget, no `source_freshness`/`network_import_runs` writes). Retention `HISTORY_RETENTION_DAYS` default 730; alerts `NETWORK_CHANGE` via existing dispatcher; key-free. |
 | `rf-opencellid-worker` | `opencellid` | Daily (1 h retry) | OpenCelliD Poland MCC 260 country export (`/ocid/downloads?type=mcc&file=260.csv.gz`, token-gated with `OPENCELLID_API_KEY`) into `cell_sites`; at most two downloads per day. The production gzip is headerless; the worker accepts an optional exact header, pads the 2026 13-column variant (omitted trailing `averageSignal`) only when its coordinates are usable, filters MCC 260, and stores radio/MCC/MNC/LAC/CID, PSC/PCI, estimated coordinates, `range_m`/`samples`, and upstream first/updated times. The worker reads the endpoint from its `worker_catalog` row; `source_catalog.bulk_source_url` is only a test/ops override. Coordinates outside the Poland envelope keep `location=NULL`; they are detail-only and never mapped or derived. Requires at least 25,000 valid rows and 50% of current active, upserts in one transaction, marks absent rows `active=false`, and retries 401/429 only on the next day; the local two-download budget resets at UTC midnight; 5xx is attempted up to three times (two retries). A 304 skips writes but still consumes one of the two daily budget reservations. CC BY-SA 4.0 exact attribution on every row. Never writes UKE/C11/C8a/C12a/C13a tables, stores the token, or logs the token URL. |
@@ -436,11 +436,13 @@ shared `S3_*` manual-import store as other `worker-runtime` apps, owner
   layer; key-free). `RequestCap` 360, keys
   `emodnet_ha_cables:{layer}:page:{start_index}`, all six layers before one
   atomic commit; partial failure preserves prior rows/no prune/audit.
-- `rf-worldbank-bandwidth-worker` with `WORKER_SOURCE=worldbank-bandwidth` —
-  World Bank Indicators API v2 `IT.NET.BNDW`/`IT.NET.BNDW.PC` (CC BY 4.0
-  ITU/World Bank, key-free). Keys `worldbank:indicator:IT.NET.BNDW`/`.PC`,
-  one `reserve_budget`/run, `RequestCap` 6; both indicators required; offline
-  fallback `network-bandwidth-import` when API returns 502/WAF.
+- `rf-worldbank-bandwidth-worker` (`WORKER_SOURCE=worldbank-bandwidth`) is
+  retired by migration 0069: do not run/deploy it. Historical 2000–2008
+  archive rows (CC BY 4.0, DataBank WDI Database Archives) are offline-only
+  via `network-bandwidth-import --source WORLD_BANK_BANDWIDTH --format csv`;
+  the current ITU series are imported through the separate
+  `ITU_DATAHUB_BANDWIDTH` source (CC BY-NC-SA 3.0 IGO, `--format itu-csv`,
+  no Coolify worker app).
 - `rf-cloudflare-radar-worker` with `WORKER_SOURCE=cloudflare-radar` — three
   Cloudflare Radar endpoints (7d, CC BY-NC 4.0, non-commercial). **Requires
   the secret env `CLOUDFLARE_RADAR_API_TOKEN` set only in this Coolify app**
@@ -477,6 +479,7 @@ CLI only.
 network-route-import --source OSM --format json --file test-routes.json --dataset-name test --dry-run
 network-route-import --source HELCOM_CABLES --format geojson --file helcom_cables.geojson --dataset-name helcom-holas3 --dry-run
 network-bandwidth-import --source WORLD_BANK_BANDWIDTH --format csv --file worldbank_offline.csv --dry-run
+network-bandwidth-import --source ITU_DATAHUB_BANDWIDTH --format itu-csv --file itu_datahub_codesid_242.csv --dry-run
 network-performance-import --source MLAB_NDT --format csv --file mlab.csv --dataset-name mlab-ndt --dry-run
 network-routing-import --source ROUTEVIEWS --format csv --file routeviews_observations.csv --edges-file routeviews_edges.csv --dataset-name routeviews-2026-12-18 --dry-run
 network-ixp-traffic-import --source PCH_IXP_DIRECTORY --format directory-csv --file pch_directory.csv --dataset-name pch-test --dry-run
@@ -1882,7 +1885,7 @@ sanitized parsed records and provenance are stored for Amateur.
 `/health` is the liveness probe: it only proves the process is running and
 never touches dependencies. `/ready` is the readiness probe: it checks that
 PostgreSQL answers `SELECT 1`, that the database schema is at the migration
-version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 68), and that
+version the binary expects (`EXPECTED_SCHEMA_VERSION`, currently 69), and that
 Redis answers `PING`, all within a 2 second timeout. `EXPECTED_SCHEMA_VERSION`
 must be bumped in the same change that adds a migration under
 `backend/migrations/`; if it is not bumped, `/ready` can report ready while the
@@ -2078,7 +2081,7 @@ sqlx migrate run --source /app/migrations
 ```
 
 The image already contains the pinned `sqlx` binary and `/app/migrations`
-(migrations `0001`–`0068`, including `0017_ingest_progress.sql` for run phase
+(migrations `0001`–`0069`, including `0017_ingest_progress.sql` for run phase
 and row progress, `0018_ingest_quality_and_site_category.sql` for quality
 counters and BTS site categories, `0019_sorting_indexes.sql` for Polish station
 ordering, `0020_source_worker_catalog.sql` for the source/worker catalogs
@@ -3742,7 +3745,7 @@ curl -fsS https://<host>/ready
 `/health` returning `{"status":"ok"}` proves the process is up. `/ready`
 returning `{"status":"ready","db":"ok","redis":"ok"}` proves PostGIS and Redis
 are reachable and that the database has applied at least the migration version
-the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 68). A `503` means
+the API binary expects (`EXPECTED_SCHEMA_VERSION`, currently 69). A `503` means
 a dependency or its credentials are wrong, or the schema is behind: check the
 API logs in Coolify first (an old schema logs the expected and found versions),
 then the PostGIS and Redis resources, then confirm the migration job ran
@@ -3752,7 +3755,7 @@ then the PostGIS and Redis resources, then confirm the migration job ran
 `0047_watchdog_targets.sql`, `0048_watchdog_schedule_digest.sql`,
 `0049_watchdog_feed_tokens.sql`, `0050_webpush_subscriptions.sql`,
 `0051_realtime_notify.sql`, `0052_admin_audit_log.sql`,
-`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, `0063_network_backbone.sql` (schema 63), `0064_worker_runtime_fixes.sql` (schema 64), `0065_worker_roles.sql` (schema 65), `0066_network_worker_spatial_ref.sql` (schema 66), `0067_api_worker_tables_read_only.sql` (schema 67), and `0068_api_partial_writes.sql` (schema 68).
+`0053_api_request_log.sql`, `0054_notification_center.sql`, `0055_satellite_pass_watch.sql`, `0056_search_indexes.sql`, `0057_backup_runs.sql`, `0058_feature_flags.sql`, `0059_alert_notify_bounds.sql`, `0060_network_source_gate.sql`, `0061_network_cities.sql`, `0062_network_facilities.sql`, `0063_network_backbone.sql` (schema 63), `0064_worker_runtime_fixes.sql` (schema 64), `0065_worker_roles.sql` (schema 65), `0066_network_worker_spatial_ref.sql` (schema 66), `0067_api_worker_tables_read_only.sql` (schema 67), `0068_api_partial_writes.sql` (schema 68), and `0069_itu_datahub_and_archive_bandwidth.sql` (schema 69).
 
 Then verify the authenticated API with an admin account created above. Export
 the credentials from the secret manager rather than typing them into shell
